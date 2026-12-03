@@ -6,6 +6,21 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Home Assistant integration over MQTT (phase 1, read-only).** An optional
+  `mqtt:` section (off by default; also on the Config page) publishes ReoLapse's
+  state to an MQTT broker using Home Assistant discovery: per camera, last
+  capture time, a capture-problem sensor, misses today and the latest frame;
+  plus burst state, active conditions, build status, a "video built" event,
+  disk free / storage used / runway, the next forecast event and update status.
+  Nothing in Home Assistant can command ReoLapse. The broker password is a
+  `${MQTT_PASSWORD}` reference like camera passwords, and TLS always verifies
+  the broker's certificate. See the new Home Assistant wiki page.
+- `GET /api/cameras/<camera>/latest.jpg` serves a camera's newest frame
+  (unauthenticated, like the video pages; `Cache-Control: no-store`).
+- First unit tests (`python -m unittest discover -s tests`) and the
+  `paho-mqtt` dependency.
+
 ## [0.6.0] - 2026-11-15
 
 ### Fixed

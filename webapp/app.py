@@ -30,7 +30,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, load_config,  # noqa: E402
-                    local_today, read_build_status, tzinfo_for, videos_dir)
+                    local_today, newest_frame, read_build_status, snapshots_dir,
+                    tzinfo_for, videos_dir)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -44,6 +45,8 @@ CAMERA_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # name): password vars are discoverable in the Config page's dropdown when
 # they're named REOLINK_PASSWORD or REOLINK_PASSWORD_<anything>.
 PASSWORD_VAR_RE = re.compile(r"^REOLINK_PASSWORD(_\w+)?$")
+MQTT_PASSWORD_VAR_RE = re.compile(r"^MQTT_PASSWORD(_\w+)?$")
+MQTT_SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
 
 # name -> (accent, accent-strong, accent-quiet rgba). All calibrated to
 # roughly the same lightness/saturation as the amber default so a single
@@ -221,6 +224,12 @@ def available_password_vars():
     return sorted(k for k in os.environ if PASSWORD_VAR_RE.match(k))
 
 
+def available_mqtt_password_vars():
+    """Same idea as available_password_vars, for the MQTT broker password
+    (names only, MQTT_PASSWORD or MQTT_PASSWORD_<anything>)."""
+    return sorted(k for k in os.environ if MQTT_PASSWORD_VAR_RE.match(k))
+
+
 def config_warnings(cfg):
     """Cheap, network-free config sanity checks surfaced in the web UI."""
     warnings = []
@@ -378,6 +387,8 @@ def validate_config(cfg):
             problems.append(f"events.forecast_days must be between 1 and {MAX_FORECAST_DAYS} "
                             "(the forecast APIs don't reach further out)")
 
+    problems += validate_mqtt(cfg.get("mqtt"))
+
     # Minimum poll interval — faster than this risks overloading the camera/NVR.
     for path, val in (("capture.interval_seconds", (cfg.get("capture") or {}).get("interval_seconds")),
                       ("events.burst_interval_seconds", (cfg.get("events") or {}).get("burst_interval_seconds"))):
@@ -387,6 +398,51 @@ def validate_config(cfg):
             problems.append(f"{path} must be at least {MIN_INTERVAL_SECONDS} seconds "
                             "— faster polling can overload the camera/NVR")
 
+    return problems
+
+
+def validate_mqtt(m):
+    """Problems with the optional `mqtt` section (Home Assistant publishing)."""
+    if m is None:
+        return []
+    if not isinstance(m, dict):
+        return ["mqtt must be a mapping"]
+    problems = []
+    for key in ("enabled", "tls"):
+        if m.get(key) is not None and not isinstance(m.get(key), bool):
+            problems.append(f"mqtt.{key} must be true or false")
+    for key in ("host", "username", "tls_ca", "base_url", "client_id"):
+        if m.get(key) is not None and not isinstance(m.get(key), str):
+            problems.append(f"mqtt.{key} must be text")
+    if m.get("enabled") and not str(m.get("host") or "").strip():
+        problems.append("mqtt.host is required when MQTT is enabled")
+    port = m.get("port")
+    if port is not None and (isinstance(port, bool) or not isinstance(port, int)
+                             or not 1 <= port <= 65535):
+        problems.append("mqtt.port must be a whole number between 1 and 65535")
+    pw = m.get("password")
+    if pw and not (isinstance(pw, str) and ENV_VAR_RE.match(pw)):
+        problems.append('mqtt.password must reference an environment variable like '
+                        '"${MQTT_PASSWORD}" (never a literal secret) — set the real '
+                        "value in .env")
+    node = m.get("node_id")
+    if node is not None and not (isinstance(node, str) and MQTT_SLUG_RE.match(node)):
+        problems.append("mqtt.node_id may only contain a-z, 0-9, '_' and '-'")
+    prefix = m.get("discovery_prefix")
+    if prefix is not None and not (isinstance(prefix, str) and re.match(
+            r"^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", prefix.strip("/"))):
+        problems.append("mqtt.discovery_prefix may only contain letters, digits, '_', '-' "
+                        "and '/' between levels")
+    base = m.get("base_url")
+    if base and not (isinstance(base, str) and re.match(r"^https?://\S+$", base.strip())):
+        problems.append("mqtt.base_url must start with http:// or https://")
+    interval = m.get("publish_interval_seconds")
+    if interval is not None:
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+            problems.append("mqtt.publish_interval_seconds must be a number")
+        elif interval < MIN_INTERVAL_SECONDS:
+            problems.append(f"mqtt.publish_interval_seconds must be at least "
+                            f"{MIN_INTERVAL_SECONDS}")
     return problems
 
 
@@ -586,6 +642,21 @@ def create_app(cfg, config_path=None):
                                 "auth_required": True}), 401
             return fn(*args, **kwargs)
         return wrapper
+
+    def start_mqtt():
+        """Start the Home Assistant publisher once, if MQTT is enabled. Safe to
+        call repeatedly (ensure_started is a no-op while it is running). The
+        thread reads state["cfg"] on every tick, so later config saves —
+        including turning it off — need no further wiring."""
+        if not (state["cfg"].get("mqtt") or {}).get("enabled"):
+            return
+        try:
+            import mqtt_publisher
+            mqtt_publisher.ensure_started(lambda: state["cfg"], resolved_tz,
+                                          check_for_update)
+        except Exception:
+            # Never let the HA integration take the web UI down with it.
+            log.exception("could not start the MQTT publisher")
 
     @app.get("/")
     def index():
@@ -823,6 +894,7 @@ def create_app(cfg, config_path=None):
             "path": str(state["path"]),
             "accent_colors": sorted(ACCENT_COLORS),
             "password_vars": available_password_vars(),
+            "mqtt_password_vars": available_mqtt_password_vars(),
             "detected_timezone": detected_tz,
         })
 
@@ -876,6 +948,7 @@ def create_app(cfg, config_path=None):
         except SystemExit as exc:
             return jsonify({"ok": True, "note": note,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
+        start_mqtt()   # picks up MQTT being switched on from the Config page
         return jsonify({"ok": True, "note": note})
 
     @app.post("/api/discover")
@@ -1024,6 +1097,26 @@ def create_app(cfg, config_path=None):
         # send_from_directory handles Range requests, which <video> seeking needs.
         return send_from_directory(path.parent, path.name)
 
+    @app.get("/api/cameras/<camera>/latest.jpg")
+    def latest_frame(camera):
+        """The camera's newest frame, full resolution. Unauthenticated, like the
+        video pages. Only a configured camera name is ever looked up, and the
+        resolved file must still sit under the snapshots dir."""
+        cfg = state["cfg"]
+        known = {str((c or {}).get("name")) for c in cfg.get("cameras") or []}
+        if not CAMERA_NAME_RE.match(camera) or camera not in known:
+            abort(404)
+        found = newest_frame(cfg, camera)
+        if found is None:
+            abort(404)
+        root = snapshots_dir(cfg).resolve()
+        path = found.resolve()
+        if not path.is_relative_to(root):
+            abort(404)
+        resp = send_from_directory(path.parent, path.name, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.delete("/api/videos/<camera>/<vtype>/<name>")
     @require_config_auth
     def delete_video(camera, vtype, name):
@@ -1050,6 +1143,7 @@ def create_app(cfg, config_path=None):
                     f"updated ({exc}). It will self-heal on the next nightly build.")
         return jsonify(result)
 
+    start_mqtt()
     return app
 
 

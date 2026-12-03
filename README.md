@@ -79,6 +79,9 @@ through a bundled single-page web app.
 - **Forecast dashboard.** A Forecast tab lists the next 10 days of expected
   storms, snow, and moon events with the forecasts' own confidence signals.
   See [Forecast tab](#forecast-tab-whats-coming).
+- **Home Assistant (optional).** Publishes camera, burst, build, disk and update
+  status to Home Assistant over MQTT, read-only. See the
+  [Home Assistant wiki page](https://github.com/SeriesOfTubez/reolapse/wiki/Home-Assistant).
 - **Storage dashboard.** A Storage tab shows per-camera and system-wide disk
   usage, growth rate, average build time, current retention settings, and a
   shortage/excess forecast — updated automatically after every nightly build.
