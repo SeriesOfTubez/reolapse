@@ -37,6 +37,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `events_video.gap_minutes` / `gap_minutes_by_tag` | Minutes of quiet that still count as one event (default `20`); optional per-tag override. Shared with the daily video's event-frame exclusion filter, so both agree on where one event ends and the next begins |
 | `events_video.deflicker_size` / `deflicker_by_tag` | Deflicker for event clips — off by default (protects lightning in storm clips), overridable per tag (e.g. enable for `snow`) |
 | `events_video.retention_days` | Delete an event clip this many days after its date; `0` = forever |
+| `mqtt.*` | Optional, off by default: publish status to Home Assistant over MQTT (`enabled`, `host`, `port`, `username`, `password` as a `${VAR}`, `tls`, `tls_ca`, `node_id`, `discovery_prefix`, `base_url`, `publish_interval_seconds`). Read-only — see [Home Assistant (MQTT)](Home-Assistant) |
 | `webapp.accent_color` | UI accent color: `amber` (default), `green`, `blue`, `red`, `purple`, `yellow` |
 
 See the inline comments in `config.example.yaml` for the full reference.

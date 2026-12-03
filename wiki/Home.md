@@ -12,4 +12,5 @@ Deep-reference docs for ReoLapse. Start with the [README](https://github.com/Ser
 - **[PTZ & Night Capture](PTZ-and-Night-Capture)** — PTZ quarantine, IR/night handling, per-camera schedules
 - **[Camera Availability & On-Demand Builds](Camera-Availability)** — the Cameras tab: capture coverage, outage gaps and reasons, and building or rebuilding a day
 - **[Storage & Performance](Storage-and-Performance)** — disk sizing, memory sizing, retention math, build times, deleting videos
+- **[Home Assistant (MQTT)](Home-Assistant)** — publish camera, burst, build, disk and update status to Home Assistant over MQTT (read-only)
 - **[Security](Security)** — the auth model, the Config-page passcode, and what's *not* protected

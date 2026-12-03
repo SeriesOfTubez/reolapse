@@ -1,0 +1,179 @@
+# Home Assistant (MQTT)
+
+ReoLapse can publish its status to [Home Assistant](https://www.home-assistant.io/)
+over MQTT, using MQTT discovery so the entities appear on their own. It is
+**off by default**.
+
+> **Phase 1 is read-only.** ReoLapse publishes state to Home Assistant; nothing
+> in Home Assistant can send a command back (no "build now", no config changes).
+> The only thing ReoLapse subscribes to is Home Assistant's own birth message
+> (`homeassistant/status`), so it can re-announce itself when HA restarts.
+
+## How it works
+
+A background thread inside the web service (`reolapse-web`, or the `web`
+container) wakes every `mqtt.publish_interval_seconds` (default 30, minimum 10),
+reads the files capture and the builds already write, and publishes only the
+values that changed. It never touches the cameras and cannot affect capture or
+video builds. If the broker is down it logs once and keeps retrying; the web UI
+is unaffected.
+
+Because it lives in the web service, it keeps publishing even when the capture
+service is dead. That is deliberate: see [alerting on a dead capture
+process](#alert-when-capture-stops).
+
+## 1. Set up a broker
+
+The simplest route is the **Mosquitto broker** add-on in Home Assistant
+(Settings > Add-ons > Add-on store), then Settings > Devices & services > MQTT.
+Create a Home Assistant user for ReoLapse (Settings > People > Users) and use it
+as the broker username. Any MQTT 3.1.1 broker works.
+
+## 2. Configure ReoLapse
+
+On the Config page, open **Home Assistant (MQTT)** under App Settings, or edit
+`config.yaml`:
+
+```yaml
+mqtt:
+  enabled: true
+  host: 192.168.1.20            # the broker (e.g. your Home Assistant box)
+  port: 1883
+  username: reolapse
+  password: "${MQTT_PASSWORD}"  # the value goes in .env, never here
+  base_url: http://192.168.1.21:8080   # how HA reaches THIS web UI
+```
+
+and in `.env`:
+
+```
+MQTT_PASSWORD=the-broker-password
+```
+
+If your broker needs no login, leave `password` out entirely. Referencing a
+`${MQTT_PASSWORD}` that isn't set stops the app from starting, exactly like an
+unset camera password.
+
+Changes saved on the Config page take effect within one publish interval: no
+restart is needed to switch it on, off, or to change the broker.
+
+| Key | Meaning |
+|---|---|
+| `mqtt.enabled` | Master switch (default `false`) |
+| `mqtt.host` / `port` | Broker address (port default `1883`) |
+| `mqtt.username` / `password` | Broker login. The password is always a `${VAR}` reference |
+| `mqtt.tls` | Encrypt the connection **and verify the broker's certificate**. There is deliberately no "skip verification" option |
+| `mqtt.tls_ca` | Path to a CA certificate for a broker with a self-signed certificate. Blank uses the system's CAs |
+| `mqtt.node_id` | Namespace for topics and entity ids (`a-z`, `0-9`, `_`, `-`). Change it to run a second ReoLapse instance against one broker |
+| `mqtt.discovery_prefix` | Must match Home Assistant's discovery prefix (default `homeassistant`) |
+| `mqtt.base_url` | How Home Assistant reaches this web UI, e.g. `http://192.168.1.21:8080`. Enables the **Latest frame** images and the video links in events. Leave blank to skip both |
+| `mqtt.publish_interval_seconds` | How often state is checked (default `30`, minimum `10`) |
+| `mqtt.client_id` | Optional MQTT client id (default `reolapse-<node_id>`) |
+
+Everything appears under one **ReoLapse** device in Home Assistant. Removing a
+camera from the config removes its entities.
+
+## Entities
+
+Per camera (the camera name is part of each entity's name):
+
+| Entity | Type | Meaning |
+|---|---|---|
+| Last capture | sensor (timestamp) | Modified time of the camera's newest frame. Off-position (PTZ-quarantined) frames and in-flight files are ignored |
+| Capture problem | binary sensor (problem) | **On** when the newest recorded capture miss is more recent than the newest frame. Attributes: `last_miss_reason`, `last_miss_at` |
+| Misses today | sensor | Number of capture misses recorded today |
+| Latest frame | image | The newest frame. Only created when `base_url` is set |
+
+ReoLapse-wide:
+
+| Entity | Type | Meaning |
+|---|---|---|
+| Burst active | binary sensor | **On** while a tag in `events.burst_tags` is active. Attributes: `tags`, `since` |
+| Conditions | sensor | The active tags (comma-separated), or `clear`. Attributes: the reason for each tag |
+| Build | sensor | `idle` or `running`; attributes carry the current detail or the last build's result |
+| Video built | event | Fires when a new daily, yearly or events video appears. Event types `daily`, `yearly`, `events`; attributes `camera`, `label` and (with `base_url`) `url` |
+| Disk free / Storage used | sensor (GB) | From the Storage tab's stats file. Unknown until the first nightly build (or a refresh on the Storage tab) has written it |
+| Disk runway | sensor (days) | The Storage tab's runway estimate. Unknown when storage stabilises (no runway to report) |
+| Next forecast event | sensor | The soonest forecast storm, snow or moon event, e.g. `Thunderstorms on 2026-12-05`, or `none`. Refreshed at most every 30 minutes |
+| ReoLapse | update | Installed vs. latest release. Informational only: there is no install button |
+
+Notes on how some of these behave:
+
+- **Capture problem** reflects recorded failures, not silence. A camera that
+  legitimately stops outside its capture window (a daylight window, a night
+  camera) does not raise it. A capture process that is *dead* records nothing,
+  so this sensor stays off; use the automation below for that case.
+- **Latest frame** serves the full-resolution frame from
+  `GET /api/cameras/<camera>/latest.jpg`. Like the video pages, that URL needs
+  no login, so reaching it is as open as reaching the rest of the web UI. See
+  [Security](Security).
+- **Video built** only fires for videos that appear *after* ReoLapse starts
+  publishing; restarting the web service does not replay existing videos.
+
+## Example automations
+
+### Alert when capture stops
+
+Fires when a camera hasn't produced a frame for 30 minutes. Adjust the entity
+id to your camera, and the threshold to your capture interval and window (a
+camera on a daylight window stops overnight, so add a time condition or limit
+it to the hours it should be running).
+
+```yaml
+automation:
+  - alias: "ReoLapse: front-yard stopped capturing"
+    triggers:
+      - trigger: template
+        value_template: >
+          {% set last = states('sensor.reolapse_front_yard_last_capture') %}
+          {{ last not in ['unknown', 'unavailable']
+             and (now() - as_datetime(last)).total_seconds() > 30 * 60 }}
+    conditions:
+      - condition: time
+        after: "06:00:00"
+        before: "20:00:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: "ReoLapse"
+          message: "front-yard hasn't captured a frame in over 30 minutes."
+```
+
+Because ReoLapse publishes `offline` as the availability status if the web
+service itself goes away, the entities show as `unavailable` in that case, which
+you can alert on separately.
+
+### Video built: notify your phone
+
+```yaml
+automation:
+  - alias: "ReoLapse: video built"
+    triggers:
+      - trigger: state
+        entity_id: event.reolapse_video_built
+    conditions:
+      - condition: template
+        value_template: "{{ trigger.to_state.attributes.event_type is defined }}"
+    actions:
+      - action: notify.mobile_app_your_phone
+        data:
+          title: "New {{ trigger.to_state.attributes.event_type }} timelapse"
+          message: >
+            {{ trigger.to_state.attributes.camera }}:
+            {{ trigger.to_state.attributes.label }}
+          data:
+            url: "{{ trigger.to_state.attributes.url | default('') }}"
+```
+
+(The `url` attribute exists only when `mqtt.base_url` is set.)
+
+## Topics
+
+Everything ReoLapse publishes lives under `reolapse/<node_id>/` and is retained
+(except the event). `reolapse/<node_id>/status` is `online`/`offline` and is also
+the MQTT last-will, so Home Assistant marks the entities unavailable if the web
+service dies. Discovery configs are at
+`<discovery_prefix>/<component>/<node_id>/<object_id>/config`.
+
+If you use broker ACLs, ReoLapse needs publish on `reolapse/<node_id>/#` and
+`<discovery_prefix>/#`, and read on `<discovery_prefix>/status`.
