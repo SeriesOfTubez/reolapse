@@ -12,7 +12,7 @@
 <p align="center">
   <a href="https://github.com/SeriesOfTubez/reolapse/actions/workflows/security.yml"><img src="https://github.com/SeriesOfTubez/reolapse/actions/workflows/security.yml/badge.svg" alt="Security scan"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/python-3.9%2B-blue" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
 ReoLapse polls a snapshot from each camera on an interval, builds a
@@ -160,7 +160,7 @@ frames are never pruned.
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.10+
 - ffmpeg on `PATH`
 - Reolink camera(s) and/or NVR reachable on your network
 - A CPU exposing the **x86-64-v2** instruction baseline (SSE4.1, SSE4.2,
