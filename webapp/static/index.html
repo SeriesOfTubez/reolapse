@@ -2073,20 +2073,34 @@ function passwordField(path, opts) {
     if (name === currentVar) opt.selected = true;
     select.appendChild(opt);
   });
+  // opts.allowNone: an empty value is a real choice here (e.g. a broker with
+  // no login), so offer it explicitly rather than as a blank "Custom" — a
+  // blank Custom looked like "not filled in yet" even with a variable listed.
+  const isNone = !!opts.allowNone && !current;
+  if (opts.allowNone) {
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "__none__";
+    noneOpt.textContent = "No password";
+    if (isNone) noneOpt.selected = true;
+    select.insertBefore(noneOpt, select.firstChild);
+  }
   const customOpt = document.createElement("option");
   customOpt.value = "__custom__";
   customOpt.textContent = "Custom variable name…";
-  if (!currentVar) customOpt.selected = true;
+  if (!currentVar && !isNone) customOpt.selected = true;
   select.appendChild(customOpt);
 
   const customInput = document.createElement("input");
   customInput.type = "text";
   customInput.placeholder = opts.placeholder || "REOLINK_PASSWORD_...";
-  customInput.style.display = currentVar ? "none" : "block";
+  customInput.style.display = (currentVar || isNone) ? "none" : "block";
   if (!currentVar && current) customInput.value = current.replace(/^\$\{|\}$/g, "");
 
   select.onchange = () => {
-    if (select.value === "__custom__") {
+    if (select.value === "__none__") {
+      customInput.style.display = "none";
+      cfgSet(path, "");
+    } else if (select.value === "__custom__") {
       customInput.style.display = "block";
       customInput.oninput();
     } else {
@@ -2225,8 +2239,10 @@ function renderConfigForm(area) {
         msg.className = "cfg-msg error";
         msg.textContent = data.error + (data.problems ? ": " + data.problems.join("; ") : "");
       } else {
-        msg.className = "cfg-msg ok";
-        msg.textContent = data.note || "Saved.";
+        const warns = data.warnings || [];
+        msg.className = warns.length ? "cfg-msg error" : "cfg-msg ok";
+        msg.textContent = (warns.length ? "Saved, but: " + warns.join(" ") + " " : "")
+          + (data.note || "Saved.");
       }
     } catch (e) {
       msg.className = "cfg-msg error";
@@ -3323,15 +3339,18 @@ function buildMqttSection() {
     + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
     + "control ReoLapse. Takes effect on save, no restart needed.",
     checkboxField("mqtt.enabled", {default: false})));
-  sec.appendChild(fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. the Mosquitto add-on "
-    + "on your Home Assistant box.", textField("mqtt.host", {default: "", placeholder: "192.168.1.20"})));
+  sec.appendChild(fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
+    + "machine's IP for the Mosquitto add-on. Not <code>core-mosquitto</code>: that name only works "
+    + "inside Home Assistant.", textField("mqtt.host", {default: "", placeholder: "192.168.1.20"})));
   sec.appendChild(fieldRow("Broker port", "1883 is the usual plain port, 8883 for TLS.",
     numberField("mqtt.port", {default: 1883, min: 1, max: 65535})));
   sec.appendChild(fieldRow("Username", "Leave blank if the broker needs no login.",
     textField("mqtt.username", {default: ""})));
   sec.appendChild(fieldRow("Password", "Never stored here: pick the <code>.env</code> variable that holds "
-    + "it (e.g. <code>MQTT_PASSWORD</code>). Leave on custom with a blank name for no password.",
-    passwordField("mqtt.password", {vars: state.mqttPasswordVars, placeholder: "MQTT_PASSWORD"}), true));
+    + "it (e.g. <code>MQTT_PASSWORD</code>). Home Assistant's Mosquitto add-on needs one: it logs "
+    + "clients in as a Home Assistant user.",
+    passwordField("mqtt.password", {vars: state.mqttPasswordVars, placeholder: "MQTT_PASSWORD",
+                                    allowNone: true}), true));
   sec.appendChild(fieldRow("Use TLS", "Encrypt the connection and verify the broker's certificate. "
     + "There is deliberately no option to skip verification.",
     checkboxField("mqtt.tls", {default: false})));

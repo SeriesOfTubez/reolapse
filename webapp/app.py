@@ -248,6 +248,14 @@ def config_warnings(cfg):
                 f'events.zip "{zip_code}" doesn\'t look like a valid 5-digit '
                 "US ZIP code — weather tagging may not be resolving a location."
             )
+    mcfg = cfg.get("mqtt") or {}
+    if isinstance(mcfg, dict) and mcfg.get("enabled"):
+        import mqtt_publisher
+        host = str(mcfg.get("host") or "").strip()
+        if mqtt_publisher.ha_internal_host(host):
+            # A warning, not a validation error: it is correct for something
+            # running *inside* Home Assistant, just not for a separate host.
+            warnings.append(f'mqtt.host "{host}" {mqtt_publisher.HA_INTERNAL_HINT}.')
     return warnings
 
 
@@ -956,7 +964,8 @@ def create_app(cfg, config_path=None):
             return jsonify({"ok": True, "note": note,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
         start_mqtt()   # picks up MQTT being switched on from the Config page
-        return jsonify({"ok": True, "note": note})
+        return jsonify({"ok": True, "note": note,
+                        "warnings": config_warnings(state["cfg"])})
 
     @app.post("/api/discover")
     @require_config_auth
@@ -1159,6 +1168,10 @@ def main():
     parser.add_argument("--config", default=None, help="path to config.yaml")
     args = parser.parse_args()
 
+    # Same setup as capture/scheduler/build. Without it Python's fallback only
+    # prints WARNING and up, so every INFO line here — MQTT "connected"
+    # included — was silently dropped.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
     cfg = load_config(str(config_path))
     web = cfg.get("webapp", {})
