@@ -50,6 +50,13 @@
   cannot be stacked up, but a passcode is the right answer if that matters to
   you.
 - Credentials live in `.env` (gitignored), never in `config.yaml`.
+- **The latest-frame image is open, like the videos.**
+  `/api/cameras/<camera>/latest.jpg` (used by the optional
+  [Home Assistant integration](Home-Assistant)) is not behind the Config-page
+  passcode, so anyone who can reach the web UI can fetch the newest frame of a
+  configured camera at full resolution. Only configured camera names resolve.
+  The MQTT broker password is a `${MQTT_PASSWORD}` reference in `.env`, is never
+  published, and TLS to the broker always verifies its certificate.
 - Prefer a **dedicated, least-privilege** camera/NVR account for ReoLapse. The
   Snap API passes credentials as URL parameters, so avoid `&`, `#`, `%` in that
   password.
