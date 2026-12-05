@@ -6,6 +6,19 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- **Python 3.10 or newer is now required.** PyYAML 6.0.4 dropped Python 3.8
+  and 3.9, so on those versions pip can't satisfy `requirements.txt`. The
+  Docker image (Python 3.12) isn't affected. For bare-metal installs this rules
+  out Ubuntu 20.04 and Debian 11 system Python; Ubuntu 22.04+ and Debian 12+
+  are fine.
+
+### Security
+- PyYAML minimum raised to 6.0.4, which fixes exponential merge-key expansion
+  (yaml/pyyaml#937): a small YAML document using `<<:` merge keys could use
+  enormous CPU and memory while parsing. The Config page parses YAML posted
+  from the browser, so this was reachable from the web UI.
+
 ## [0.6.0] - 2026-11-15
 
 ### Fixed
