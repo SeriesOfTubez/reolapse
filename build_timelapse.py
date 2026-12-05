@@ -27,8 +27,8 @@ from pathlib import Path
 from common import (build_status_path, camera_events_enabled,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
-                    local_today, probe_frame_count, snapshots_dir, tzinfo_for,
-                    videos_dir, yearly_frames_dir)
+                    local_today, probe_frame_count, read_build_status,
+                    snapshots_dir, tzinfo_for, videos_dir, yearly_frames_dir)
 
 log = logging.getLogger("timelapse")
 
@@ -75,6 +75,87 @@ def build_status(cfg, kind, label):
             "kind": kind, "label": str(label), "ok": ok,
             "seconds": round(time.time() - started, 1),
             "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}})
+
+
+WORKDIR_PREFIX = "timelapse_"           # build_video's TemporaryDirectory prefix
+DEFAULT_STALE_BUILD_HOURS = 24
+
+
+def cleanup_stale_build_files(cfg, now=None):
+    """Delete leftovers from builds that were killed mid-run.
+
+    build_video encodes in a `timelapse_*` TemporaryDirectory next to the output
+    and writes the video as `<name>.mp4.part`; the yearly archive copies frames
+    via `<name>.jpg.part`. All of those clean up on a normal exit, but a build
+    killed outright (OOM, reboot, `systemctl stop`, a full disk) leaves them
+    behind for good. Two working folders from August once held 4.5 GB.
+
+    Two guards, both required before anything is deleted:
+      * no build is running right now (read_build_status, which already treats
+        a long-silent heartbeat as dead), and
+      * the leftover is older than storage.stale_build_cleanup_hours
+        (default 24; 0 turns the cleanup off).
+    Runs at the start of every build, before this build marks itself running,
+    so a build never sees its own files. Best-effort: a failure here is logged
+    and never stops the build. Returns (items_removed, bytes_removed).
+    """
+    try:
+        hours = float((cfg.get("storage") or {}).get(
+            "stale_build_cleanup_hours", DEFAULT_STALE_BUILD_HOURS))
+    except (TypeError, ValueError):
+        hours = DEFAULT_STALE_BUILD_HOURS
+    if hours <= 0:
+        return 0, 0
+    if read_build_status(cfg).get("state") == "running":
+        log.info("another build is running; skipping stale build-file cleanup")
+        return 0, 0
+    cutoff = (now or time.time()) - hours * 3600
+
+    def old(p):
+        try:
+            return p.lstat().st_mtime < cutoff
+        except OSError:
+            return False
+
+    def size_of(p):
+        if p.is_symlink() or not p.is_dir():
+            return p.lstat().st_size
+        return sum(f.lstat().st_size for f in p.rglob("*") if not f.is_symlink() and f.is_file())
+
+    candidates = []
+    vroot = videos_dir(cfg)
+    if vroot.is_dir():
+        for type_dir in vroot.glob("*/*"):
+            if not type_dir.is_dir() or type_dir.is_symlink():
+                continue
+            for p in type_dir.iterdir():
+                if p.name.startswith(WORKDIR_PREFIX) and p.is_dir() and not p.is_symlink():
+                    candidates.append(p)
+                elif p.name.endswith(".mp4.part") and p.is_file():
+                    candidates.append(p)
+    yroot = yearly_frames_dir(cfg)
+    if yroot.is_dir():
+        candidates += [p for p in yroot.glob("*/*/*.jpg.part") if p.is_file()]
+
+    removed = freed = 0
+    for p in candidates:
+        if not old(p):
+            continue
+        try:
+            nbytes = size_of(p)
+            if p.is_dir() and not p.is_symlink():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        except OSError as exc:
+            log.warning("could not remove stale build leftover %s: %s", p, exc)
+            continue
+        removed += 1
+        freed += nbytes
+        log.info("removed stale build leftover %s (%.1f MB)", p, nbytes / 1e6)
+    if removed:
+        log.info("stale build cleanup: removed %d item(s), freed %.1f GB", removed, freed / 1e9)
+    return removed, freed
 
 
 def require_ffmpeg():
@@ -930,6 +1011,10 @@ def main():
 
     require_ffmpeg()
     cfg = load_config(args.config)
+    try:
+        cleanup_stale_build_files(cfg)
+    except Exception:
+        log.exception("stale build-file cleanup failed; continuing with the build")
     if args.command == "daily":
         cmd_daily(cfg, args)
     elif args.command == "events":
