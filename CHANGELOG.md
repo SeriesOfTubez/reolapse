@@ -6,6 +6,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- **A build killed partway left gigabytes behind for good.** A reboot, an
+  out-of-memory kill or a full disk mid-build left the encoder's working
+  folder (`videos/<camera>/<type>/timelapse_*`) and a half-written
+  `.mp4.part` in place, and nothing ever removed them. One install had two
+  such folders from August holding 4.5 GB. Each build now deletes leftovers
+  older than `storage.stale_build_cleanup_hours` (default 24, `0` turns it
+  off, also on the Config page). It never runs while another build is running.
+
 ## [0.6.0] - 2026-11-15
 
 ### Fixed
