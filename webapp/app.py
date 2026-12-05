@@ -378,6 +378,14 @@ def validate_config(cfg):
             problems.append(f"events.forecast_days must be between 1 and {MAX_FORECAST_DAYS} "
                             "(the forecast APIs don't reach further out)")
 
+    # A bad value would silently fall back to the default inside the build, so
+    # say so here instead.
+    stale = (cfg.get("storage") or {}).get("stale_build_cleanup_hours")
+    if stale is not None and (isinstance(stale, bool) or not isinstance(stale, (int, float))
+                              or stale < 0):
+        problems.append("storage.stale_build_cleanup_hours must be a number of hours, "
+                        "0 or more (0 turns the cleanup off)")
+
     # Minimum poll interval — faster than this risks overloading the camera/NVR.
     for path, val in (("capture.interval_seconds", (cfg.get("capture") or {}).get("interval_seconds")),
                       ("events.burst_interval_seconds", (cfg.get("events") or {}).get("burst_interval_seconds"))):
