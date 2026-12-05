@@ -2810,6 +2810,11 @@ function buildStorageSection() {
     + "exists, its source frames are just disk space — this prunes them after the given number of days so "
     + "storage doesn't grow forever. 0 keeps every snapshot indefinitely.",
     numberField("storage.keep_snapshots_days", {default: 4})));
+  sec.appendChild(fieldRow("Clean up failed builds after (hours)",
+    "A build that's killed partway (a reboot, running out of memory, a full disk) leaves its working "
+    + "folder, often several GB, and a half-written video behind. Each build deletes leftovers older "
+    + "than this, and never while another build is running. 0 turns the cleanup off.",
+    numberField("storage.stale_build_cleanup_hours", {default: 24, min: 0})));
   return sec;
 }
 

@@ -131,6 +131,11 @@ storage:
   root: ./data                # relative paths resolve next to config.yaml
   keep_snapshots_days: 4      # prune a day's frames this many days after its
                               # daily video is built; 0 = keep frames forever
+  stale_build_cleanup_hours: 24  # a build killed mid-run (reboot, OOM, full disk)
+                              # leaves its working folder (often GBs) and a
+                              # half-written .mp4.part behind. Each build deletes
+                              # leftovers older than this, never while another
+                              # build is running. 0 = never clean up.
 
 daily_video:
   fps: 30
