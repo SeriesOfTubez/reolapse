@@ -390,6 +390,28 @@ class PublisherBehaviour(Env):
         self.assertIn(("reolapse/reolapse/status", "offline", True), old.sent)
 
 
+class HaInternalHost(unittest.TestCase):
+    def test_detects_ha_only_names(self):
+        for h in ("core-mosquitto", "Core-Mosquitto", " core-mosquitto ",
+                  "core-mosquitto.local.hass.io", "core-mosquitto."):
+            self.assertTrue(mp.ha_internal_host(h), h)
+
+    def test_ordinary_hosts_pass(self):
+        for h in ("192.168.1.20", "homeassistant.local", "mosquitto", "my-core-mosquitto-box", ""):
+            self.assertFalse(mp.ha_internal_host(h), h)
+
+    def test_config_warning_only_when_enabled(self):
+        from webapp.app import config_warnings
+        cfg = {"mqtt": {"enabled": True, "host": "core-mosquitto"}}
+        warns = config_warnings(cfg)
+        self.assertEqual(len(warns), 1)
+        self.assertIn("core-mosquitto", warns[0])
+        cfg["mqtt"]["enabled"] = False
+        self.assertEqual(config_warnings(cfg), [])
+        cfg["mqtt"].update(enabled=True, host="192.168.1.20")
+        self.assertEqual(config_warnings(cfg), [])
+
+
 class Route(Env):
     def setUp(self):
         super().setUp()

@@ -100,6 +100,19 @@ def parse_settings(raw):
     }, None
 
 
+def ha_internal_host(host):
+    """True for broker names that only resolve inside Home Assistant's own
+    container network. HA's Mosquitto add-on docs give `core-mosquitto` as the
+    broker address, which is right for HA add-ons but unreachable from a
+    separate ReoLapse host, and an easy thing to copy."""
+    h = str(host or "").strip().lower().rstrip(".")
+    return h == "core-mosquitto" or h.endswith(".local.hass.io")
+
+
+HA_INTERNAL_HINT = ("only resolves inside Home Assistant; use your Home Assistant "
+                    "machine's IP address or hostname instead")
+
+
 def conn_signature(settings):
     return tuple(settings[k] for k in CONN_KEYS)
 
@@ -702,7 +715,11 @@ class Publisher:
             self._wake.set()
 
         def on_connect_fail(_c, _ud):
-            self._log_conn("down", "MQTT cannot reach broker %s:%s; retrying", host, port)
+            if ha_internal_host(host):
+                self._log_conn("down", "MQTT cannot reach broker %s:%s: %r %s; retrying",
+                               host, port, host, HA_INTERNAL_HINT)
+            else:
+                self._log_conn("down", "MQTT cannot reach broker %s:%s; retrying", host, port)
 
         def on_disconnect(_c, _ud, _flags, reason, _props=None):
             self._connected.clear()

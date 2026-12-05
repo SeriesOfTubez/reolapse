@@ -27,7 +27,14 @@ process](#alert-when-capture-stops).
 The simplest route is the **Mosquitto broker** add-on in Home Assistant
 (Settings > Add-ons > Add-on store), then Settings > Devices & services > MQTT.
 Create a Home Assistant user for ReoLapse (Settings > People > Users) and use it
-as the broker username. Any MQTT 3.1.1 broker works.
+as the broker username. The add-on doesn't accept anonymous clients and has no
+default password: it logs clients in as Home Assistant users. Any MQTT 3.1.1
+broker works.
+
+Use your **Home Assistant machine's IP address** (or LAN hostname) as the broker
+host. The add-on's own docs say `core-mosquitto`, but that name only resolves
+inside Home Assistant, so a separate ReoLapse host can't reach it. ReoLapse
+warns if you enter it.
 
 ## 2. Configure ReoLapse
 
