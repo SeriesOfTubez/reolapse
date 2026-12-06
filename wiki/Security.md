@@ -49,6 +49,38 @@
   anyone on the LAN can trigger that. Only one build runs at a time, so it
   cannot be stacked up, but a passcode is the right answer if that matters to
   you.
+- **The services run as a dedicated, sandboxed `reolapse` user.** On a systemd
+  install, `install.sh`/`upgrade.sh` create a no-login system user (`reolapse`,
+  no home, no shell) and run capture, the web app and the nightly builds as it,
+  not as the account that installed them, and **no sudo rule exists** for it.
+  Code execution inside the web app therefore yields a user that can read the
+  code and write only its own data (and `config.yaml`/`config.yaml.bak`),
+  rather than root via a `NOPASSWD` admin account. What that looks like:
+  - *Ownership:* you own the code and venv (the service can read but not
+    change them); `config.yaml` and `config.yaml.bak` are `you:reolapse` `0660`;
+    `.env` is `you:reolapse` `0640` (read by the service, never written); the
+    storage root is `reolapse:reolapse`.
+  - *Sandbox (systemd):* `NoNewPrivileges`, no capabilities, `ProtectSystem=strict`
+    (everything read-only except the paths below), `ProtectHome`, private `/tmp`
+    and devices, no kernel/clock/hostname/cgroup changes, no new namespaces,
+    `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and
+    `SystemCallFilter=@system-service`. Writable paths: the storage root, plus
+    `config.yaml`/`config.yaml.bak` for the web service only. Check the result
+    with `systemd-analyze security reolapse-web.service`.
+  - *Restart button without sudo:* the web service writes
+    `/run/reolapse/restart`; the root-owned `reolapse-restart.path` unit watches
+    it and starts `reolapse-restart.service`, which only runs
+    `systemctl restart reolapse-capture.service reolapse-web.service` (rate
+    limited to 5 per 5 minutes, itself sandboxed). The web app has no way to run
+    anything else as root.
+  - *Editing config as the admin:* `config.yaml` and `.env` are owned by you, so
+    editing them needs no sudo. Run manual captures/builds as
+    `sudo -u reolapse …` to keep file ownership right.
+  - *Changing `storage.root`:* the sandbox only allows the storage path it was
+    set up with, so re-run `upgrade.sh` (same `REOLAPSE_REF`) after changing it;
+    otherwise capture refuses to start (logging the path and user), and the
+    web app logs the same error but keeps running so you can fix the setting.
+  - *Docker* is unchanged: the image already runs as an unprivileged user.
 - Credentials live in `.env` (gitignored), never in `config.yaml`.
 - **The latest-frame image is open, like the videos.**
   `/api/cameras/<camera>/latest.jpg` (used by the optional

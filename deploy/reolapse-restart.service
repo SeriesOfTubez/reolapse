@@ -1,0 +1,32 @@
+[Unit]
+Description=Restart reolapse capture and web services (triggered from the web UI)
+# A buggy or hostile writer of the trigger file can't restart-loop the services
+# forever: more than 5 restarts in 5 minutes and systemd refuses to start this.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=oneshot
+# Runs as root by necessity (restarting units needs it), so it is sandboxed as
+# far as still lets `systemctl` talk to systemd over its AF_UNIX socket.
+ExecStart=/usr/bin/systemctl restart reolapse-capture.service reolapse-web.service
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallArchitectures=native

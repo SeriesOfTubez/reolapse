@@ -5,11 +5,54 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Placeholder: install.sh/upgrade.sh rewrite this to the service user
+# (default `reolapse`). It stays `ubuntu` so a 0.6.x upgrade.sh, which only
+# rewrites `User=ubuntu`, still installs units that start. Group defaults to
+# the user's primary group.
 User=ubuntu
 WorkingDirectory=/opt/reolapse
 ExecStart=/opt/reolapse/venv/bin/python webapp/app.py
 Restart=on-failure
 RestartSec=10
+# /run/reolapse holds the restart trigger file that reolapse-restart.path
+# watches. Preserve it so restarting this unit doesn't delete the directory
+# out from under the path unit.
+RuntimeDirectory=reolapse
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+# --- Sandbox (RL-1) ---------------------------------------------------------
+# Never gain privileges (setuid/file capabilities), and drop every capability.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+# Read-only filesystem except the paths in ReadWritePaths= below; no /home,
+# private /tmp, no raw device nodes.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Kernel/host knobs this service has no business touching.
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+# Block privilege-adjacent features: setuid files, new namespaces, realtime
+# scheduling, personality() changes.
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Network (cameras, MQTT, weather APIs) and local sockets only.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# Normal service syscalls only (ffmpeg and Python are fine with this).
+SystemCallFilter=@system-service
+SystemCallArchitectures=native
+# The only places this service may write. A leading '-' = don't fail if absent.
+# install.sh/upgrade.sh add a drop-in when storage.root lives elsewhere.
+ReadWritePaths=-/opt/reolapse/data -/opt/reolapse/config.yaml -/opt/reolapse/config.yaml.bak
 
 [Install]
 WantedBy=multi-user.target

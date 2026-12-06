@@ -30,7 +30,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, load_config,  # noqa: E402
+from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG,  # noqa: E402
+                    check_storage_writable, load_config,
                     local_today, newest_frame, read_build_status, snapshots_dir,
                     tzinfo_for, videos_dir)
 
@@ -483,43 +484,64 @@ def identify_reolink_device(host, username, password, https=True, timeout=10):
 CAPTURE_UNIT = "reolapse-capture.service"
 WEB_UNIT = "reolapse-web.service"
 
+# Restart-from-UI works without sudo or polkit: the web unit owns this runtime
+# directory (RuntimeDirectory=reolapse) and a root-owned systemd path unit
+# (reolapse-restart.path) watches the trigger file inside it. Writing to the
+# file is the whole request; systemd does the restart as root, and this process
+# can do nothing else with that privilege. Module-level so tests can redirect it.
+RESTART_TRIGGER_DIR = Path("/run/reolapse")
+RESTART_TRIGGER_NAME = "restart"
+# Wait before writing the trigger so this request's HTTP response reaches the
+# browser before the web service is killed by the restart. Patchable to 0.
+RESTART_DELAY = 1.5
 
-def restart_capture_service():
-    """Synchronous restart of the capture service — safe to do inline since
-    we're not restarting the process handling this request.
 
-    Requires a narrowly-scoped passwordless sudo rule for exactly
-    `systemctl restart reolapse-capture.service` (see README) — nothing
-    broader. `sudo -n` fails immediately rather than hanging if that isn't
-    configured, so this degrades to a clear error instead of a stuck request.
+def capture_active_since():
+    """When the capture service last entered the active state, as systemd
+    reports it (e.g. "Sat 2026-12-05 20:31:07 CST"), or None if unknown.
+    `systemctl show` is unprivileged. Used to tell the user whether a restart
+    actually restarted capture."""
+    if not shutil.which("systemctl"):
+        return None
+    try:
+        out = subprocess.run(
+            ["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", CAPTURE_UNIT],
+            capture_output=True, timeout=5, text=True, check=True).stdout.strip()
+    except Exception:
+        return None
+    return out or None
+
+
+def request_restart(delay=None):
+    """Ask systemd to restart capture and web by touching the trigger file.
+
+    Returns (ok, message). The write happens from a background thread after
+    `delay` seconds (default RESTART_DELAY) so the HTTP response gets out
+    before this very process is restarted. Needs the units from install.sh /
+    upgrade.sh; otherwise returns an explanatory error and writes nothing.
     """
     if not shutil.which("systemctl"):
         return False, ("systemctl not found — restart-from-UI only works on a systemd "
                        "Linux host, not Docker. Run `docker compose restart` instead.")
-    try:
-        subprocess.run(["sudo", "-n", "systemctl", "restart", CAPTURE_UNIT],
-                       check=True, capture_output=True, timeout=15, text=True)
-        return True, f"{CAPTURE_UNIT} restarted"
-    except subprocess.CalledProcessError as exc:
-        return False, (f"Failed to restart {CAPTURE_UNIT}: {(exc.stderr or '').strip() or exc}. "
-                       "Passwordless sudo for this exact command may not be configured — see README.")
-    except Exception as exc:
-        return False, f"Failed to restart {CAPTURE_UNIT}: {exc}"
+    trigger_dir = RESTART_TRIGGER_DIR
+    if not (trigger_dir.is_dir() and os.access(trigger_dir, os.W_OK)):
+        return False, (f"{trigger_dir} is missing or not writable, so the restart request "
+                       "can't be delivered. Restart-from-UI needs the systemd units that "
+                       "install.sh / upgrade.sh set up — re-run upgrade.sh, or restart "
+                       f"{CAPTURE_UNIT} and {WEB_UNIT} by hand from a shell on the host.")
+    wait = RESTART_DELAY if delay is None else delay
+    trigger = trigger_dir / RESTART_TRIGGER_NAME
 
-
-def schedule_self_restart(delay=1.5):
-    """Restart the web service from a background thread, after a short delay
-    so the HTTP response for this request has time to reach the client first.
-    Nothing meaningful to report afterward either way — the process ends.
-    """
-    def _do_restart():
-        time.sleep(delay)
+    def _write_trigger():
+        time.sleep(wait)
         try:
-            subprocess.run(["sudo", "-n", "systemctl", "restart", WEB_UNIT],
-                           timeout=15, capture_output=True)
-        except Exception:
-            pass
-    threading.Thread(target=_do_restart, daemon=True).start()
+            # Content changes every time, and PathChanged fires on close-after-write.
+            trigger.write_text(f"{time.time()}\n", encoding="utf-8")
+        except OSError:
+            log.exception("could not write the restart trigger %s", trigger)
+
+    threading.Thread(target=_write_trigger, daemon=True).start()
+    return True, f"{CAPTURE_UNIT} and {WEB_UNIT} are restarting"
 
 
 def create_app(cfg, config_path=None):
@@ -725,8 +747,7 @@ def create_app(cfg, config_path=None):
         a bare `daily` with no --date, which is exactly the case that cannot
         rebuild a past day, and reolapse-yearly only on its weekly timer. This
         process already runs as the same user out of the same venv, so it can
-        spawn the build directly -- no sudo grant, and nothing added to the
-        sudoers file.
+        spawn the build directly -- no privilege escalation of any kind.
 
         Detached because a build outlives its request by an order of magnitude;
         progress is reported through build_status.json like any other build.
@@ -841,8 +862,10 @@ def create_app(cfg, config_path=None):
         try:
             on_disk = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
             existing_hash = (on_disk.get("webapp") or {}).get("config_passcode_hash")
+            old_root = (on_disk.get("storage") or {}).get("root")
         except (OSError, yaml.YAMLError):
             existing_hash = None
+            old_root = None
         if existing_hash and isinstance(new_cfg.get("webapp"), dict):
             new_cfg["webapp"]["config_passcode_hash"] = existing_hash
         elif existing_hash:
@@ -850,8 +873,11 @@ def create_app(cfg, config_path=None):
 
         backup = path.with_suffix(path.suffix + ".bak")
         try:
+            # copyfile, not copy2: copy2 also chmods/utimes the backup, which the
+            # service user can't do on a file the admin owns (config.yaml.bak is
+            # admin:reolapse 0660). copyfile just rewrites the contents.
             if path.exists():
-                shutil.copy2(path, backup)
+                shutil.copyfile(path, backup)
             with open(path, "w", encoding="utf-8") as f:
                 yaml.safe_dump(new_cfg, f, sort_keys=False, default_flow_style=False,
                                 allow_unicode=True)
@@ -868,6 +894,11 @@ def create_app(cfg, config_path=None):
         )
         try:
             state["cfg"] = load_config(str(path))
+            if old_root is not None and new_cfg["storage"].get("root") != old_root:
+                note += (" You changed storage.root: on systemd installs, re-run upgrade.sh "
+                         "(with the same REOLAPSE_REF you installed with) before capture "
+                         "can write to the new location — the service sandbox only allows "
+                         "the storage path it was set up with.")
         except SystemExit as exc:
             return jsonify({"ok": True, "note": note,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
@@ -905,25 +936,32 @@ def create_app(cfg, config_path=None):
     @app.post("/api/restart")
     @require_config_auth
     def restart_services():
-        ok, message = restart_capture_service()
+        # Read before asking: the page compares this with the value after the
+        # reload to say whether capture really restarted.
+        before = capture_active_since()
+        ok, message = request_restart()
         if not ok:
             return jsonify({"error": message}), 500
-        # The web service restarting itself would kill this very request if
-        # done synchronously here — deferred so this response reaches the
-        # client first. The connection will still drop a moment later; the
-        # frontend treats that as expected, not an error.
-        schedule_self_restart()
+        # The web service is restarted too, which would kill this very request
+        # if done synchronously — the trigger is written after a short delay so
+        # this response reaches the client first. The connection will still
+        # drop a moment later; the frontend treats that as expected.
         return jsonify({
             "ok": True,
-            "note": f"{message}. This web service is restarting too — the page "
-                    "will disconnect for a few seconds, then reload.",
+            "capture_active_since": before,
+            "note": f"{message}. The page will disconnect for a few seconds, then reload.",
         })
 
     @app.get("/api/auth")
     def auth_status():
         # Always open: the frontend calls this to decide whether to show the
         # passcode form. Reveals only whether a gate exists, never the hash.
-        return jsonify({"enabled": auth_enabled(), "authed": session_valid()})
+        body = {"enabled": auth_enabled(), "authed": session_valid()}
+        # The restart flow probes with ?capture=1 to learn when capture came
+        # back up; ordinary page loads skip the systemctl call.
+        if request.args.get("capture"):
+            body["capture_active_since"] = capture_active_since()
+        return jsonify(body)
 
     @app.post("/api/auth")
     def auth_login():
@@ -991,8 +1029,11 @@ def create_app(cfg, config_path=None):
 
         backup = path.with_suffix(path.suffix + ".bak")
         try:
+            # copyfile, not copy2: copy2 also chmods/utimes the backup, which the
+            # service user can't do on a file the admin owns (config.yaml.bak is
+            # admin:reolapse 0660). copyfile just rewrites the contents.
             if path.exists():
-                shutil.copy2(path, backup)
+                shutil.copyfile(path, backup)
             with open(path, "w", encoding="utf-8") as f:
                 yaml.safe_dump(parsed, f, sort_keys=False, default_flow_style=False,
                                 allow_unicode=True)
@@ -1080,6 +1121,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
     cfg = load_config(str(config_path))
+    # Unlike capture, keep running when storage isn't writable: the Config page
+    # is how the user fixes storage.root, so it has to stay reachable.
+    check_storage_writable(cfg["storage"]["root"], log)
     web = cfg.get("webapp", {})
     print(f"ReoLapse web v{APP_VERSION}")
     app = create_app(cfg, config_path)

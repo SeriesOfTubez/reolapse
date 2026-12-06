@@ -6,7 +6,9 @@ loaded first (without overriding real environment variables, so Docker /
 systemd values win). See config.example.yaml and .env.example.
 """
 
+import getpass
 import json
+import logging
 import math
 import os
 import re
@@ -108,6 +110,36 @@ def load_config(config_path=None):
         root = (config_path.parent / root).resolve()
     cfg["storage"]["root"] = root
     return cfg
+
+
+def check_storage_writable(root, log=None):
+    """Whether this process can create and delete a file in `root`.
+
+    The services run as a dedicated user inside a systemd sandbox that only
+    allows writes to the storage root it was installed with. Changing
+    storage.root afterwards without re-running upgrade.sh leaves the new path
+    read-only to the service, which otherwise shows up much later as a pile of
+    unrelated write errors. Creates the directory if it is missing. Returns
+    True when writable; otherwise logs one ERROR naming the path and the user
+    and returns False. Never raises.
+    """
+    log = log or logging.getLogger("reolapse.storage")
+    root = Path(root)
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        probe = root / f".reolapse-write-test-{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return True
+    except OSError as exc:
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = f"uid {os.geteuid()}" if hasattr(os, "geteuid") else "unknown"
+        log.error("storage.root %s is not writable by user %s (%s). If you changed "
+                  "storage.root, re-run upgrade.sh so the service is allowed to write there.",
+                  root, user, exc)
+        return False
 
 
 DAYLIGHT_KEYS = ("enabled", "mode", "buffer_minutes")

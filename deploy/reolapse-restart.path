@@ -1,0 +1,12 @@
+[Unit]
+Description=Watch for a restart request from the reolapse web UI
+
+[Path]
+# The web service (user reolapse) writes this file when you press "Restart
+# services" on the Config page. Nothing else in the file matters; this is only
+# a doorbell, so the web app needs no sudo and no polkit rule.
+PathChanged=/run/reolapse/restart
+Unit=reolapse-restart.service
+
+[Install]
+WantedBy=multi-user.target

@@ -38,10 +38,10 @@ Open <http://localhost:8080>. Three services start: `capture` (continuous),
 ### Easy install (one command)
 
 For a Debian/Ubuntu host with systemd. Installs the system packages, clones into
-`/opt/reolapse`, sets up the virtualenv, installs and enables the systemd units
-**for the user running the script** (retargeting the units' default `User=`, so
-you don't need an `ubuntu` user), starts the web UI, and (unless you opt out)
-adds the scoped sudo rule for the Config page's Restart button:
+`/opt/reolapse`, sets up the virtualenv, creates a dedicated no-login
+**`reolapse`** system user, installs and enables the sandboxed systemd units
+(running as that user, not as you), enables the path unit behind the Config
+page's Restart button, and starts the web UI. No sudo rule is installed:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/install.sh | bash
@@ -66,7 +66,19 @@ next steps.
 Env-var options: `REOLAPSE_DIR=` (install location), `REOLAPSE_REF=` (a tag or
 `main` to skip the prompt — e.g. `REOLAPSE_REF=main` for dev code, or
 `REOLAPSE_REF=v0.1.0` to pin a release), `REOLAPSE_YES=1` (non-interactive,
-takes the stable default), `REOLAPSE_SKIP_SUDOERS=1`.
+takes the stable default), `REOLAPSE_USER=` (service account name, default
+`reolapse`).
+
+**Who owns what.** You (the account that ran the script) own the code and the
+venv, so a compromised service can't rewrite them. `config.yaml` and
+`config.yaml.bak` are `you:reolapse` mode `0660` (you edit them; the Config page
+saves through the group), `.env` is `you:reolapse` mode `0640` (the service
+reads it, never writes it), and the storage root (default `/opt/reolapse/data`)
+is `reolapse:reolapse`. Edit `config.yaml` and `.env` as yourself — no sudo
+needed. If you run a build or capture by hand, do it as the service user
+(`sudo -u reolapse /opt/reolapse/venv/bin/python /opt/reolapse/build_timelapse.py daily`)
+so you don't leave files in `data/` it can't overwrite; the next upgrade also
+repairs ownership.
 
 ### Manual install
 
@@ -80,7 +92,6 @@ python3 -m venv venv && venv/bin/pip install -r requirements.txt
 
 cp config.example.yaml config.yaml   # edit for your setup
 cp .env.example .env                  # set REOLINK_PASSWORD
-chmod 600 .env config.yaml
 ```
 
 **What you must configure** before the services will work:
@@ -95,24 +106,45 @@ chmod 600 .env config.yaml
 Test one capture before wiring up the services (`venv/bin/python capture.py -v` —
 a JPEG should appear under `data/snapshots/…`).
 
-**Then point the systemd units at your setup.** The units in `deploy/` are
-written for the defaults **`User=ubuntu`** and **`/opt/reolapse`** — if either
-differs for you they won't start, so retarget them first:
+**Then create the service user and set ownership.** The services run as a
+dedicated no-login `reolapse` user, never as you. You keep owning the code; the
+service user owns only the data and shares the two config files:
 
 ```bash
-# Set User= to the account the services run as (skip if you really use "ubuntu"):
-sed -i "s/^User=ubuntu$/User=$(id -un)/" deploy/*.service
+sudo groupadd --system reolapse
+sudo useradd --system --gid reolapse --no-create-home --home-dir /nonexistent \
+     --shell /usr/sbin/nologin reolapse
 
-# Only if you installed somewhere other than /opt/reolapse, fix the paths too:
-# sed -i "s|/opt/reolapse|/your/install/path|g" deploy/*.service
+cp config.yaml config.yaml.bak                      # so the Config page never creates files here
+sudo chown "$(id -un):reolapse" config.yaml config.yaml.bak .env
+sudo chmod 660 config.yaml config.yaml.bak          # you edit; the web app saves via the group
+sudo chmod 640 .env                                 # the service reads it, never writes it
+sudo mkdir -p data && sudo chown -R reolapse:reolapse data
+chmod -R o+rX venv *.py webapp deploy               # the service must be able to read the code
 ```
 
-Now install and enable them:
+(If `storage.root` points outside `/opt/reolapse/data`, create that directory
+owned by `reolapse:reolapse` too, and see "Storage outside the install
+directory" below.)
+
+**Then install the units.** They ship with a `User=ubuntu` placeholder (kept
+for upgrades from older versions) and `/opt/reolapse`. Set the user to the
+service account, and fix the paths only if you installed somewhere else:
 
 ```bash
-sudo cp deploy/*.service deploy/*.timer /etc/systemd/system/
+sed -i "s|^User=ubuntu$|User=reolapse|" deploy/*.service
+# sed -i "s|/opt/reolapse|/your/install/path|g" deploy/*.service
+# Also point the restart unit at your systemctl, if it isn't /usr/bin/systemctl:
+# sed -i "s|^ExecStart=/usr/bin/systemctl |ExecStart=$(command -v systemctl) |" deploy/reolapse-restart.service
+```
+
+Now install and enable them (the `.path` unit is what makes the Config page's
+Restart button work — see below):
+
+```bash
+sudo cp deploy/*.service deploy/*.timer deploy/*.path /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now reolapse-capture.service \
+sudo systemctl enable --now reolapse-restart.path reolapse-capture.service \
      reolapse-web.service reolapse-daily.timer reolapse-yearly.timer
 ```
 
@@ -123,24 +155,50 @@ latitude-longitude, or set the host clock (`sudo timedatectl set-timezone …`).
 The config option is the most reliable — it doesn't depend on the host clock
 being right.
 
-**(Optional) Enable the Config page's Restart button.** A ready-made, scoped
-sudo drop-in ships in `deploy/`. It also defaults to user `ubuntu`, so set it to
-your account first (and confirm the `systemctl` path matches
-`command -v systemctl` — it's `/usr/bin/systemctl` on most systems), then
-validate and install it:
+**The Config page's Restart button needs no sudo.** The web service writes a
+timestamp to `/run/reolapse/restart`; the root-owned `reolapse-restart.path`
+unit notices and runs `reolapse-restart.service`, which restarts the capture and
+web services (limited to 5 restarts per 5 minutes). The web app has no sudo and
+no polkit rule; all it can do is ring that doorbell. If `/run/reolapse` is
+missing, the button says so: the units from `install.sh` / `upgrade.sh` (or the
+steps above) are what create it.
+
+If the button is pressed more than 5 times in 5 minutes, systemd stops watching
+for it, and the page reports that capture may not have restarted. To re-arm it:
 
 ```bash
-sed -i "s/^ubuntu /$(id -un) /" deploy/reolapse.sudoers   # set your user
+sudo systemctl reset-failed reolapse-restart.service reolapse-restart.path
+sudo systemctl start reolapse-restart.path
+```
 
-sudo visudo -cf deploy/reolapse.sudoers \
-  && sudo install -m 0440 -o root -g root deploy/reolapse.sudoers /etc/sudoers.d/reolapse
+### Storage outside the install directory
+
+The services run in a systemd sandbox that can only write to
+`/opt/reolapse/data`, `config.yaml` and `config.yaml.bak` (the web service) —
+anything else is read-only to them. If `storage.root` in `config.yaml` points
+elsewhere (another disk, an NFS mount, a path under `/home`), **re-run
+`upgrade.sh`** (with the same `REOLAPSE_REF` you installed with): it reads
+`storage.root`, creates the directory owned by `reolapse`, and writes a
+`/etc/systemd/system/reolapse-<service>.service.d/10-storage.conf` drop-in
+allowing that path (plus `ProtectHome=read-only` when it is under `/home`). If
+you skip this, capture refuses to start and logs an error naming the path and
+the user; the web app keeps running so you can fix the setting from the Config
+page. A manual install does the same by hand:
+
+```bash
+sudo mkdir -p /srv/timelapse && sudo chown reolapse:reolapse /srv/timelapse
+sudo systemctl edit reolapse-capture.service   # repeat for -web, -daily and -yearly
+#   [Service]
+#   ReadWritePaths=/srv/timelapse
 ```
 
 ## Upgrading
 
 Upgrades only change code — your `config.yaml`, `.env`, and `data/` are
 gitignored (Linux) or on a named volume (Docker), so history and settings are
-never touched.
+never touched. (On Linux, the first upgrade from a version before the
+dedicated service user also changes file *ownership* and the units; see
+"Migrating" below.)
 
 **Linux (installed with `install.sh`):**
 
@@ -152,6 +210,25 @@ curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/upgrade
 reinstalls dependencies, refreshes the systemd units, and restarts the
 services. Pin a version with `REOLAPSE_REF=v0.2.0`, or track the tip of `main`
 with `REOLAPSE_REF=main`.
+
+**Migrating from an install that ran as your own user.** The same command
+migrates automatically: it creates the `reolapse` user, makes you the owner of
+the code, sets `config.yaml`/`.env`/`data` ownership as above, rewrites the
+units to run as `reolapse` with the sandbox, enables the restart path unit, and
+removes the old `/etc/sudoers.d/reolapse` rule. It prints each change (and
+`ok:` lines for what was already done), so a second run changes nothing but the
+restart. Data ownership is changed with a targeted `find … chown` that only
+touches files not already owned by `reolapse`, and the capture and web services
+are stopped while it happens. **Downgrading afterwards** to 0.6.x needs the
+files handed back first:
+
+```bash
+sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env
+```
+
+(use your storage root instead of `/opt/reolapse/data` if it lives elsewhere).
+After changing `storage.root`, re-run `upgrade.sh` — see "Storage outside the
+install directory" above.
 
 **Docker:**
 
