@@ -41,6 +41,20 @@ from events import USER_AGENT, WMO_TAGS, _num
 
 log = logging.getLogger("forecast")
 
+
+def _public_error(exc):
+    """A short description of a fetch failure that is safe to send to the
+    browser. /api/forecast needs no login, and raw exception text is not safe:
+    a requests error quotes the request URL, which carries the latitude and
+    longitude (and a geocoding error the ZIP). The full text goes to the log."""
+    if isinstance(exc, requests.Timeout):
+        return "timed out"
+    if isinstance(exc, requests.HTTPError) and exc.response is not None:
+        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, requests.ConnectionError):
+        return "could not connect"
+    return "unexpected error, see the web service log"
+
 # Open-Meteo serves 10 days of hourly data (verified: 240 hours, CAPE
 # non-null throughout). NWS gridpoint forecasts run to roughly 7 days, so
 # days beyond this are single-source and the UI says so.
@@ -455,7 +469,8 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
         try:
             lat, lon = events.resolve_location(events_cfg)
         except Exception as exc:
-            warnings.append(f"Could not resolve the configured location: {exc}. "
+            log.warning("Could not resolve the configured location: %s", exc)
+            warnings.append(f"Could not resolve the configured location ({_public_error(exc)}). "
                             "Weather forecasting is unavailable; moon events are "
                             "unaffected.")
     else:
@@ -480,8 +495,8 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
             sources["open-meteo"] = {"ok": True}
         except Exception as exc:
             log.warning("Open-Meteo forecast failed: %s", exc)
-            sources["open-meteo"] = {"ok": False, "error": str(exc)}
-            warnings.append(f"Open-Meteo is not responding ({exc}). Storm and "
+            sources["open-meteo"] = {"ok": False, "error": _public_error(exc)}
+            warnings.append(f"Open-Meteo is not responding ({_public_error(exc)}). Storm, wind and "
                             "snow forecasts are missing or incomplete.")
         try:
             periods = fetch_nws(lat, lon)
@@ -495,7 +510,7 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
                 sources["nws"] = {"ok": True, "available": True}
         except Exception as exc:
             log.warning("NWS forecast failed: %s", exc)
-            sources["nws"] = {"ok": False, "available": False, "error": str(exc)}
+            sources["nws"] = {"ok": False, "available": False, "error": _public_error(exc)}
 
     # The calendar the *cameras* are on. A host clock in another zone must not
     # shift the forecast a day relative to the days the Events tab shows.

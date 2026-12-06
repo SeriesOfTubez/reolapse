@@ -109,6 +109,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   off, also on the Config page). It never runs while another build is running.
 
 ### Security
+- The Forecast tab's API (`/api/forecast`, no login needed) no longer passes raw fetch errors to the browser. A failed Open-Meteo, NWS or location lookup used to quote the exception text, and a connection error includes the request URL with your latitude and longitude (a geocoding error, the ZIP). The page now gets a short reason ("timed out", "could not connect", "HTTP 503"); the full error is in the web service log. Found by CodeQL (py/stack-trace-exposure).
 - **The services no longer run as the account that installed them.** On
   systemd installs, capture, the web app and the nightly builds now run as a
   dedicated no-login `reolapse` user inside a systemd sandbox

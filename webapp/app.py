@@ -821,9 +821,12 @@ def create_app(cfg, config_path=None):
             # camera names, all of which /api/videos and the page already show.
             payload["recording"] = recording_view(cfg)
             return jsonify(payload)
-        except Exception as exc:
+        except Exception:
             # Only reached when there's nothing cached to fall back on either.
-            return jsonify({"error": f"forecast unavailable: {exc}", "days": [],
+            # The exception text stays in the log: this route needs no login,
+            # and fetch errors quote URLs that carry the location.
+            log.exception("forecast unavailable")
+            return jsonify({"error": "forecast unavailable, see the web service log", "days": [],
                             "warnings": [], "sources": {}}), 503
 
     @app.get("/api/update-check")

@@ -5,11 +5,14 @@ tag lists for pre-split configs (stdlib unittest, no network).
 """
 
 import datetime as dt
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+
+import requests
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -362,6 +365,65 @@ class RecordingView(unittest.TestCase):
         self.assertEqual(view["cameras"], [{"name": "front", "events_enabled": True},
                                            {"name": "back", "events_enabled": False}])
         self.assertNotIn("password", str(view))
+
+
+# Raw fetch errors must not reach /api/forecast (no login): a requests error
+# quotes the request URL, which carries the location.
+SECRET_URL = "/v1/forecast?latitude=12.3456&longitude=-65.4321"
+
+
+class ForecastErrorText(unittest.TestCase):
+    cfg = {"events": {"weather_enabled": True, "latitude": 12.3456, "longitude": -65.4321}}
+
+    def assertNoLeak(self, out):
+        text = json.dumps(out)
+        self.assertNotIn("12.3456", text)
+        self.assertNotIn("65.4321", text)
+        self.assertNotIn("12345", text)
+
+    def test_open_meteo_and_nws_errors_are_summarised_not_quoted(self):
+        conn = requests.ConnectionError(f"Max retries exceeded with url: {SECRET_URL}")
+        resp = mock.Mock(status_code=503)
+        http = requests.HTTPError(f"503 Server Error for url: {SECRET_URL}", response=resp)
+        with mock.patch.object(forecast, "fetch_open_meteo", side_effect=conn) as om, \
+                mock.patch.object(forecast, "fetch_nws", side_effect=http) as nws, \
+                self.assertLogs("forecast", "WARNING") as logs:
+            out = forecast.build_forecast(self.cfg, Path(tempfile.gettempdir()), days=3)
+        om.assert_called_once()
+        nws.assert_called_once()
+        self.assertEqual(out["sources"]["open-meteo"], {"ok": False, "error": "could not connect"})
+        self.assertEqual(out["sources"]["nws"]["error"], "HTTP 503")
+        self.assertTrue(any("could not connect" in w for w in out["warnings"]))
+        self.assertNoLeak(out)
+        self.assertIn("12.3456", "\n".join(logs.output))    # the detail is in the log
+
+    def test_location_error_is_summarised_not_quoted(self):
+        cfg = {"events": {"weather_enabled": True, "zip": "12345"}}
+        with mock.patch.object(events, "resolve_location",
+                               side_effect=RuntimeError("no match for ZIP 12345")) as rl, \
+                self.assertLogs("forecast", "WARNING"):
+            out = forecast.build_forecast(cfg, Path(tempfile.gettempdir()), days=3)
+        rl.assert_called()          # the path under test was reached
+        self.assertTrue(any("Could not resolve the configured location" in w
+                            for w in out["warnings"]))
+        self.assertNoLeak(out)
+
+    def test_timeout_wording(self):
+        self.assertEqual(forecast._public_error(requests.Timeout(SECRET_URL)), "timed out")
+        self.assertNotIn("12.3456", forecast._public_error(ValueError(SECRET_URL)))
+
+    def test_route_503_does_not_quote_the_exception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"storage": {"root": Path(tmp)}, "events": {}, "cameras": []}
+            app = webapp.create_app(cfg, None)
+            with mock.patch.object(forecast, "get_forecast",
+                                   side_effect=RuntimeError(f"boom {SECRET_URL}")) as gf, \
+                    self.assertLogs("reolapse.web", "ERROR"):
+                res = app.test_client().get("/api/forecast")
+            gf.assert_called_once()
+            self.assertEqual(res.status_code, 503)
+            self.assertNotIn("12.3456", res.get_data(as_text=True))
+            self.assertIn("forecast unavailable", res.get_json()["error"])
 
 
 if __name__ == "__main__":
