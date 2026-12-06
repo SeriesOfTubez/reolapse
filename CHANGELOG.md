@@ -21,8 +21,37 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `GET /api/cameras/<camera>/latest.jpg` serves a camera's newest frame
   (unauthenticated, like the video pages; `Cache-Control: no-store`).
 - New dependency: `paho-mqtt`.
+- **The web app runs under Gunicorn** (gthread workers, 2 workers x 8 threads by
+  default) in the systemd unit and in Docker Compose, instead of Flask's
+  development server. `python webapp/app.py` still starts the development
+  server for local use. New dependency: `gunicorn`.
+- New optional `webapp:` settings, all documented in `config.example.yaml`:
+  `workers` and `threads` (restart the web service to apply), `session_hours`
+  (applies to new logins), `login_max_failures` and `login_window_seconds`
+  (apply immediately). Out-of-range values are rejected on save; the lockout
+  can't be turned off. The Config page doesn't show them yet.
+- The systemd web unit gets `StateDirectory=reolapse`: `/var/lib/reolapse`
+  holds `web-state.sqlite3` (mode 0600, local disk, created by systemd, so
+  `install.sh`/`upgrade.sh` need no changes). It contains only hashed session
+  tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Logins now survive a web restart.** Sessions and the failed-login window
+  moved from process memory to SQLite so every Gunicorn worker shares them, so
+  pressing Restart services no longer logs you out. Changing or clearing the
+  passcode still logs every session out. Only a hash of each session token is
+  stored. If the state database can't be opened, logins return 503 and
+  passcode-protected pages stay locked (it never fails open); a passcode-free
+  install doesn't use the database at all.
+- **A change to `config.yaml` now reaches the web app without a restart,**
+  whether it was saved from the Config page (in any worker) or hand-edited:
+  each worker reloads the file when it changes, keeps the last good config if
+  the new one is broken (logging one error), and recovers on the next good
+  edit. Capture and builds still need a restart. `config.yaml` is now written
+  in place under a file lock and read under a shared lock, so a reader can't
+  see a half-written file.
+- The failed-login limit now counts an attempt before the passcode is checked,
+  so a burst of simultaneous guesses can't overshoot it.
 - The Restart services button now says whether capture actually restarted
   ("Capture restarted at …"), and saving a changed `storage.root` on the Config
   page reminds you to re-run `upgrade.sh`. Saving the config no longer copies

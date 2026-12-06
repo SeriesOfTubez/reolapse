@@ -1,0 +1,37 @@
+"""Gunicorn settings for the web app (systemd unit and Compose both run
+`gunicorn -c webapp/gunicorn.conf.py` from the install directory).
+
+Host, port, workers and threads come from the `webapp:` section of config.yaml
+(REOLAPSE_CONFIG overrides the path), so there is no bind address in the unit
+or Compose files. Changing any of them needs a web restart.
+"""
+
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+# `webapp.app:wsgi()` and `common` import from the install directory whatever
+# the working directory is.
+sys.path.insert(0, str(ROOT))
+chdir = str(ROOT)
+
+from common import DEFAULT_CONFIG, load_config, webapp_setting  # noqa: E402
+
+_cfg = load_config(os.environ.get("REOLAPSE_CONFIG") or str(DEFAULT_CONFIG))
+_web = _cfg.get("webapp") or {}
+
+bind = f"{_web.get('host', '127.0.0.1')}:{_web.get('port', 8080)}"
+worker_class = "gthread"
+workers = webapp_setting(_cfg, "workers")
+threads = webapp_setting(_cfg, "threads")
+wsgi_app = "webapp.app:wsgi()"
+
+# Each worker builds its own app from the file (see app.wsgi), so a worker
+# restart picks up code and config cleanly and nothing is shared by fork.
+preload_app = False
+# Werkzeug logged every request; that is noise in the journal. Errors still log.
+accesslog = None
+errorlog = "-"
+timeout = 60
+graceful_timeout = 10

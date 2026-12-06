@@ -38,6 +38,8 @@ _SKY = {}
 
 # Network lookups that never change for a given location (e.g. which NWS station
 # is nearest), so we don't re-resolve them on every poll.
+# Per process, on purpose (each Gunicorn web worker has its own): correctness
+# doesn't depend on sharing; the cost is one lookup per process.
 _NET_CACHE = {}
 
 

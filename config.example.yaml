@@ -315,6 +315,12 @@ webapp:
   host: 0.0.0.0
   port: 8080
   accent_color: amber         # amber (default) / green / blue / red / purple / yellow
+  # Web server and login tuning. All optional; the values shown are the defaults.
+  # workers: 2                  # Gunicorn worker processes, 1-16 (restart the web service to apply)
+  # threads: 8                  # threads per worker, 1-64 (restart to apply)
+  # session_hours: 12           # how long a login lasts, 1-720 (applies to new logins)
+  # login_max_failures: 10      # failed logins allowed within the window, 1-100 (applies live)...
+  # login_window_seconds: 300   # ...before the login locks out, 30-86400 (applies live)
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the
   # Config page, which stores a salted scrypt hash here as:

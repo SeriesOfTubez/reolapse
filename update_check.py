@@ -27,6 +27,8 @@ log = logging.getLogger("reolapse.update")
 GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/SeriesOfTubez/reolapse/releases/latest"
 UPDATE_CHECK_CACHE_SECONDS = 6 * 3600
 
+# Per web worker, on purpose (Gunicorn runs several): nothing depends on the
+# workers agreeing; the cost is N GitHub calls per TTL.
 _update_cache = {"checked_at": 0.0, "latest_version": None, "release_url": None}
 _update_cache_lock = threading.Lock()
 

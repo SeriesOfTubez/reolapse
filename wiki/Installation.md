@@ -171,6 +171,18 @@ sudo systemctl reset-failed reolapse-restart.service reolapse-restart.path
 sudo systemctl start reolapse-restart.path
 ```
 
+### The web server and its state file
+
+The web service runs under Gunicorn (2 worker processes by default; see
+`webapp.workers` / `webapp.threads` in the [Configuration Reference](Configuration-Reference)).
+Login sessions and the failed-login count live in `/var/lib/reolapse/web-state.sqlite3`,
+which systemd creates for the service user (`StateDirectory=reolapse`, mode
+0700), so upgrades need nothing extra and the file stays on local disk even if
+`storage.root` is a network share. It is read at startup: it doesn't move if
+you change `storage.root` on the Config page. Under Docker it sits in the data
+volume, and the `web` service runs `gunicorn -c webapp/gunicorn.conf.py`.
+`python webapp/app.py` still starts a single-process development server.
+
 ### Storage outside the install directory
 
 The services run in a systemd sandbox that can only write to
