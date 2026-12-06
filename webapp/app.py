@@ -28,6 +28,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 import urllib3
@@ -59,16 +60,51 @@ PASSWORD_VAR_RE = re.compile(r"^REOLINK_PASSWORD(_\w+)?$")
 MQTT_PASSWORD_VAR_RE = re.compile(r"^MQTT_PASSWORD(_\w+)?$")
 MQTT_SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
 
-# name -> (accent, accent-strong, accent-quiet rgba). All calibrated to
-# roughly the same lightness/saturation as the amber default so a single
-# fixed dark --accent-contrast text color stays readable on every option.
+# Selectable accent colours: name -> hex. The CSS carries the full palette
+# (webapp/static/css/app.css, one [data-accent="<name>"] block each); this
+# table names the valid choices and a test keeps the hexes in step. An accent
+# is only offered if its OKLCH hue sits at least 40 degrees from every
+# semantic colour (danger/warning/success/info), so an accent can never be
+# mistaken for a status.
 ACCENT_COLORS = {
-    "amber":  ("#f2a94e", "#f79a3e", "rgba(242, 169, 78, 0.14)"),
-    "green":  ("#6fcf97", "#57bd82", "rgba(111, 207, 151, 0.14)"),
-    "blue":   ("#6fa8f5", "#5b93e8", "rgba(111, 168, 245, 0.14)"),
-    "red":    ("#f2705b", "#e85940", "rgba(242, 112, 91, 0.14)"),
-    "purple": ("#b18cf2", "#9d72e8", "rgba(177, 140, 242, 0.14)"),
-    "yellow": ("#e8d44a", "#dcc430", "rgba(232, 212, 74, 0.14)"),
+    "blue":   "#5b9cf5",
+    "indigo": "#7c8cf8",
+    "violet": "#a78bfa",
+    "orchid": "#d68be8",
+}
+DEFAULT_ACCENT = "indigo"
+# Names from before the palette changed. A config.yaml that still says
+# "amber" keeps loading and validating; it is shown (and served) as the
+# mapped colour, and the next save from the Config page writes the new name.
+LEGACY_ACCENTS = {
+    "purple": "violet",
+    "amber": "indigo",
+    "green": "indigo",
+    "red": "indigo",
+    "yellow": "indigo",
+}
+
+
+def resolve_accent(name):
+    """The accent to render for a configured name. Only ever returns a key of
+    ACCENT_COLORS, so it is safe to put in an HTML attribute."""
+    if isinstance(name, str):
+        if name in ACCENT_COLORS:
+            return name
+        if name in LEGACY_ACCENTS:
+            return LEGACY_ACCENTS[name]
+    return DEFAULT_ACCENT
+
+
+# Sent on every response. Nothing in the UI needs anything but its own origin:
+# no inline script or style, no CDN, no framing.
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "media-src 'self'; connect-src 'self'; font-src 'self'; base-uri 'none'; "
+        "form-action 'self'; frame-ancestors 'none'"),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
 }
 
 REQUIRED_SECTIONS = ("capture", "storage", "daily_video", "yearly")
@@ -254,7 +290,7 @@ def validate_config(cfg):
             problems.append(f"missing or invalid '{section}' section")
 
     accent = (cfg.get("webapp") or {}).get("accent_color")
-    if accent and accent not in ACCENT_COLORS:
+    if accent and accent not in ACCENT_COLORS and accent not in LEGACY_ACCENTS:
         problems.append(f"webapp.accent_color {accent!r} must be one of {sorted(ACCENT_COLORS)}")
 
     include_events = (cfg.get("daily_video") or {}).get("include_events")
@@ -684,18 +720,21 @@ def create_app(cfg, config_path=None):
             return fn(*args, **kwargs)
         return wrapper
 
+    @app.after_request
+    def add_security_headers(resp):
+        for name, value in SECURITY_HEADERS.items():
+            resp.headers[name] = value
+        return resp
+
     @app.get("/")
     def index():
         cfg = state["cfg"]
         html = (Path(app.static_folder) / "index.html").read_text(encoding="utf-8")
-        name = (cfg.get("webapp") or {}).get("accent_color", "amber")
-        accent, strong, quiet = ACCENT_COLORS.get(name, ACCENT_COLORS["amber"])
-        # A tiny override block placed right before </head>: same specificity
-        # as the stylesheet's own :root block, so it wins by cascade order
-        # without touching the static file or needing a templating engine.
-        override = (f"<style>:root {{ --accent: {accent}; "
-                    f"--accent-strong: {strong}; --accent-quiet: {quiet}; }}</style>")
-        html = html.replace("</head>", override + "</head>")
+        # Both values come from fixed sets (a key of ACCENT_COLORS, the release
+        # version), never from raw config text.
+        accent = resolve_accent((cfg.get("webapp") or {}).get("accent_color"))
+        html = (html.replace("__ACCENT__", accent)
+                    .replace("__ASSET_VERSION__", quote(APP_VERSION, safe="")))
         return html, 200, {"Content-Type": "text/html; charset=utf-8"}
 
     @app.get("/api/videos")
@@ -922,7 +961,7 @@ def create_app(cfg, config_path=None):
         return jsonify({
             "config": parsed,
             "path": str(state["path"]),
-            "accent_colors": sorted(ACCENT_COLORS),
+            "accent_colors": list(ACCENT_COLORS),
             "password_vars": available_password_vars(),
             "mqtt_password_vars": available_mqtt_password_vars(),
             "detected_timezone": detected_tz,

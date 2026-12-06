@@ -160,7 +160,7 @@ class PageSource(Env):
     browser pass over the Config page."""
 
     def section(self):
-        html = (ROOT / "webapp" / "static" / "index.html").read_text(encoding="utf-8")
+        html = (ROOT / "webapp" / "static" / "js" / "app.js").read_text(encoding="utf-8")
         start = html.index("function buildWebappSection()")
         end = html.index("function buildMqttSection()")
         self.assertLess(start, end)

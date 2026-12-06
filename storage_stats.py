@@ -192,7 +192,12 @@ def _human_duration(days: float) -> str:
         return f"~{round(days)} days"
     if days < 730:
         return f"~{round(days / 30)} months"
-    return f"~{round(days / 365, 1)} years"
+    years = days / 365
+    # One decimal is useful at 2-10 years; beyond that the tenth is noise, and
+    # "~1558.1 years" just reads as a bug.
+    if years < 10:
+        return f"~{round(years, 1)} years"
+    return f"~{round(years):,} years"
 
 
 def _forecast(cfg, system, days_running):

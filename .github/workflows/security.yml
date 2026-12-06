@@ -178,6 +178,36 @@ jobs:
             exit 1
           fi
 
+  ui-tests:
+    name: UI logic tests (Node)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Node's built-in test runner only: no package.json, no npm install, no
+      # packages (nothing for Trivy/Dependabot to track). The pure logic the
+      # Config page relies on lives in webapp/static/js/model.js.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+
+      # A mistyped path makes `node --test` run zero tests and still exit 0,
+      # so insist that at least one test actually ran. pipefail keeps node's own
+      # exit status, so a failing test still fails the step.
+      - name: UI tests
+        shell: bash
+        run: |
+          set -o pipefail
+          node --test webapp/static/js/tests/ 2>&1 | tee "$RUNNER_TEMP/node-test.log"
+          if ! grep -qE ' tests [1-9][0-9]*$' "$RUNNER_TEMP/node-test.log"; then
+            echo "::error::node --test ran no tests"
+            exit 1
+          fi
+
   trivy:
     name: SCA, IaC & image (Trivy)
     runs-on: ubuntu-latest
