@@ -29,7 +29,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `workers` and `threads` (restart the web service to apply), `session_hours`
   (applies to new logins), `login_max_failures` and `login_window_seconds`
   (apply immediately). Out-of-range values are rejected on save; the lockout
-  can't be turned off. The Config page doesn't show them yet.
+  can't be turned off. All five are on the Config page (Web UI section, in
+  Server and Sign-in groups), with their ranges served by `GET /api/config`.
 - The systemd web unit gets `StateDirectory=reolapse`: `/var/lib/reolapse`
   holds `web-state.sqlite3` (mode 0600, local disk, created by systemd, so
   `install.sh`/`upgrade.sh` need no changes). It contains only hashed session

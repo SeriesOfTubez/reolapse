@@ -915,6 +915,10 @@ def create_app(cfg, config_path=None):
             "password_vars": available_password_vars(),
             "mqtt_password_vars": available_mqtt_password_vars(),
             "detected_timezone": detected_tz,
+            # The ranges for the webapp: settings, so the Config page never
+            # hard-codes them (common.WEBAPP_SETTINGS is the one source).
+            "webapp_limits": {k: {"default": d, "min": lo, "max": hi}
+                              for k, (d, lo, hi) in WEBAPP_SETTINGS.items()},
         })
 
     @app.post("/api/config")
