@@ -417,6 +417,42 @@ class RealCli(Base):
         res = self.run_cli("--wait")
         self.assertNotEqual(res.returncode, 2, res.stderr)   # 2 = argparse error
 
+    def test_flags_before_the_subcommand_are_honoured(self):
+        # argparse: a subparser's own default used to overwrite a shared flag
+        # given BEFORE the subcommand, so `--wait daily` silently didn't wait
+        # and `--config X daily` silently used the default config.
+        env = dict(os.environ, PATH=f"{self.bin}{os.pathsep}{os.environ['PATH']}")
+        holder = self.hold("daily --date 2026-12-05")
+        proc = subprocess.Popen(
+            [sys.executable, str(ROOT / "build_timelapse.py"), "--wait",
+             "--config", str(self.config), "daily", "--date", "2020-01-02"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+            env=env, cwd=str(ROOT))
+        try:
+            seen = []
+            deadline = time.monotonic() + TIMEOUT
+            while time.monotonic() < deadline:
+                ready, _, _ = select.select([proc.stderr], [], [], 1.0)
+                if ready:
+                    line = proc.stderr.readline()
+                    if not line:
+                        break
+                    seen.append(line)
+                    if "waiting for the running build" in line:
+                        break
+            self.assertTrue(any("waiting for the running build" in l for l in seen),
+                            "--wait before the subcommand was ignored: " + "".join(seen))
+            holder.stop()
+            rest = proc.communicate(timeout=TIMEOUT)[1]
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        self.assertNotEqual(proc.returncode, 75, rest)
+        # --config before the subcommand was used: the stale leftover in THIS
+        # config's storage root is gone (the default config has another root).
+        self.assertFalse(self.stale.exists(), rest)
+
 
 if __name__ == "__main__":
     unittest.main()

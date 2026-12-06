@@ -1104,8 +1104,11 @@ def selected_cameras(cfg, name):
 
 
 def main():
-    shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument("--config", default=None, help="path to config.yaml")
+    # SUPPRESS: these flags are shared by the main parser and every subparser,
+    # and a subparser's own default would otherwise overwrite a value given
+    # BEFORE the subcommand (`--wait daily` silently didn't wait).
+    shared = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    shared.add_argument("--config", help="path to config.yaml")
     shared.add_argument("--wait", action="store_true",
                         help="if another build is running, wait for it (up to "
                              "storage.build_lock_wait_minutes) instead of exiting 75")
@@ -1138,9 +1141,9 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     require_ffmpeg()
-    cfg = load_config(args.config)
+    cfg = load_config(getattr(args, "config", None))
     wait_seconds = None
-    if args.wait:
+    if getattr(args, "wait", False):
         wait_seconds = 60 * build_lock_wait_minutes(cfg, warn=log.warning)
     try:
         # Held across the stale cleanup and the whole command: a refused build

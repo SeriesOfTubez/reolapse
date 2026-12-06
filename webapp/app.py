@@ -37,7 +37,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_LOCK_WAIT_MINUTES,  # noqa: E402
-                    DEFAULT_CONFIG, WEBAPP_SETTINGS, build_lock_wait_minutes_valid, check_storage_writable, load_config,
+                    DEFAULT_CONFIG, WEBAPP_SETTINGS, build_lock_wait_minutes_valid,
+                    check_storage_writable, load_config,
                     local_today, newest_frame, read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_setting, webapp_setting_valid, write_config_text)
