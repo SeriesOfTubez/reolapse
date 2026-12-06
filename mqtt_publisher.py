@@ -1,7 +1,7 @@
 """Publish ReoLapse's on-disk state to MQTT for Home Assistant (phase 1: read only).
 
-A daemon thread inside the web process wakes every `mqtt.publish_interval_seconds`,
-reads the files capture/build already write (frames, capture_misses.jsonl,
+A daemon thread inside the capture service (`capture.py --loop`) wakes every
+`mqtt.publish_interval_seconds`, reads the files capture/build already write (frames, capture_misses.jsonl,
 conditions/, build_status.json, storage_stats.json, videos/) and publishes what
 changed, using Home Assistant MQTT discovery. There are NO command topics; the
 only subscription is `<discovery_prefix>/status`, so HA's "birth" message can
@@ -12,7 +12,7 @@ Layout of the file:
     builders) that need no broker and are what the tests exercise;
   * `Publisher`, the thread + paho client wrapper.
 
-The publisher must never break the web app: it is a daemon thread, every tick is
+The publisher must never break capture: it is a daemon thread, every tick is
 wrapped in try/except, and a dead broker is logged once per state change.
 Credentials are never logged and never put in a payload.
 """
@@ -492,10 +492,11 @@ def build_states(cfg, settings, tz):
 # --------------------------------------------------------------------------
 
 class Publisher:
-    """Background publisher. `get_cfg()` returns the live config (the web app's
-    mutable state["cfg"]), `tz_fn()` the resolved capture tzinfo, and
-    `update_fn()` the cached check_for_update() dict. All three are injected so
-    this module never imports the web app."""
+    """Background publisher. `get_cfg()` returns the config (capture passes the
+    dict it loaded at startup, so setting changes need a capture restart),
+    `tz_fn()` the resolved capture tzinfo, and `update_fn()` the cached
+    update_check.check_for_update() dict. All three are injected so this module
+    stays independent of its caller."""
 
     def __init__(self, get_cfg, tz_fn=None, update_fn=None, forecast_fn=None):
         self._get_cfg = get_cfg
@@ -647,7 +648,7 @@ class Publisher:
         """Clear (empty retained payload) any entity we published before that is
         no longer wanted — a removed camera, or a changed node_id. The set of
         previously published topics lives in <storage>/mqtt_discovery.json so a
-        camera removed while the web service was down is still cleaned up."""
+        camera removed while the capture service was down is still cleaned up."""
         path = self._owned_path(cfg)
         if self._owned is None:
             try:
@@ -770,7 +771,7 @@ _instance_lock = threading.Lock()
 
 def ensure_started(get_cfg, tz_fn=None, update_fn=None):
     """Start the publisher once per process (no-op if it is already running,
-    so a repeated create_app() or a config save can call it freely)."""
+    so repeated calls are harmless)."""
     global _instance
     with _instance_lock:
         if _instance is None:

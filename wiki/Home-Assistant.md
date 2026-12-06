@@ -11,16 +11,18 @@ over MQTT, using MQTT discovery so the entities appear on their own. It is
 
 ## How it works
 
-A background thread inside the web service (`reolapse-web`, or the `web`
-container) wakes every `mqtt.publish_interval_seconds` (default 30, minimum 10),
+A background thread inside the capture service (`reolapse-capture`, or the
+`capture` container) wakes every `mqtt.publish_interval_seconds` (default 30, minimum 10),
 reads the files capture and the builds already write, and publishes only the
 values that changed. It never touches the cameras and cannot affect capture or
-video builds. If the broker is down it logs once and keeps retrying; the web UI
-is unaffected.
+video builds. If the broker is down it logs once and keeps retrying; capture is
+unaffected.
 
-Because it lives in the web service, it keeps publishing even when the capture
-service is dead. That is deliberate: see [alerting on a dead capture
-process](#alert-when-capture-stops).
+Because it lives in the capture service, Home Assistant's availability means
+"capture is up". If capture stops (a crash, a stopped service, a container that
+is down), the broker's last-will marks ReoLapse `offline` and **all entities go
+`unavailable`**. Alert on that: see [alerting when capture
+stops](#alert-when-capture-stops).
 
 ## 1. Set up a broker
 
@@ -61,8 +63,10 @@ If your broker needs no login, leave `password` out entirely. Referencing a
 `${MQTT_PASSWORD}` that isn't set stops the app from starting, exactly like an
 unset camera password.
 
-Changes saved on the Config page take effect within one publish interval: no
-restart is needed to switch it on, off, or to change the broker.
+MQTT settings are read when capture starts, so after changing them (on the
+Config page or in `config.yaml`) restart capture. The Config page's Restart
+button restarts capture and web on systemd installs; on Docker, restart the
+`capture` container.
 
 | Key | Meaning |
 |---|---|
@@ -115,13 +119,17 @@ Notes on how some of these behave:
   no login, so reaching it is as open as reaching the rest of the web UI. See
   [Security](Security).
 - **Video built** only fires for videos that appear *after* ReoLapse starts
-  publishing; restarting the web service does not replay existing videos.
+  publishing; restarting the capture service does not replay existing videos.
 
 ## Example automations
 
 ### Alert when capture stops
 
-Fires when a camera hasn't produced a frame for 30 minutes. Adjust the entity
+If the capture service itself stops, every ReoLapse entity goes `unavailable`
+(the broker's last-will); alert on that, for example with a state trigger on
+`unavailable` for a few minutes. The automation below covers the other case: a
+capture process that is alive but not getting frames (camera offline, network).
+It fires when a camera hasn't produced a frame for 30 minutes. Adjust the entity
 id to your camera, and the threshold to your capture interval and window (a
 camera on a daylight window stops overnight, so add a time condition or limit
 it to the hours it should be running).
@@ -146,9 +154,8 @@ automation:
           message: "front-yard hasn't captured a frame in over 30 minutes."
 ```
 
-Because ReoLapse publishes `offline` as the availability status if the web
-service itself goes away, the entities show as `unavailable` in that case, which
-you can alert on separately.
+When capture stops or loses its connection, the broker publishes `offline` as
+the availability status (the last-will), so the entities show as `unavailable`.
 
 ### Video built: notify your phone
 

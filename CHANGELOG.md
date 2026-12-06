@@ -15,7 +15,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   disk free / storage used / runway, the next forecast event and update status.
   Nothing in Home Assistant can command ReoLapse. The broker password is a
   `${MQTT_PASSWORD}` reference like camera passwords, and TLS always verifies
-  the broker's certificate. See the new Home Assistant wiki page.
+  the broker's certificate. It runs in the capture service, so entities show
+  unavailable when capture is down, and MQTT settings take effect after capture
+  restarts. See the new Home Assistant wiki page.
 - `GET /api/cameras/<camera>/latest.jpg` serves a camera's newest frame
   (unauthenticated, like the video pages; `Cache-Control: no-store`).
 - New dependency: `paho-mqtt`.

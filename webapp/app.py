@@ -29,6 +29,7 @@ import yaml
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, load_config,  # noqa: E402
                     local_today, newest_frame, read_build_status, snapshots_dir,
                     tzinfo_for, videos_dir)
@@ -88,84 +89,6 @@ MIN_INTERVAL_SECONDS = 10
 
 # Keep in sync with forecast.py's MAX_FORECAST_DAYS — Open-Meteo's ceiling.
 MAX_FORECAST_DAYS = 10
-
-# --- Update check ------------------------------------------------------------
-# A quiet "a newer release exists" banner. Checked against GitHub's own
-# releases API, not npm/pip-style telemetry — no data about this install ever
-# leaves it. Cached in-process (same shape as forecast.py's _CACHE) so the
-# browser polling this on every page load doesn't turn into a GitHub API call
-# on every page load; a release lands at most every few weeks, so six hours of
-# staleness costs nothing. On any failure (offline, rate-limited, GitHub down)
-# this just silently reports no update — a missed banner for a few hours is
-# nothing, unlike the weather APIs where a wrong "all clear" hides a storm.
-GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/SeriesOfTubez/reolapse/releases/latest"
-UPDATE_CHECK_CACHE_SECONDS = 6 * 3600
-
-_update_cache = {"checked_at": 0.0, "latest_version": None, "release_url": None}
-_update_cache_lock = threading.Lock()
-
-
-def _version_tuple(v):
-    """(major, minor, patch) for a plain 'X.Y.Z' string, or None if it isn't
-    one — a pre-release tag, a 'v' prefix left in by mistake, anything
-    unparseable. None compares as "don't know", never as an update."""
-    try:
-        parts = tuple(int(p) for p in str(v).split("."))
-        return parts if parts else None
-    except (TypeError, ValueError):
-        return None
-
-
-def check_for_update():
-    """{"current_version", "latest_version", "update_available", "release_url"}.
-
-    update_available is only True when the latest release is a STRICTLY newer
-    version than what's running — never merely "different" — so a dev build
-    running ahead of the last tag (e.g. this very checkout, mid-development)
-    doesn't light up the banner just because its VERSION file hasn't been
-    bumped yet.
-    """
-    now = time.time()
-    with _update_cache_lock:
-        stale = now - _update_cache["checked_at"] > UPDATE_CHECK_CACHE_SECONDS
-    if stale:
-        try:
-            resp = requests.get(GITHUB_RELEASES_LATEST_URL, timeout=5,
-                                headers={"Accept": "application/vnd.github+json"})
-            resp.raise_for_status()
-            data = resp.json()
-            tag = str(data.get("tag_name") or "").lstrip("v")
-            # Trust the tag/version text (rendered as text, never HTML) but
-            # not an arbitrary URL — only ever hand the frontend a link that
-            # actually points at this project's own GitHub releases page.
-            html_url = str(data.get("html_url") or "")
-            if not html_url.startswith("https://github.com/SeriesOfTubez/reolapse/releases/"):
-                html_url = None
-            with _update_cache_lock:
-                _update_cache["checked_at"] = now
-                _update_cache["latest_version"] = tag or None
-                _update_cache["release_url"] = html_url
-        except Exception:
-            log.warning("update check failed", exc_info=True)
-            with _update_cache_lock:
-                # Still mark it checked — a GitHub outage shouldn't turn into a
-                # request-per-page-load loop until it recovers.
-                _update_cache["checked_at"] = now
-
-    with _update_cache_lock:
-        latest = _update_cache["latest_version"]
-        release_url = _update_cache["release_url"]
-
-    current_t = _version_tuple(APP_VERSION)
-    latest_t = _version_tuple(latest)
-    update_available = bool(current_t and latest_t and latest_t > current_t)
-    return {
-        "current_version": APP_VERSION,
-        "latest_version": latest,
-        "update_available": update_available,
-        "release_url": release_url if update_available else None,
-    }
-
 
 # --- Config-page authentication --------------------------------------------
 # A single optional passcode (no username) gates the Config page and its
@@ -658,21 +581,6 @@ def create_app(cfg, config_path=None):
             return fn(*args, **kwargs)
         return wrapper
 
-    def start_mqtt():
-        """Start the Home Assistant publisher once, if MQTT is enabled. Safe to
-        call repeatedly (ensure_started is a no-op while it is running). The
-        thread reads state["cfg"] on every tick, so later config saves —
-        including turning it off — need no further wiring."""
-        if not (state["cfg"].get("mqtt") or {}).get("enabled"):
-            return
-        try:
-            import mqtt_publisher
-            mqtt_publisher.ensure_started(lambda: state["cfg"], resolved_tz,
-                                          check_for_update)
-        except Exception:
-            # Never let the HA integration take the web UI down with it.
-            log.exception("could not start the MQTT publisher")
-
     @app.get("/")
     def index():
         cfg = state["cfg"]
@@ -963,7 +871,6 @@ def create_app(cfg, config_path=None):
         except SystemExit as exc:
             return jsonify({"ok": True, "note": note,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
-        start_mqtt()   # picks up MQTT being switched on from the Config page
         return jsonify({"ok": True, "note": note,
                         "warnings": config_warnings(state["cfg"])})
 
@@ -1159,7 +1066,6 @@ def create_app(cfg, config_path=None):
                     f"updated ({exc}). It will self-heal on the next nightly build.")
         return jsonify(result)
 
-    start_mqtt()
     return app
 
 
@@ -1169,8 +1075,8 @@ def main():
     args = parser.parse_args()
 
     # Same setup as capture/scheduler/build. Without it Python's fallback only
-    # prints WARNING and up, so every INFO line here — MQTT "connected"
-    # included — was silently dropped.
+    # prints WARNING and up, so every INFO line here (build starts, restarts)
+    # was silently dropped.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
     cfg = load_config(str(config_path))

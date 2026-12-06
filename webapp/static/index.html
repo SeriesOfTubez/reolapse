@@ -3334,10 +3334,13 @@ function buildWebappSection() {
 function buildMqttSection() {
   const sec = document.createElement("div");
   sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Home Assistant (MQTT)</h3>`;
+  sec.innerHTML = `<h3>Home Assistant (MQTT)</h3>
+    <div class="cfg-hint-block">MQTT settings take effect after capture restarts. The Restart
+    button restarts capture and web on systemd installs; on Docker, restart the
+    <code>capture</code> container.</div>`;
   sec.appendChild(fieldRow("Publish to Home Assistant", "Publishes camera, burst, build, disk and "
     + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
-    + "control ReoLapse. Takes effect on save, no restart needed.",
+    + "control ReoLapse. Publishing runs in the capture service, so changes apply after capture restarts.",
     checkboxField("mqtt.enabled", {default: false})));
   sec.appendChild(fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
     + "machine's IP for the Mosquitto add-on. Not <code>core-mosquitto</code>: that name only works "
