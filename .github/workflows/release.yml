@@ -21,17 +21,23 @@ on:
   push:
     tags: ["v*"]
 
-# contents: write covers both creating the release and pushing to
-# <repo>.wiki.git. Declaring any permissions block resets everything else to
-# none, so this has to be explicit.
-permissions:
-  contents: write
+# Nothing by default; the one job below asks for what it needs.
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   release:
+    name: Release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write # creates the release and pushes to <repo>.wiki.git
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: VERSION must match the tag
         run: |
@@ -66,13 +72,19 @@ jobs:
       # ref: master is required — a wiki repo's default branch is master and
       # has no vX.Y.Z tag, so checkout's default (github.ref) would fail.
       - name: Check out the wiki repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           repository: ${{ github.repository }}.wiki
           ref: master
           path: wiki-repo
 
+      # The checkout above keeps no credentials, so the push authenticates
+      # itself with a one-off header (what actions/checkout does) instead of a
+      # token stored in .git/config or the remote URL.
       - name: Mirror wiki/ onto the wiki
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           if ! ls wiki/*.md >/dev/null 2>&1; then
             echo "::error::wiki/ contains no .md pages — refusing to wipe the live wiki."
@@ -88,5 +100,8 @@ jobs:
             echo "wiki already matches wiki/ at $GITHUB_REF_NAME — nothing to push"
           else
             git commit -m "Sync wiki from $GITHUB_REF_NAME ($GITHUB_SHA)"
-            git push
+            # GitHub masks the raw token in logs but not its base64 form; mask that too.
+            auth="$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
+            echo "::add-mask::${auth}"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" push origin HEAD:master
           fi

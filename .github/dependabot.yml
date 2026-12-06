@@ -1,3 +1,9 @@
+# Cooldown: a release must be a week old before a pull request offers it, so a
+# hijacked release has time to be noticed and pulled.
+# Dependabot can't see what is pinned by hand: the Gitleaks image digest, the
+# Semgrep and Hadolint versions (and Hadolint's sha256) and the Trivy `version:`
+# in the workflows, and the apk version pins in the Dockerfile. Bump those
+# deliberately.
 version: 2
 updates:
   # requirements.txt uses >= floors, so this mostly surfaces security alerts
@@ -6,6 +12,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       python:
         patterns: ["*"]
@@ -14,6 +22,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]
@@ -24,6 +34,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 7
     ignore:
       - dependency-name: python
         update-types: ["version-update:semver-minor", "version-update:semver-major"]

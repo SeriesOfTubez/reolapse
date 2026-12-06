@@ -1,15 +1,25 @@
 name: security
 
-# Runs the same checks we validate locally: secrets (Gitleaks), SAST (Semgrep),
-# SCA + IaC + container image (Trivy). Weekly schedule catches CVEs disclosed
-# after a commit lands. Vulnerability gates use --ignore-unfixed so the build
-# only fails on issues you can actually act on, not unfixable base-image CVEs.
-# Scanner versions are pinned so a compromised or broken upstream release can't
-# silently change what CI runs; bump them deliberately.
+# Runs the same checks we validate locally: secrets (Gitleaks), SAST (Semgrep
+# and CodeQL), SCA + IaC + container image (Trivy), the Dockerfile (Hadolint)
+# and the unit tests. Weekly schedule catches CVEs disclosed after a commit
+# lands. Vulnerability gates ignore unfixed CVEs so the build only fails on
+# issues you can actually act on, not unfixable base-image CVEs.
+#
+# Every scanner is pinned so a compromised or broken upstream release can't
+# silently change what CI runs: actions to a commit SHA, the Gitleaks image to a
+# digest, Semgrep and Hadolint to an exact version (Hadolint also to a sha256),
+# Trivy to an exact `version:`. Dependabot bumps the actions only; the rest are
+# bumped by hand, deliberately.
+#
+# Findings reach the repository's Security tab (code scanning) as SARIF, one
+# category per scanner. Each scan step is allowed to fail so its results are
+# uploaded first; a later "Fail on ..." step then fails the job. Uploads are
+# skipped for pull requests from forks, whose token is read-only.
 
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
   schedule:
     - cron: "0 6 * * 1"   # Mondays 06:00 UTC
@@ -19,8 +29,13 @@ permissions:
   contents: read
 
 env:
-  GITLEAKS_VERSION: v8.30.1
-  TRIVY_VERSION: v0.76.1
+  GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+  SEMGREP_VERSION: 1.185.0
+  TRIVY_VERSION: v0.76.2
+  HADOLINT_VERSION: v2.15.1
+  HADOLINT_SHA256: c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
+  # 'false' for a pull request from a fork (its token cannot upload SARIF).
+  UPLOAD: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
 
 concurrency:
   group: security-${{ github.ref }}
@@ -30,57 +45,302 @@ jobs:
   secrets:
     name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+      security-events: write # upload results to code scanning
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0   # full history so every commit is scanned
+          persist-credentials: false
+
       - name: Gitleaks
+        id: gitleaks
+        continue-on-error: true
         run: |
-          docker run --rm -v "$PWD:/repo" "ghcr.io/gitleaks/gitleaks:${GITLEAKS_VERSION}" \
-            detect --source=/repo --redact --exit-code 1
+          docker run --rm -v "$PWD:/repo" "${GITLEAKS_IMAGE}" \
+            detect --source=/repo --redact --exit-code 1 \
+            --report-format sarif --report-path /repo/gitleaks.sarif
+
+      - name: Upload Gitleaks results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.UPLOAD == 'true' && hashFiles('gitleaks.sarif') != ''
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+      - name: Fail on Gitleaks findings
+        if: steps.gitleaks.outcome == 'failure'
+        run: exit 1
 
   sast:
     name: SAST (Semgrep)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+      security-events: write # upload results to code scanning
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - run: pip install semgrep
+
+      - run: pip install "semgrep==${SEMGREP_VERSION}"
+
       - name: Semgrep
+        id: semgrep
+        continue-on-error: true
         run: |
           semgrep scan --error --metrics=off \
-            --config p/python --config p/security-audit --config p/secrets
+            --config p/python --config p/security-audit --config p/secrets \
+            --sarif-output semgrep.sarif
+
+      # Semgrep writes a finding silenced in the code (`nosemgrep`, with its
+      # reason beside it) into the SARIF as "suppressed", and code scanning
+      # would list it as an open alert. Leave those out of the upload.
+      - name: Keep suppressed findings out of the upload
+        if: always() && hashFiles('semgrep.sarif') != ''
+        run: |
+          jq 'del(.runs[].results[]? | select((.suppressions // []) | length > 0))' \
+            semgrep.sarif > semgrep.upload.sarif
+
+      - name: Upload Semgrep results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.UPLOAD == 'true' && hashFiles('semgrep.upload.sarif') != ''
+        with:
+          sarif_file: semgrep.upload.sarif
+          category: semgrep
+
+      - name: Fail on Semgrep findings
+        if: steps.semgrep.outcome == 'failure'
+        run: exit 1
+
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    # Not for pull requests from forks: their token cannot upload results.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+      security-events: write # upload results to code scanning
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [python, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: "/language:${{ matrix.language }}"
+
+  tests:
+    name: Tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - run: pip install -r requirements.txt
+
+      # Python 3.10's unittest exits 0 when it finds no tests (exit code 5 only
+      # arrived in 3.12), so a mistyped path or a broken import of every test
+      # module would pass. Insist that at least one test actually ran. pipefail
+      # keeps unittest's own exit status, so a failing test still fails the step.
+      - name: Unit tests
+        shell: bash
+        run: |
+          set -o pipefail
+          python -m unittest discover -s tests -v 2>&1 | tee "$RUNNER_TEMP/unittest.log"
+          if ! grep -qE '^Ran [1-9][0-9]* tests?' "$RUNNER_TEMP/unittest.log"; then
+            echo "::error::unittest ran no tests"
+            exit 1
+          fi
 
   trivy:
     name: SCA, IaC & image (Trivy)
     runs-on: ubuntu-latest
+    permissions:
+      contents: read # check out the code
+      security-events: write # upload results to code scanning
     steps:
-      - uses: actions/checkout@v7
-      - name: Install Trivy
-        run: curl -sfL "https://raw.githubusercontent.com/aquasecurity/trivy/${TRIVY_VERSION}/contrib/install.sh" | sh -s -- -b /usr/local/bin "${TRIVY_VERSION}"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       # requirements.txt uses >= floors, which trivy fs can't resolve (it only
       # reads == pins, so scanning the repo finds nothing). Install what pip
       # actually resolves today and scan the installed packages instead.
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+
       - name: Resolve dependencies
         run: pip install --target "$RUNNER_TEMP/deps" -r requirements.txt
+
       - name: Dependency vulnerabilities (SCA)
+        id: sca
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          # outside the workspace, so docker builds and the IaC scan don't pick it up
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          scan-type: rootfs
+          scan-ref: ${{ runner.temp }}/deps
+          scanners: vuln
+          list-all-pkgs: true
+          format: json
+          output: ${{ runner.temp }}/sca.json
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+
+      # trivy-action installs the trivy binary onto PATH (via setup-trivy), so
+      # the later steps of this job can call it directly.
+      - name: Check the SCA scan and convert it for upload
         run: |
-          trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --list-all-pkgs \
-            --format json --output "$RUNNER_TEMP/sca.json" "$RUNNER_TEMP/deps" || status=$?
           trivy convert --format table "$RUNNER_TEMP/sca.json"
           # Fail if nothing was scanned, so this step can't silently go vacuous again.
           count=$(jq '[.Results[]? | select(.Type == "python-pkg") | .Packages[]?] | length' "$RUNNER_TEMP/sca.json")
           echo "Python packages scanned: $count"
           [ "$count" -gt 0 ] || { echo "::error::SCA scanned no Python packages"; exit 1; }
-          exit "${status:-0}"
+          trivy convert --format sarif --output trivy-sca.sarif "$RUNNER_TEMP/sca.json"
+
+      - name: Upload SCA results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.UPLOAD == 'true' && hashFiles('trivy-sca.sarif') != ''
+        with:
+          sarif_file: trivy-sca.sarif
+          category: trivy-sca
+
+      - name: Fail on SCA findings
+        if: steps.sca.outcome == 'failure'
+        run: exit 1
+
+      - name: SBOM (dependencies)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          # outside the workspace, so docker builds and the IaC scan don't pick it up
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          scan-type: rootfs
+          scan-ref: ${{ runner.temp }}/deps
+          format: cyclonedx
+          output: ${{ runner.temp }}/sbom-deps.cdx.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-deps-${{ github.sha }}
+          path: ${{ runner.temp }}/sbom-deps.cdx.json
+          retention-days: 90
+
       - name: IaC / Dockerfile misconfig
-        run: trivy config --severity MEDIUM,HIGH,CRITICAL --exit-code 1 .
+        id: iac
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          # outside the workspace, so docker builds and the IaC scan don't pick it up
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          scan-type: config
+          scan-ref: .
+          exit-code: "1"
+          severity: MEDIUM,HIGH,CRITICAL
+          format: sarif
+          limit-severities-for-sarif: true
+          output: trivy-iac.sarif
+
+      - name: Upload IaC results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.UPLOAD == 'true' && hashFiles('trivy-iac.sarif') != ''
+        with:
+          sarif_file: trivy-iac.sarif
+          category: trivy-iac
+
+      # SARIF output hides what was found from the log, so print it here.
+      - name: Fail on IaC findings
+        if: steps.iac.outcome == 'failure'
+        run: |
+          trivy config --severity MEDIUM,HIGH,CRITICAL . || true
+          exit 1
+
+      - name: Dockerfile lint (Hadolint)
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/hadolint" \
+            "https://github.com/hadolint/hadolint/releases/download/${HADOLINT_VERSION}/hadolint-linux-x86_64"
+          echo "${HADOLINT_SHA256}  $RUNNER_TEMP/hadolint" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/hadolint"
+          "$RUNNER_TEMP/hadolint" Dockerfile
+
       - name: Build image
         run: docker build -t reolapse:ci .
+
       - name: Image vulnerabilities
-        run: trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 reolapse:ci
+        id: image
+        continue-on-error: true
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          # outside the workspace, so docker builds and the IaC scan don't pick it up
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          scan-type: image
+          image-ref: reolapse:ci
+          scanners: vuln
+          exit-code: "1"
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: sarif
+          limit-severities-for-sarif: true
+          output: trivy-image.sarif
+
+      - name: Upload image results
+        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: always() && env.UPLOAD == 'true' && hashFiles('trivy-image.sarif') != ''
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Fail on image findings
+        if: steps.image.outcome == 'failure'
+        run: |
+          trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed reolapse:ci || true
+          exit 1
+
+      - name: SBOM (image)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: ${{ env.TRIVY_VERSION }}
+          # outside the workspace, so docker builds and the IaC scan don't pick it up
+          cache-dir: ${{ runner.temp }}/trivy-cache
+          scan-type: image
+          image-ref: reolapse:ci
+          format: cyclonedx
+          output: ${{ runner.temp }}/sbom-image.cdx.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-image-${{ github.sha }}
+          path: ${{ runner.temp }}/sbom-image.cdx.json
+          retention-days: 90
