@@ -23,6 +23,7 @@ import requests
 import urllib3
 
 import events
+import update_check
 from common import (APP_ROOT, APP_VERSION, camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
                     classify_capture_failure, load_config, local_now,
@@ -458,6 +459,21 @@ def trigger_night_build(config_path, date, camera=None):
         log.exception("failed to launch night build for %s", date)
 
 
+def start_mqtt(cfg, tz):
+    """Start the Home Assistant publisher thread if mqtt.enabled. Config is read
+    once, so MQTT setting changes need a capture restart. Never raises: the HA
+    integration must not take capture down. paho-mqtt is only imported (inside
+    mqtt_publisher) when this is enabled."""
+    if not (cfg.get("mqtt") or {}).get("enabled"):
+        return
+    try:
+        import mqtt_publisher
+        mqtt_publisher.ensure_started(lambda: cfg, lambda: tz,
+                                      update_check.check_for_update)
+    except Exception:
+        log.exception("could not start the MQTT publisher")
+
+
 def loop(cfg, config_path=None):
     configured_interval = cfg["capture"]["interval_seconds"]
     if configured_interval < MIN_INTERVAL_SECONDS:
@@ -485,6 +501,8 @@ def loop(cfg, config_path=None):
     if any(w.night for w in windows.values()):
         log.info("night mode active; each night's video is built ~%d min after "
                  "that camera's window closes at dawn", NIGHT_BUILD_DELAY.seconds // 60)
+
+    start_mqtt(cfg, tz)
 
     last_prune_day = None
     # Per-camera night-build bookkeeping, keyed by camera name.

@@ -1823,6 +1823,7 @@ async function renderConfig() {
   state.configData = data.config;
   state.accentColors = data.accent_colors || Object.keys(ACCENT_HEX);
   state.passwordVars = data.password_vars || [];
+  state.mqttPasswordVars = data.mqtt_password_vars || [];
   state.detectedTimezone = data.detected_timezone || null;
   renderConfigForm(area);
 }
@@ -2047,7 +2048,8 @@ function extractVarName(value) {
   return m ? m[1] : null;
 }
 
-function passwordField(path) {
+function passwordField(path, opts) {
+  opts = opts || {};
   // Never shows or accepts a literal secret - only ${VAR_NAME} references.
   // The dropdown lists REOLINK_PASSWORD* variables this server already has
   // loaded from .env (names only; the actual values never reach the
@@ -2060,7 +2062,7 @@ function passwordField(path) {
 
   const current = cfgGet(path, "");
   const currentVar = extractVarName(current);
-  const known = [...(state.passwordVars || [])];
+  const known = [...(opts.vars || state.passwordVars || [])];
   if (currentVar && !known.includes(currentVar)) known.push(currentVar);
 
   const select = document.createElement("select");
@@ -2071,20 +2073,34 @@ function passwordField(path) {
     if (name === currentVar) opt.selected = true;
     select.appendChild(opt);
   });
+  // opts.allowNone: an empty value is a real choice here (e.g. a broker with
+  // no login), so offer it explicitly rather than as a blank "Custom" — a
+  // blank Custom looked like "not filled in yet" even with a variable listed.
+  const isNone = !!opts.allowNone && !current;
+  if (opts.allowNone) {
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "__none__";
+    noneOpt.textContent = "No password";
+    if (isNone) noneOpt.selected = true;
+    select.insertBefore(noneOpt, select.firstChild);
+  }
   const customOpt = document.createElement("option");
   customOpt.value = "__custom__";
   customOpt.textContent = "Custom variable name…";
-  if (!currentVar) customOpt.selected = true;
+  if (!currentVar && !isNone) customOpt.selected = true;
   select.appendChild(customOpt);
 
   const customInput = document.createElement("input");
   customInput.type = "text";
-  customInput.placeholder = "REOLINK_PASSWORD_...";
-  customInput.style.display = currentVar ? "none" : "block";
+  customInput.placeholder = opts.placeholder || "REOLINK_PASSWORD_...";
+  customInput.style.display = (currentVar || isNone) ? "none" : "block";
   if (!currentVar && current) customInput.value = current.replace(/^\$\{|\}$/g, "");
 
   select.onchange = () => {
-    if (select.value === "__custom__") {
+    if (select.value === "__none__") {
+      customInput.style.display = "none";
+      cfgSet(path, "");
+    } else if (select.value === "__custom__") {
       customInput.style.display = "block";
       customInput.oninput();
     } else {
@@ -2223,8 +2239,10 @@ function renderConfigForm(area) {
         msg.className = "cfg-msg error";
         msg.textContent = data.error + (data.problems ? ": " + data.problems.join("; ") : "");
       } else {
-        msg.className = "cfg-msg ok";
-        msg.textContent = data.note || "Saved.";
+        const warns = data.warnings || [];
+        msg.className = warns.length ? "cfg-msg error" : "cfg-msg ok";
+        msg.textContent = (warns.length ? "Saved, but: " + warns.join(" ") + " " : "")
+          + (data.note || "Saved.");
       }
     } catch (e) {
       msg.className = "cfg-msg error";
@@ -2305,6 +2323,7 @@ function renderConfigTab() {
     body.appendChild(buildEventsSection());
     body.appendChild(buildEventsVideoSection());
     body.appendChild(buildWebappSection());
+    body.appendChild(buildMqttSection());
     body.appendChild(buildSecuritySection());
   }
 }
@@ -3309,6 +3328,49 @@ function buildWebappSection() {
     + "Everything else needs a service restart to take effect.";
   sec.appendChild(hint);
 
+  return sec;
+}
+
+function buildMqttSection() {
+  const sec = document.createElement("div");
+  sec.className = "cfg-section";
+  sec.innerHTML = `<h3>Home Assistant (MQTT)</h3>
+    <div class="cfg-hint-block">MQTT settings take effect after capture restarts. The Restart
+    button restarts capture and web on systemd installs; on Docker, restart the
+    <code>capture</code> container.</div>`;
+  sec.appendChild(fieldRow("Publish to Home Assistant", "Publishes camera, burst, build, disk and "
+    + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
+    + "control ReoLapse. Publishing runs in the capture service, so changes apply after capture restarts.",
+    checkboxField("mqtt.enabled", {default: false})));
+  sec.appendChild(fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
+    + "machine's IP for the Mosquitto add-on. Not <code>core-mosquitto</code>: that name only works "
+    + "inside Home Assistant.", textField("mqtt.host", {default: "", placeholder: "192.168.1.20"})));
+  sec.appendChild(fieldRow("Broker port", "1883 is the usual plain port, 8883 for TLS.",
+    numberField("mqtt.port", {default: 1883, min: 1, max: 65535})));
+  sec.appendChild(fieldRow("Username", "Leave blank if the broker needs no login.",
+    textField("mqtt.username", {default: ""})));
+  sec.appendChild(fieldRow("Password", "Never stored here: pick the <code>.env</code> variable that holds "
+    + "it (e.g. <code>MQTT_PASSWORD</code>). Home Assistant's Mosquitto add-on needs one: it logs "
+    + "clients in as a Home Assistant user.",
+    passwordField("mqtt.password", {vars: state.mqttPasswordVars, placeholder: "MQTT_PASSWORD",
+                                    allowNone: true}), true));
+  sec.appendChild(fieldRow("Use TLS", "Encrypt the connection and verify the broker's certificate. "
+    + "There is deliberately no option to skip verification.",
+    checkboxField("mqtt.tls", {default: false})));
+  sec.appendChild(fieldRow("CA certificate path", "Only for a broker with a self-signed certificate: the path "
+    + "to its CA file on this machine. Blank uses the system's CAs.",
+    textField("mqtt.tls_ca", {default: ""})));
+  sec.appendChild(fieldRow("Node ID", "Namespace for topics and entity ids (a-z, 0-9, _ and -). Change it "
+    + "only to run a second ReoLapse instance against the same broker.",
+    textField("mqtt.node_id", {default: "reolapse"})));
+  sec.appendChild(fieldRow("Discovery prefix", "Must match Home Assistant's MQTT discovery prefix "
+    + "(almost always <code>homeassistant</code>).",
+    textField("mqtt.discovery_prefix", {default: "homeassistant"})));
+  sec.appendChild(fieldRow("Web UI address", "How Home Assistant reaches this web UI, e.g. "
+    + "http://192.168.1.20:8080. Enables the latest-frame images and the video links in events.",
+    textField("mqtt.base_url", {default: "", placeholder: "http://192.168.1.20:8080"})));
+  sec.appendChild(fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
+    + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10})));
   return sec;
 }
 

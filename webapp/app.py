@@ -29,8 +29,10 @@ import yaml
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, load_config,  # noqa: E402
-                    local_today, read_build_status, tzinfo_for, videos_dir)
+                    local_today, newest_frame, read_build_status, snapshots_dir,
+                    tzinfo_for, videos_dir)
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -44,6 +46,8 @@ CAMERA_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 # name): password vars are discoverable in the Config page's dropdown when
 # they're named REOLINK_PASSWORD or REOLINK_PASSWORD_<anything>.
 PASSWORD_VAR_RE = re.compile(r"^REOLINK_PASSWORD(_\w+)?$")
+MQTT_PASSWORD_VAR_RE = re.compile(r"^MQTT_PASSWORD(_\w+)?$")
+MQTT_SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
 
 # name -> (accent, accent-strong, accent-quiet rgba). All calibrated to
 # roughly the same lightness/saturation as the amber default so a single
@@ -85,84 +89,6 @@ MIN_INTERVAL_SECONDS = 10
 
 # Keep in sync with forecast.py's MAX_FORECAST_DAYS — Open-Meteo's ceiling.
 MAX_FORECAST_DAYS = 10
-
-# --- Update check ------------------------------------------------------------
-# A quiet "a newer release exists" banner. Checked against GitHub's own
-# releases API, not npm/pip-style telemetry — no data about this install ever
-# leaves it. Cached in-process (same shape as forecast.py's _CACHE) so the
-# browser polling this on every page load doesn't turn into a GitHub API call
-# on every page load; a release lands at most every few weeks, so six hours of
-# staleness costs nothing. On any failure (offline, rate-limited, GitHub down)
-# this just silently reports no update — a missed banner for a few hours is
-# nothing, unlike the weather APIs where a wrong "all clear" hides a storm.
-GITHUB_RELEASES_LATEST_URL = "https://api.github.com/repos/SeriesOfTubez/reolapse/releases/latest"
-UPDATE_CHECK_CACHE_SECONDS = 6 * 3600
-
-_update_cache = {"checked_at": 0.0, "latest_version": None, "release_url": None}
-_update_cache_lock = threading.Lock()
-
-
-def _version_tuple(v):
-    """(major, minor, patch) for a plain 'X.Y.Z' string, or None if it isn't
-    one — a pre-release tag, a 'v' prefix left in by mistake, anything
-    unparseable. None compares as "don't know", never as an update."""
-    try:
-        parts = tuple(int(p) for p in str(v).split("."))
-        return parts if parts else None
-    except (TypeError, ValueError):
-        return None
-
-
-def check_for_update():
-    """{"current_version", "latest_version", "update_available", "release_url"}.
-
-    update_available is only True when the latest release is a STRICTLY newer
-    version than what's running — never merely "different" — so a dev build
-    running ahead of the last tag (e.g. this very checkout, mid-development)
-    doesn't light up the banner just because its VERSION file hasn't been
-    bumped yet.
-    """
-    now = time.time()
-    with _update_cache_lock:
-        stale = now - _update_cache["checked_at"] > UPDATE_CHECK_CACHE_SECONDS
-    if stale:
-        try:
-            resp = requests.get(GITHUB_RELEASES_LATEST_URL, timeout=5,
-                                headers={"Accept": "application/vnd.github+json"})
-            resp.raise_for_status()
-            data = resp.json()
-            tag = str(data.get("tag_name") or "").lstrip("v")
-            # Trust the tag/version text (rendered as text, never HTML) but
-            # not an arbitrary URL — only ever hand the frontend a link that
-            # actually points at this project's own GitHub releases page.
-            html_url = str(data.get("html_url") or "")
-            if not html_url.startswith("https://github.com/SeriesOfTubez/reolapse/releases/"):
-                html_url = None
-            with _update_cache_lock:
-                _update_cache["checked_at"] = now
-                _update_cache["latest_version"] = tag or None
-                _update_cache["release_url"] = html_url
-        except Exception:
-            log.warning("update check failed", exc_info=True)
-            with _update_cache_lock:
-                # Still mark it checked — a GitHub outage shouldn't turn into a
-                # request-per-page-load loop until it recovers.
-                _update_cache["checked_at"] = now
-
-    with _update_cache_lock:
-        latest = _update_cache["latest_version"]
-        release_url = _update_cache["release_url"]
-
-    current_t = _version_tuple(APP_VERSION)
-    latest_t = _version_tuple(latest)
-    update_available = bool(current_t and latest_t and latest_t > current_t)
-    return {
-        "current_version": APP_VERSION,
-        "latest_version": latest,
-        "update_available": update_available,
-        "release_url": release_url if update_available else None,
-    }
-
 
 # --- Config-page authentication --------------------------------------------
 # A single optional passcode (no username) gates the Config page and its
@@ -221,6 +147,12 @@ def available_password_vars():
     return sorted(k for k in os.environ if PASSWORD_VAR_RE.match(k))
 
 
+def available_mqtt_password_vars():
+    """Same idea as available_password_vars, for the MQTT broker password
+    (names only, MQTT_PASSWORD or MQTT_PASSWORD_<anything>)."""
+    return sorted(k for k in os.environ if MQTT_PASSWORD_VAR_RE.match(k))
+
+
 def config_warnings(cfg):
     """Cheap, network-free config sanity checks surfaced in the web UI."""
     warnings = []
@@ -239,6 +171,14 @@ def config_warnings(cfg):
                 f'events.zip "{zip_code}" doesn\'t look like a valid 5-digit '
                 "US ZIP code — weather tagging may not be resolving a location."
             )
+    mcfg = cfg.get("mqtt") or {}
+    if isinstance(mcfg, dict) and mcfg.get("enabled"):
+        import mqtt_publisher
+        host = str(mcfg.get("host") or "").strip()
+        if mqtt_publisher.ha_internal_host(host):
+            # A warning, not a validation error: it is correct for something
+            # running *inside* Home Assistant, just not for a separate host.
+            warnings.append(f'mqtt.host "{host}" {mqtt_publisher.HA_INTERNAL_HINT}.')
     return warnings
 
 
@@ -385,6 +325,7 @@ def validate_config(cfg):
                               or stale < 0):
         problems.append("storage.stale_build_cleanup_hours must be a number of hours, "
                         "0 or more (0 turns the cleanup off)")
+    problems += validate_mqtt(cfg.get("mqtt"))
 
     # Minimum poll interval — faster than this risks overloading the camera/NVR.
     for path, val in (("capture.interval_seconds", (cfg.get("capture") or {}).get("interval_seconds")),
@@ -395,6 +336,51 @@ def validate_config(cfg):
             problems.append(f"{path} must be at least {MIN_INTERVAL_SECONDS} seconds "
                             "— faster polling can overload the camera/NVR")
 
+    return problems
+
+
+def validate_mqtt(m):
+    """Problems with the optional `mqtt` section (Home Assistant publishing)."""
+    if m is None:
+        return []
+    if not isinstance(m, dict):
+        return ["mqtt must be a mapping"]
+    problems = []
+    for key in ("enabled", "tls"):
+        if m.get(key) is not None and not isinstance(m.get(key), bool):
+            problems.append(f"mqtt.{key} must be true or false")
+    for key in ("host", "username", "tls_ca", "base_url", "client_id"):
+        if m.get(key) is not None and not isinstance(m.get(key), str):
+            problems.append(f"mqtt.{key} must be text")
+    if m.get("enabled") and not str(m.get("host") or "").strip():
+        problems.append("mqtt.host is required when MQTT is enabled")
+    port = m.get("port")
+    if port is not None and (isinstance(port, bool) or not isinstance(port, int)
+                             or not 1 <= port <= 65535):
+        problems.append("mqtt.port must be a whole number between 1 and 65535")
+    pw = m.get("password")
+    if pw and not (isinstance(pw, str) and ENV_VAR_RE.match(pw)):
+        problems.append('mqtt.password must reference an environment variable like '
+                        '"${MQTT_PASSWORD}" (never a literal secret) — set the real '
+                        "value in .env")
+    node = m.get("node_id")
+    if node is not None and not (isinstance(node, str) and MQTT_SLUG_RE.match(node)):
+        problems.append("mqtt.node_id may only contain a-z, 0-9, '_' and '-'")
+    prefix = m.get("discovery_prefix")
+    if prefix is not None and not (isinstance(prefix, str) and re.match(
+            r"^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$", prefix.strip("/"))):
+        problems.append("mqtt.discovery_prefix may only contain letters, digits, '_', '-' "
+                        "and '/' between levels")
+    base = m.get("base_url")
+    if base and not (isinstance(base, str) and re.match(r"^https?://\S+$", base.strip())):
+        problems.append("mqtt.base_url must start with http:// or https://")
+    interval = m.get("publish_interval_seconds")
+    if interval is not None:
+        if isinstance(interval, bool) or not isinstance(interval, (int, float)):
+            problems.append("mqtt.publish_interval_seconds must be a number")
+        elif interval < MIN_INTERVAL_SECONDS:
+            problems.append(f"mqtt.publish_interval_seconds must be at least "
+                            f"{MIN_INTERVAL_SECONDS}")
     return problems
 
 
@@ -831,6 +817,7 @@ def create_app(cfg, config_path=None):
             "path": str(state["path"]),
             "accent_colors": sorted(ACCENT_COLORS),
             "password_vars": available_password_vars(),
+            "mqtt_password_vars": available_mqtt_password_vars(),
             "detected_timezone": detected_tz,
         })
 
@@ -884,7 +871,8 @@ def create_app(cfg, config_path=None):
         except SystemExit as exc:
             return jsonify({"ok": True, "note": note,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
-        return jsonify({"ok": True, "note": note})
+        return jsonify({"ok": True, "note": note,
+                        "warnings": config_warnings(state["cfg"])})
 
     @app.post("/api/discover")
     @require_config_auth
@@ -1032,6 +1020,26 @@ def create_app(cfg, config_path=None):
         # send_from_directory handles Range requests, which <video> seeking needs.
         return send_from_directory(path.parent, path.name)
 
+    @app.get("/api/cameras/<camera>/latest.jpg")
+    def latest_frame(camera):
+        """The camera's newest frame, full resolution. Unauthenticated, like the
+        video pages. Only a configured camera name is ever looked up, and the
+        resolved file must still sit under the snapshots dir."""
+        cfg = state["cfg"]
+        known = {str((c or {}).get("name")) for c in cfg.get("cameras") or []}
+        if not CAMERA_NAME_RE.match(camera) or camera not in known:
+            abort(404)
+        found = newest_frame(cfg, camera)
+        if found is None:
+            abort(404)
+        root = snapshots_dir(cfg).resolve()
+        path = found.resolve()
+        if not path.is_relative_to(root):
+            abort(404)
+        resp = send_from_directory(path.parent, path.name, mimetype="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
     @app.delete("/api/videos/<camera>/<vtype>/<name>")
     @require_config_auth
     def delete_video(camera, vtype, name):
@@ -1066,6 +1074,10 @@ def main():
     parser.add_argument("--config", default=None, help="path to config.yaml")
     args = parser.parse_args()
 
+    # Same setup as capture/scheduler/build. Without it Python's fallback only
+    # prints WARNING and up, so every INFO line here (build starts, restarts)
+    # was silently dropped.
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
     cfg = load_config(str(config_path))
     web = cfg.get("webapp", {})

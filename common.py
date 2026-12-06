@@ -379,3 +379,43 @@ def videos_dir(cfg) -> Path:
 
 def yearly_frames_dir(cfg) -> Path:
     return cfg["storage"]["root"] / "yearly_frames"
+
+
+_DAY_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def newest_frame(cfg, camera):
+    """Path of a camera's newest captured frame, or None if it has none.
+
+    "Newest" is by file mtime, never by name. A night-mode camera buckets
+    noon-to-noon, so one day folder holds both 23:59 and 02:00 frames and the
+    later frame (02:00) sorts BEFORE the earlier one by filename. Only the two
+    newest day folders are scanned (the latest frame can only be in one of
+    them, and the second covers a fresh folder that is still empty). Only
+    *.jpg directly inside a day folder counts: that excludes the offposition/
+    quarantine subfolder and in-flight *.jpg.part temp files, exactly as the
+    video builds do.
+    """
+    cam_dir = snapshots_dir(cfg) / camera
+    try:
+        days = sorted((d for d in cam_dir.iterdir()
+                       if d.is_dir() and _DAY_DIR_RE.match(d.name)),
+                      key=lambda d: d.name, reverse=True)[:2]
+    except OSError:
+        return None
+    best, best_mtime = None, None
+    for day in days:
+        try:
+            frames = list(day.glob("*.jpg"))
+        except OSError:
+            continue
+        for f in frames:
+            try:
+                if not f.is_file():
+                    continue
+                mtime = f.stat().st_mtime
+            except OSError:        # pruned or replaced between glob and stat
+                continue
+            if best_mtime is None or mtime > best_mtime:
+                best, best_mtime = f, mtime
+    return best

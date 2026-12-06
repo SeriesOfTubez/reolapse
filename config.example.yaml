@@ -320,3 +320,37 @@ webapp:
   # Config page, which stores a salted scrypt hash here as:
   #   config_passcode_hash: "scrypt$...$...$..."
   # Leave it out (or remove it from the Config page) to keep the app fully open.
+
+# ---------------------------------------------------------------------------
+# Home Assistant (MQTT) — optional, off by default
+# ---------------------------------------------------------------------------
+# Publishes ReoLapse's state to an MQTT broker (e.g. the Mosquitto add-on on
+# your Home Assistant box) using Home Assistant MQTT discovery: per-camera last
+# capture time / capture problem / misses today / latest frame, plus burst
+# state, build status, disk space, the next forecast event, update status and a
+# "video built" event. It is READ-ONLY — nothing in Home Assistant can command
+# ReoLapse. See the wiki's Home Assistant page for the full entity list.
+# Publishing runs inside the capture service (capture.py --loop), so changes to
+# this section take effect after capture restarts (the `capture` container on
+# Docker). If capture stops, Home Assistant marks every entity unavailable.
+# mqtt:
+#   enabled: false
+#   host: ""                    # broker host, e.g. your Home Assistant box
+#   port: 1883
+#   username: ""
+#   # The broker password is a secret: it lives in .env, never here. Reference it
+#   # like a camera password. Leave this line out if your broker needs no login
+#   # (an unset ${MQTT_PASSWORD} stops the app from starting).
+#   # password: "${MQTT_PASSWORD}"
+#   tls: false                  # verify the broker's certificate (there is no
+#                               # "skip verification" option, by design)
+#   tls_ca: ""                  # path to a CA cert for a self-signed broker;
+#                               # empty = the system's CAs
+#   node_id: reolapse           # topic + entity-id namespace (a-z 0-9 _ -);
+#                               # change it to run a second ReoLapse instance
+#   discovery_prefix: homeassistant   # must match HA's MQTT discovery prefix
+#   base_url: ""                # how Home Assistant reaches THIS web UI, e.g.
+#                               # http://192.168.1.20:8080 — enables the
+#                               # latest-frame images and video links
+#   publish_interval_seconds: 30  # minimum 10; values below are clamped
+#   # client_id: reolapse-reolapse  # optional; defaults to reolapse-<node_id>
