@@ -2,7 +2,7 @@
 
 The Events tab is backward-looking: clips already cut from storms that
 happened. The **Forecast** tab is its counterpart — the next 10 days of
-storms, snow, and moon events, so you can plan around them.
+storms, wind, snow, and moon events, so you can plan around them.
 
 It is read-only. It never changes what gets captured, never triggers a burst,
 and writes nothing. It exists to answer "is anything worth watching for this
@@ -11,10 +11,34 @@ week?"
 ## It agrees with what actually gets tagged
 
 A forecast storm means exactly what a detected storm means, because it's the
-same test: the CAPE, gust, and precipitation thresholds under
+same test: the CAPE and precipitation thresholds under
 [How a storm is detected](Weather-and-Storm-Detection#how-a-storm-is-detected)
-are applied to forecast hours instead of the current hour. Retune those
-thresholds and the Forecast tab retunes with them.
+are applied to forecast hours instead of the current hour, and forecast wind
+uses the gust threshold under [Wind](Weather-and-Storm-Detection#wind).
+Retune those thresholds and the Forecast tab retunes with them.
+
+What each kind shows:
+
+- **Thunderstorms.** A thunder code, or CAPE with rain. The percentage is the
+  chance of *rain* ("60% chance of rain"), not a chance of a storm. A peak gust
+  is quoted only if it also cleared the wind threshold.
+- **Windy.** Gusts at or above the wind threshold: "Gusts up to 53 km/h ·
+  00:00-04:00". No percentage, because the forecast APIs publish no chance of
+  wind. A day can carry both Thunderstorms and Windy.
+- **Snow.** Expected accumulation and the chance of precipitation.
+
+There is one summary per day per kind.
+
+## The "Records" chip
+
+On a storm, snow or wind event, a small **Records** button appears when weather
+tagging is on and that tag is in your Burst tags or Event video clips. Hover,
+focus or tap it for the explanation: what the event would trigger (a faster
+capture rate, an event clip, or both) and which cameras would take part. It
+leaves out cameras that opted out of weather events. The wording is always
+"would", because it is a forecast. For snow, the chip applies the snow
+sensitivity setting to each forecast hour, which is approximate; the real check
+runs every poll. Moon events never show it.
 
 The check runs per *hour*, not per day. Open-Meteo also publishes daily
 aggregates, but a day's peak instability and its heaviest rain can be twelve

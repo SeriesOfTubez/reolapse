@@ -61,6 +61,7 @@ class Conditions:
     def __init__(self, cfg):
         wcfg = cfg.get("events") or {}
         self.wcfg = wcfg
+        self.cfg = cfg
         self.enabled = (bool(wcfg.get("weather_enabled")) or bool(wcfg.get("lunar_enabled"))
                         or bool(wcfg.get("season_enabled")))
         self.log_dir = cfg["storage"]["root"] / "conditions"
@@ -143,7 +144,7 @@ class Conditions:
         """
         if not events_enabled:
             return base_seconds
-        burst_tags = set(self.wcfg.get("burst_tags") or [])
+        burst_tags = set(events.effective_tags(self.cfg, "burst_tags"))
         if burst_tags & set(self.tags):
             return max(MIN_INTERVAL_SECONDS, self.wcfg.get("burst_interval_seconds", 10))
         return base_seconds
@@ -525,7 +526,7 @@ def loop(cfg, config_path=None):
             # than tags.
             log.exception("conditions refresh failed; continuing with %s",
                           sorted(conditions.tags) or "no tags")
-        # Burst tags (storm/snow) shorten the interval; pick a burst interval
+        # Burst tags (storm/wind/snow) shorten the interval; pick a burst interval
         # that divides the base one so burst frames stay clock-aligned too.
         # Resolved per camera, so a camera that ignores events keeps its own
         # interval while the rest burst.

@@ -27,6 +27,7 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+import events
 from common import (app_version, local_today, newest_frame, read_build_status,
                     read_capture_misses, snapshots_dir, videos_dir)
 
@@ -271,7 +272,7 @@ def burst_state(cfg, conditions=None):
     same key capture.Conditions.interval reads (it has no built-in default, so
     an unset key means no tag ever bursts)."""
     cond = conditions if conditions is not None else current_tags(cfg)
-    burst_tags = set((cfg.get("events") or {}).get("burst_tags") or [])
+    burst_tags = set(events.effective_tags(cfg, "burst_tags"))
     active = bool(burst_tags & set(cond["tags"]))
     since = None
     epoch = _miss_epoch(cond.get("ts"))

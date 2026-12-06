@@ -105,7 +105,7 @@ ReoLapse-wide:
 | Video built | event | Fires when a new daily, yearly or events video appears. Event types `daily`, `yearly`, `events`; attributes `camera`, `label` and (with `base_url`) `url` |
 | Disk free / Storage used | sensor (GB) | From the Storage tab's stats file. Unknown until the first nightly build (or a refresh on the Storage tab) has written it |
 | Disk runway | sensor (days) | The Storage tab's runway estimate. Unknown when storage stabilises (no runway to report) |
-| Next forecast event | sensor | The soonest forecast storm, snow or moon event, e.g. `Thunderstorms on 2026-12-05`, or `none`. Refreshed at most every 30 minutes |
+| Next forecast event | sensor | The soonest forecast storm, wind, snow or moon event, e.g. `Thunderstorms on 2026-12-05` or `Windy on 2026-12-07`, or `none`. Refreshed at most every 30 minutes |
 | ReoLapse | update | Installed vs. latest release. Informational only: there is no install button |
 
 Notes on how some of these behave:

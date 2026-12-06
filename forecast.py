@@ -83,13 +83,13 @@ def _clear_cache():
 # ---------------------------------------------------------------------------
 
 def _thresholds(events_cfg):
-    """Storm thresholds, config-overridable — the same values, read the same
+    """Storm and wind thresholds, config-overridable — the same values, read the same
     way, that events.open_meteo_tags uses for current conditions. Keeping this
     in one expression is the point: if a storm is worth a burst capture now, an
     identical forecast hour is worth flagging on the calendar."""
     return (
         _num(events_cfg.get("storm_cape_min"), events.STORM_CAPE_MIN),
-        _num(events_cfg.get("storm_gust_kmh"), events.STORM_GUST_MIN),
+        events.wind_gust_min(events_cfg),
         _num(events_cfg.get("storm_precip_mm"), events.STORM_PRECIP_MIN),
     )
 
@@ -157,7 +157,8 @@ def _open_meteo_days(payload, events_cfg, now=None):
             continue        # already happened — this is a forecast, not a log
         day = days.setdefault(when.date(), {
             "storm_hours": [], "storm_reasons": [], "storm_pops": [],
-            "snow_cm": 0.0, "snow_hours": [], "snow_pops": [],
+            "wind_hours": [], "gust_min": gust_min,
+            "snow_cm": 0.0, "snow_hours": [], "snow_pops": [], "snow_hourly": [],
             "peak_cape": 0.0, "peak_gust": 0.0,
         })
 
@@ -183,10 +184,9 @@ def _open_meteo_days(payload, events_cfg, now=None):
             storm = True
             day["storm_reasons"].append(
                 f"{hour_cape:.0f} J/kg CAPE with {hour_precip:.1f} mm rain")
-        # A gust front is worth filming wet or dry.
+        # Gusts are their own event, not a storm: a day can carry both.
         if hour_gust >= gust_min:
-            storm = True
-            day["storm_reasons"].append(f"{hour_gust:.0f} km/h gusts")
+            day["wind_hours"].append(when)
 
         if storm:
             day["storm_hours"].append(when)
@@ -195,6 +195,7 @@ def _open_meteo_days(payload, events_cfg, now=None):
 
         if hour_snow > 0 or code in WMO_TAGS["snow"]:
             day["snow_hours"].append(when)
+            day["snow_hourly"].append(hour_snow)
             if pop is not None:
                 day["snow_pops"].append(int(pop))
 
@@ -203,6 +204,7 @@ def _open_meteo_days(payload, events_cfg, now=None):
         if day["snow_cm"] < snow_min:
             day["snow_hours"] = []
             day["snow_pops"] = []
+            day["snow_hourly"] = []
     return days
 
 
@@ -271,7 +273,7 @@ def _nws_days(periods):
         pop = int(pop) if pop is not None else None
         lowered = text.lower()
         for substring, tag in events.NWS_TAG_MAP:
-            if tag not in ("storm", "snow") or substring not in lowered:
+            if tag not in ("storm", "snow", "wind") or substring not in lowered:
                 continue
             entry = days.setdefault(date, {}).setdefault(tag, {"pop": None, "text": text})
             if pop is not None and (entry["pop"] is None or pop > entry["pop"]):
@@ -305,7 +307,7 @@ def _weather_event(kind, om_day, nws_entry, nws_covers_day):
     `agreement` is a statement of fact about the sources — not a score we made
     up. The UI turns it into visual weight; this function never does.
     """
-    om_hours = om_day["storm_hours"] if kind == "storm" else om_day["snow_hours"]
+    om_hours = om_day[f"{kind}_hours"]
     om_hit = bool(om_hours)
     nws_hit = nws_entry is not None
     if not om_hit and not nws_hit:
@@ -322,15 +324,27 @@ def _weather_event(kind, om_day, nws_entry, nws_covers_day):
     else:
         agreement = "nws-only"
 
-    om_pops = om_day["storm_pops"] if kind == "storm" else om_day["snow_pops"]
-    pops = list(om_pops)
-    if nws_entry and nws_entry.get("pop") is not None:
-        pops.append(nws_entry["pop"])
+    # The APIs publish a chance of precipitation, not of wind, so a wind event
+    # carries no probability at all.
+    pops = []
+    if kind != "wind":
+        pops = list(om_day[f"{kind}_pops"])
+        if nws_entry and nws_entry.get("pop") is not None:
+            pops.append(nws_entry["pop"])
 
+    peak_gust = round(om_day["peak_gust"])
     if kind == "storm":
         reasons = list(dict.fromkeys(om_day["storm_reasons"]))[:3]
         detail = "; ".join(reasons)
         headline = "Thunderstorms"
+    elif kind == "wind":
+        headline = "Windy"
+        detail = ""
+        if om_hit:
+            detail = f"Gusts up to {peak_gust} km/h"
+            first, last = min(om_hours), max(om_hours)
+            detail += (f" · {first:%H}:00" if first.hour == last.hour
+                       else f" · {first:%H}:00–{last:%H}:00")
     else:
         detail = f"{om_day['snow_cm']:.1f} cm expected" if om_day["snow_cm"] else ""
         headline = "Snow"
@@ -338,7 +352,7 @@ def _weather_event(kind, om_day, nws_entry, nws_covers_day):
         nws_text = nws_entry["text"]
         detail = f"{detail} · NWS: {nws_text}" if detail else f"NWS: {nws_text}"
 
-    return {
+    event = {
         "kind": kind,
         "certain": False,
         "headline": headline,
@@ -351,8 +365,20 @@ def _weather_event(kind, om_day, nws_entry, nws_covers_day):
         # Only meaningful when Open-Meteo is what flagged the day — quoting a
         # peak CAPE next to an NWS-only entry would imply Open-Meteo agreed.
         "peak_cape": round(om_day["peak_cape"]) if (kind == "storm" and om_hit) else None,
-        "peak_gust": round(om_day["peak_gust"]) if (kind == "storm" and om_hit) else None,
+        # A storm quotes its peak gust only when the gust also cleared the
+        # wind threshold; a wind event always quotes it (it is the event).
+        "peak_gust": peak_gust if (om_hit and (
+            kind == "wind" or (kind == "storm" and om_day["peak_gust"] >= om_day["gust_min"])
+        )) else None,
+        # What the probability is a probability OF (the APIs give the chance of
+        # precipitation), so the UI never implies "60% chance of a storm".
+        "probability_of": "rain" if kind == "storm" else None,
     }
+    if kind == "snow":
+        # Per-hour snowfall (cm) for the hours that flagged the event, so the
+        # UI can ask whether the live snow_cm_min check would fire on any hour.
+        event["hourly_snow_cm"] = [round(v, 2) for v in om_day["snow_hourly"]] if om_hit else []
+    return event
 
 
 # Moon tags that are worth planning a shoot around, in the order we'd rank
@@ -423,7 +449,7 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
     lat = lon = None
     if not weather_on:
         warnings.append(
-            "Weather tagging is off, so storms and snow aren't forecast — turn on "
+            "Weather tagging is off, so storms, wind and snow aren't forecast — turn on "
             "\"Storm/snow/rain tagging\" on the Config page to see them here.")
     elif events.has_location_configured(events_cfg):
         try:
@@ -434,7 +460,7 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
                             "unaffected.")
     else:
         warnings.append(
-            "No location is set, so storms and snow can't be forecast — add "
+            "No location is set, so storms, wind and snow can't be forecast — add "
             "events.zip or events.latitude/longitude on the Config page. Moon "
             "events need no location and are shown below.")
 
@@ -485,7 +511,7 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
         if om_day:
             nws_day = nws_by_date.get(date) or {}
             covers = date in nws_covered
-            for kind in ("storm", "snow"):
+            for kind in ("storm", "wind", "snow"):
                 event = _weather_event(kind, om_day, nws_day.get(kind), covers)
                 if event:
                     day_events.append(event)
