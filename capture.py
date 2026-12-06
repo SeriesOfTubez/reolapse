@@ -448,7 +448,7 @@ def trigger_night_build(config_path, date, camera=None):
     Scoped to one camera: nights end at that camera's own dawn, and the other
     cameras' videos are built on the normal daily schedule."""
     cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"),
-           "daily", "--date", date.isoformat()]
+           "daily", "--wait", "--date", date.isoformat()]
     if camera:
         cmd += ["--camera", camera]
     if config_path:

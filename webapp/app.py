@@ -36,8 +36,9 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG,  # noqa: E402
-                    WEBAPP_SETTINGS, check_storage_writable, load_config,
+from common import (APP_ROOT, APP_VERSION, BUILD_LOCK_WAIT_MINUTES,  # noqa: E402
+                    DEFAULT_CONFIG, WEBAPP_SETTINGS, build_lock_wait_minutes_valid,
+                    check_storage_writable, load_config,
                     local_today, newest_frame, read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_setting, webapp_setting_valid, write_config_text)
@@ -341,6 +342,11 @@ def validate_config(cfg):
                               or stale < 0):
         problems.append("storage.stale_build_cleanup_hours must be a number of hours, "
                         "0 or more (0 turns the cleanup off)")
+    wait = (cfg.get("storage") or {}).get("build_lock_wait_minutes")
+    if wait is not None and not build_lock_wait_minutes_valid(wait):
+        problems.append("storage.build_lock_wait_minutes must be a whole number of "
+                        f"minutes between {BUILD_LOCK_WAIT_MINUTES[1]} and "
+                        f"{BUILD_LOCK_WAIT_MINUTES[2]}")
     problems += validate_mqtt(cfg.get("mqtt"))
 
     # Minimum poll interval — faster than this risks overloading the camera/NVR.
@@ -867,6 +873,11 @@ def create_app(cfg, config_path=None):
             return jsonify({"error": "a build is already running",
                             "status": status}), 409
 
+        # Deliberately no --wait: the person clicking gets the 409 above, and a
+        # request that loses the tiny race between that check and the build's own
+        # lock is refused by build_timelapse (exit 75). Known gap: this request
+        # has already answered "started", and the UI then simply shows the other
+        # build as running.
         cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"), *args]
         if camera:
             cmd += ["--camera", camera]

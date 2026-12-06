@@ -19,6 +19,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `capture.daylight_window` | Capture only around actual sunrise/sunset instead of a fixed clock window — see [Night capture & IR cameras](PTZ-and-Night-Capture#night-capture--ir-cameras) |
 | `storage.keep_snapshots_days` | Retention for raw frames after their video builds |
 | `storage.stale_build_cleanup_hours` | Each build deletes working folders and half-written videos left by a killed build once they're older than this (default `24`; `0` = off). Never runs while another build is running. |
+| `storage.build_lock_wait_minutes` | Only one build runs at a time (a `build.lock` file in the storage root). Automatic builds (the daily and yearly timers, the Docker scheduler, night-mode builds) wait up to this many minutes for a running build to finish before giving up (default `360`, whole minutes, `1`-`1440`). |
 | `daily_video.deflicker_size` | Deflicker window; `0` disables |
 | `daily_video.max_height` | Downscale sources taller than this (px); `0` = original resolution. Also applies to yearly and event videos |
 | `daily_video.max_bitrate_mbps` | Bitrate cap in Mbps (default `30`); `0` = uncapped. Also applies to yearly and event videos. Set together with `max_height` by the Config page's **Video quality** slider: Compact (720p, 8), Balanced (1080p, 20), High (1440p, 30), Original (full resolution, uncapped) |

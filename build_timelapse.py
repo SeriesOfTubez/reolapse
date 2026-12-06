@@ -9,11 +9,16 @@ Specific date / camera:
 
 Yearly video (rebuild any time; uses frames archived by the daily build):
     python build_timelapse.py yearly --year 2026
+
+Only one build runs at a time (a lock file in the storage root). A second one
+exits 75 unless given --wait, which waits for the running build.
 """
 
 import argparse
 import contextlib
 import datetime as dt
+import errno
+import getpass
 import json
 import logging
 import os
@@ -24,7 +29,12 @@ import tempfile
 import time
 from pathlib import Path
 
-from common import (build_status_path, camera_events_enabled,
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locks, builds are not serialised
+    fcntl = None
+
+from common import (build_lock_wait_minutes, build_status_path, camera_events_enabled,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
                     local_today, probe_frame_count, read_build_status,
@@ -33,6 +43,121 @@ from common import (build_status_path, camera_events_enabled,
 log = logging.getLogger("timelapse")
 
 MIN_FRAMES = 2
+
+BUILD_LOCKED_EXIT = 75      # EX_TEMPFAIL: "try again later"
+BUILD_LOCK_NAME = "build.lock"
+BUILD_LOCK_POLL_SECONDS = 5.0
+
+
+class BuildLocked(Exception):
+    """Another build holds the build lock (and --wait, if any, ran out)."""
+
+    def __init__(self, holder=None):
+        self.holder = holder
+        super().__init__(holder_text(holder))
+
+
+def holder_text(holder):
+    """` (pid 1234: daily --date 2026-12-05)` or '' when nothing is known."""
+    if not isinstance(holder, dict) or "pid" not in holder:
+        return ""
+    command = holder.get("command")
+    return f" (pid {holder['pid']}: {command})" if command else f" (pid {holder['pid']})"
+
+
+def describe_command(args):
+    """The command line as shown in the lock file and the refusal message."""
+    parts = [args.command]
+    for flag, attr in (("--date", "date"), ("--year", "year"), ("--camera", "camera")):
+        value = getattr(args, attr, None)
+        if value is not None:
+            parts += [flag, str(value)]
+    return " ".join(parts)
+
+
+def build_lock_path(cfg):
+    return Path(cfg["storage"]["root"]) / BUILD_LOCK_NAME
+
+
+def _read_holder(fd):
+    """Best-effort: whoever holds the lock wrote a JSON line into the file."""
+    try:
+        holder = json.loads(os.pread(fd, 4096, 0).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return holder if isinstance(holder, dict) else None
+
+
+@contextlib.contextmanager
+def build_lock(cfg, command, wait_seconds=None, poll_seconds=BUILD_LOCK_POLL_SECONDS):
+    """Hold <storage.root>/build.lock for the duration: one build at a time,
+    across processes and across containers sharing the storage volume.
+
+    flock, so the kernel drops it when the process dies (no stale locks). The
+    file is never deleted (deleting lock files reintroduces the race) and never
+    truncated before the lock is held (that would erase the holder's details).
+    The fd is non-inheritable, so an ffmpeg that outlives a killed build does
+    not keep the lock. wait_seconds=None refuses at once; otherwise polls every
+    poll_seconds. Raises BuildLocked on refusal.
+
+    Open failure -> logged, SystemExit(1) (a root the build can't write would
+    fail the build anyway). flock unsupported on the filesystem -> one WARNING,
+    the build proceeds unprotected (that is how builds behaved before the lock).
+    """
+    if fcntl is None:
+        log.debug("no fcntl on this platform; builds are not serialised")
+        yield
+        return
+    path = build_lock_path(cfg)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # No O_TRUNC; os.open's fd is non-inheritable (PEP 446). Keep it so.
+        fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    except OSError as exc:
+        try:
+            user = getpass.getuser()
+        except Exception:
+            user = "unknown"
+        log.error("cannot open the build lock %s as user %s: %s", path, user, exc)
+        sys.exit(1)
+    try:
+        protected = _acquire(fd, path, wait_seconds, poll_seconds)
+        if protected:
+            try:
+                os.ftruncate(fd, 0)
+                os.pwrite(fd, (json.dumps({
+                    "pid": os.getpid(), "command": command,
+                    "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                }) + "\n").encode("utf-8"), 0)
+            except OSError:
+                log.debug("could not write build lock details", exc_info=True)
+        yield
+    finally:
+        os.close(fd)        # releases the flock
+
+
+def _acquire(fd, path, wait_seconds, poll_seconds):
+    """Take the flock. True = held, False = unsupported here (fail open)."""
+    deadline = None if wait_seconds is None else time.monotonic() + wait_seconds
+    announced = False
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError as exc:
+            if exc.errno not in (errno.EWOULDBLOCK, errno.EAGAIN):
+                name = errno.errorcode.get(exc.errno, str(exc.errno))
+                log.warning("build lock unsupported on %s (%s): builds are not "
+                            "protected from running at the same time", path, name)
+                return False
+        holder = _read_holder(fd)
+        if deadline is None or time.monotonic() >= deadline:
+            raise BuildLocked(holder)
+        if not announced:
+            announced = True
+            log.info("waiting for the running build%s to finish, up to %g min",
+                     holder_text(holder), wait_seconds / 60)
+        time.sleep(max(0.0, min(poll_seconds, deadline - time.monotonic())))
 
 
 @contextlib.contextmanager
@@ -979,8 +1104,14 @@ def selected_cameras(cfg, name):
 
 
 def main():
-    shared = argparse.ArgumentParser(add_help=False)
-    shared.add_argument("--config", default=None, help="path to config.yaml")
+    # SUPPRESS: these flags are shared by the main parser and every subparser,
+    # and a subparser's own default would otherwise overwrite a value given
+    # BEFORE the subcommand (`--wait daily` silently didn't wait).
+    shared = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
+    shared.add_argument("--config", help="path to config.yaml")
+    shared.add_argument("--wait", action="store_true",
+                        help="if another build is running, wait for it (up to "
+                             "storage.build_lock_wait_minutes) instead of exiting 75")
 
     parser = argparse.ArgumentParser(description=__doc__, parents=[shared],
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1010,17 +1141,29 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     require_ffmpeg()
-    cfg = load_config(args.config)
+    cfg = load_config(getattr(args, "config", None))
+    wait_seconds = None
+    if getattr(args, "wait", False):
+        wait_seconds = 60 * build_lock_wait_minutes(cfg, warn=log.warning)
     try:
-        cleanup_stale_build_files(cfg)
-    except Exception:
-        log.exception("stale build-file cleanup failed; continuing with the build")
-    if args.command == "daily":
-        cmd_daily(cfg, args)
-    elif args.command == "events":
-        cmd_events(cfg, args)
-    else:
-        cmd_yearly(cfg, args)
+        # Held across the stale cleanup and the whole command: a refused build
+        # must neither clean up nor touch build_status.json (writing "idle"
+        # there would hide the build that really is running).
+        with build_lock(cfg, describe_command(args), wait_seconds=wait_seconds):
+            try:
+                cleanup_stale_build_files(cfg)
+            except Exception:
+                log.exception("stale build-file cleanup failed; continuing with the build")
+            if args.command == "daily":
+                cmd_daily(cfg, args)
+            elif args.command == "events":
+                cmd_events(cfg, args)
+            else:
+                cmd_yearly(cfg, args)
+    except BuildLocked as exc:
+        log.warning("another build is already running%s; not starting this one",
+                    holder_text(exc.holder))
+        sys.exit(BUILD_LOCKED_EXIT)
 
 
 if __name__ == "__main__":

@@ -136,6 +136,9 @@ storage:
                               # half-written .mp4.part behind. Each build deletes
                               # leftovers older than this, never while another
                               # build is running. 0 = never clean up.
+  build_lock_wait_minutes: 360  # only one build runs at a time. Automatic builds
+                              # (timers, night-mode) wait up to this many minutes
+                              # (1-1440) for a running build, then give up.
 
 daily_video:
   fps: 30

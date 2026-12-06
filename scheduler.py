@@ -18,15 +18,21 @@ APP = Path(__file__).resolve().parent
 log = logging.getLogger("scheduler")
 
 DAILY_AT = dt.time(0, 10)   # build yesterday's video every day at this local time
+BUILD_LOCKED_EXIT = 75      # same as build_timelapse.BUILD_LOCKED_EXIT
 YEARLY_WEEKDAY = 6          # 0=Mon .. 6=Sun: rebuild the yearly video this day
 
 
 def run(*args):
     log.info("running build: %s", " ".join(args))
-    try:
-        subprocess.run([sys.executable, str(APP / "build_timelapse.py"), *args], check=True)
-    except subprocess.CalledProcessError as exc:
-        log.error("build %s failed: %s", args, exc)
+    # --wait: the 00:10 daily must not be lost because a manual or night build
+    # holds the build lock at that moment.
+    result = subprocess.run([sys.executable, str(APP / "build_timelapse.py"),
+                             *args, "--wait"])
+    if result.returncode == BUILD_LOCKED_EXIT:
+        log.warning("build %s skipped: another build still held the lock after "
+                    "storage.build_lock_wait_minutes", args)
+    elif result.returncode != 0:
+        log.error("build %s failed: exit status %s", args, result.returncode)
 
 
 def next_run(now):

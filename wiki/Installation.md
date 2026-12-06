@@ -80,6 +80,11 @@ needed. If you run a build or capture by hand, do it as the service user
 so you don't leave files in `data/` it can't overwrite; the next upgrade also
 repairs ownership.
 
+Only one build runs at a time. If a build is already running, a manual
+`build_timelapse.py` run exits with code `75` ("try again later") and names the
+running build. Add `--wait` to make it wait for the running build instead (up to
+`storage.build_lock_wait_minutes`).
+
 ### Manual install
 
 ```bash

@@ -456,6 +456,31 @@ def build_status_path(cfg) -> Path:
     return cfg["storage"]["root"] / "build_status.json"
 
 
+# storage.build_lock_wait_minutes: how long an automatic build (--wait) polls
+# for the build lock before giving up. (default, min, max), whole minutes.
+BUILD_LOCK_WAIT_MINUTES = (360, 1, 1440)
+
+
+def build_lock_wait_minutes_valid(value):
+    _default, lo, hi = BUILD_LOCK_WAIT_MINUTES
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def build_lock_wait_minutes(cfg, warn=None):
+    """storage.build_lock_wait_minutes, or its default when absent or invalid.
+    Never raises: a hand-edit that validate_config would have rejected must not
+    stop a build. `warn(msg)` is called once for a present-but-bad value."""
+    storage = (cfg or {}).get("storage")
+    value = storage.get("build_lock_wait_minutes") if isinstance(storage, dict) else None
+    if value is None or build_lock_wait_minutes_valid(value):
+        return BUILD_LOCK_WAIT_MINUTES[0] if value is None else value
+    if warn:
+        warn(f"storage.build_lock_wait_minutes={value!r} is not a whole number of "
+             f"minutes between {BUILD_LOCK_WAIT_MINUTES[1]} and "
+             f"{BUILD_LOCK_WAIT_MINUTES[2]}; using {BUILD_LOCK_WAIT_MINUTES[0]}")
+    return BUILD_LOCK_WAIT_MINUTES[0]
+
+
 def read_build_status(cfg, stale_seconds=3 * 3600) -> dict:
     """Current video-build status, written by build_timelapse and read by the
     web UI (they share the data dir). Returns {"state": "idle"} if nothing has

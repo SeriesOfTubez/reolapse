@@ -2851,6 +2851,11 @@ function buildStorageSection() {
     + "folder, often several GB, and a half-written video behind. Each build deletes leftovers older "
     + "than this, and never while another build is running. 0 turns the cleanup off.",
     numberField("storage.stale_build_cleanup_hours", {default: 24, min: 0})));
+  sec.appendChild(fieldRow("Wait for a running build (minutes)",
+    "Only one build runs at a time. Automatic builds (the nightly timers and night-mode builds) wait this "
+    + "long for a running build to finish before giving up. A build you start by hand from a terminal "
+    + "doesn't wait unless you pass --wait.",
+    numberField("storage.build_lock_wait_minutes", {default: 360, min: 1, max: 1440})));
   return sec;
 }
 
