@@ -27,6 +27,15 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (yaml/pyyaml#937): a small YAML document using `<<:` merge keys could use
   enormous CPU and memory while parsing. The Config page parses YAML posted
   from the browser, so this was reachable from the web UI.
+- **Container images are now signed and attested.** From 0.7.0, every image on
+  GHCR is signed with cosign (keyless) and carries build-provenance and SBOM
+  attestations; a release image is never overwritten once published. How to
+  check one: the Security page of the wiki.
+- **CI hardening.** Scanners are pinned (actions by commit, scanner images and
+  binaries by digest or checksum), results go to the repository's code scanning,
+  CodeQL and Hadolint were added, the tests run on Python 3.10 and 3.12, the base
+  image is pinned by digest, and Dependabot waits a week before offering a new
+  release.
 
 ## [0.6.0] - 2026-11-15
 

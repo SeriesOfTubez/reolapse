@@ -55,3 +55,28 @@
   password.
 - The bundled Flask server is a dev-grade WSGI server — fine for a trusted
   LAN, not a hardened production server.
+
+## Verifying the container image
+
+Every image published from 0.7.0 on is signed with [cosign](https://github.com/sigstore/cosign)
+and carries a build-provenance attestation and an SBOM attestation, so you can
+check that it came from this repository's `publish-image.yml` workflow and
+wasn't swapped afterwards. Images from earlier releases aren't signed.
+
+Verify the signature (replace `0.7.0` with the version you run):
+
+```
+cosign verify ghcr.io/seriesoftubez/reolapse:0.7.0 \
+  --certificate-identity-regexp '^https://github\.com/SeriesOfTubez/reolapse/\.github/workflows/publish-image\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Verify the build provenance with the GitHub CLI:
+
+```
+gh attestation verify oci://ghcr.io/seriesoftubez/reolapse:0.7.0 --repo SeriesOfTubez/reolapse
+```
+
+Both commands print an error and exit non-zero if the image doesn't check out.
+The `:edge` image is signed and attested too, but by a run on `main`, so the
+cosign command above (which only accepts release tags) won't match it.
