@@ -35,13 +35,16 @@ from webapp import app as webapp  # noqa: E402
 from webapp import state_store  # noqa: E402
 
 PASSCODE = "correct-horse"
-AMBER = webapp.ACCENT_COLORS["amber"][0]
-BLUE = webapp.ACCENT_COLORS["blue"][0]
-GREEN = webapp.ACCENT_COLORS["green"][0]
+
+
+def served_accent(html):
+    """The accent the page was served with: index() puts the resolved name in
+    <html data-accent="...">."""
+    return re.search(r'<html[^>]* data-accent="([a-z]+)"', html).group(1)
 
 
 def base_config(root, **webapp_extra):
-    web = {"host": "127.0.0.1", "port": 8080, "accent_color": "amber"}
+    web = {"host": "127.0.0.1", "port": 8080, "accent_color": "indigo"}
     web.update(webapp_extra)
     return {
         "cameras": [{"name": "front", "host": "192.168.1.20", "channel": 0,
@@ -356,67 +359,63 @@ class FailClosed(Env):
 
 class ConfigReload(Env):
     def accent(self, client):
-        html = client.get("/").get_data(as_text=True)
-        # The stylesheet carries the amber default; the override block comes last.
-        last = re.findall(r"--accent: (#[0-9a-f]{6});", html)[-1]
-        return [name for name, hexv in (("amber", AMBER), ("blue", BLUE), ("green", GREEN))
-                if hexv == last]
+        return served_accent(client.get("/").get_data(as_text=True))
 
     def test_save_on_one_worker_reaches_the_other(self):
         a, b = self.worker(), self.worker()
         ca, cb = a.test_client(), b.test_client()
-        self.assertEqual(self.accent(cb), ["amber"])
+        self.assertEqual(self.accent(cb), "indigo")
         body = ca.get("/api/config").get_json()["config"]
         body["webapp"]["accent_color"] = "blue"
         with mock.patch.object(webapp, "load_config", wraps=webapp.load_config) as loads:
             res = ca.post("/api/config", json=body)
             self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
             self.assertIn("every worker", res.get_json()["note"])
-            self.assertEqual(self.accent(ca), ["blue"])
+            self.assertEqual(self.accent(ca), "blue")
             # The writer adopted its own save directly and recorded the
             # signature, so serving a request did not reload a second time.
             self.assertEqual(loads.call_count, 1)
-            self.assertEqual(self.accent(cb), ["blue"])
+            self.assertEqual(self.accent(cb), "blue")
             self.assertEqual(loads.call_count, 2)      # B reloaded exactly once
-            self.assertEqual(self.accent(cb), ["blue"])
+            self.assertEqual(self.accent(cb), "blue")
             self.assertEqual(loads.call_count, 2)
 
     def test_hand_edit_is_seen(self):
         b = self.worker()
         cb = b.test_client()
-        self.assertEqual(self.accent(cb), ["amber"])
-        self.write_config(base_config(self.data, accent_color="green"))
-        self.assertEqual(self.accent(cb), ["green"])
+        self.assertEqual(self.accent(cb), "indigo")
+        self.write_config(base_config(self.data, accent_color="violet"))
+        self.assertEqual(self.accent(cb), "violet")
 
     def test_broken_edit_keeps_old_config_logs_once_and_recovers(self):
         b = self.worker()
         cb = b.test_client()
-        self.write_config(base_config(self.data, accent_color="green"))
-        self.assertEqual(self.accent(cb), ["green"])
+        self.write_config(base_config(self.data, accent_color="violet"))
+        self.assertEqual(self.accent(cb), "violet")
         self.config_path.write_text("webapp: [unclosed\n  - nope", encoding="utf-8")
         self.bump_mtime()
         with self.assertLogs("reolapse.web", "ERROR") as logs:
             for _ in range(3):
-                self.assertEqual(self.accent(cb), ["green"])     # still the last good one
+                self.assertEqual(self.accent(cb), "violet")     # still the last good one
         self.assertEqual(len(logs.records), 1)
         self.assertIn("keeping the previous config", logs.output[0])
         # Fixing the file recovers on the next request.
         self.write_config(base_config(self.data, accent_color="blue"))
-        self.assertEqual(self.accent(cb), ["blue"])
+        self.assertEqual(self.accent(cb), "blue")
 
     def test_missing_env_var_is_a_failed_reload_not_a_crash(self):
         b = self.worker()
         cb = b.test_client()
-        cfg = base_config(self.data, accent_color="green")
+        cfg = base_config(self.data, accent_color="violet")
         cfg["cameras"][0]["password"] = "${REOLAPSE_TEST_UNSET_VAR}"
         self.write_config(cfg)                # load_config raises SystemExit for this
         with self.assertLogs("reolapse.web", "ERROR"):
-            self.assertEqual(self.accent(cb), ["amber"])
+            self.assertEqual(self.accent(cb), "indigo")
 
     def test_static_requests_skip_the_check_but_pages_do_not(self):
         b = self.worker()
         cb = b.test_client()
-        self.write_config(base_config(self.data, accent_color="green"))
+        self.write_config(base_config(self.data, accent_color="violet"))
         with mock.patch.object(webapp, "_config_signature",
                                wraps=webapp._config_signature) as sig:
             cb.get("/static/does-not-exist.css")
@@ -625,7 +624,7 @@ class RealGunicornSmoke(Env):
         while len(reloaded) < self.WORKERS - 1 and time.time() < deadline:
             self.assertEqual(self.get("/api/config", cookies).json()["config"]
                              ["webapp"]["accent_color"], "blue")
-            self.assertIn(f"--accent: {BLUE};", self.get("/").text)
+            self.assertEqual(served_accent(self.get("/").text), "blue")
             requests_made += 2
             reloaded = set(re.findall(r"reloaded .* \(worker (\d+)\)", self.log_text()))
         self.assertGreaterEqual(len(reloaded), self.WORKERS - 1, self.log_text())

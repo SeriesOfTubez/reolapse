@@ -1,0 +1,882 @@
+/* ReoLapse UI. Loads after the vendored Bulma (vendor/bulma-1.0.4) and sets
+   everything Bulma should not decide: the palette, type, spacing and the few
+   components Bulma has no equivalent for. Dark theme only (html[data-theme="dark"]).
+
+   Scales (tests/test_rl21_ui.py enforces them for padding/margin/gap/font-size/
+   border-radius in this file):
+     spacing  4 / 8 / 12 / 16 / 24 / 32
+     type     12 / 13 / 15 / 20, weights 400 / 500 / 600
+     radius   4 / 6 / 8 / 12 (an inner element uses one step less than its container) */
+
+@font-face {
+  font-family: "Geist";
+  src: url("../vendor/geist-1.9.2/Geist-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("../vendor/geist-1.9.2/GeistMono-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---------------------------------------------------------------- tokens */
+:root {
+  /* Semantic colours. Fixed: an accent is only allowed if its OKLCH hue is at
+     least 25 degrees from every one of these (see the accent blocks below). */
+  --danger: #e5534b;
+  --warning: #e0b23a;
+  --success: #4caf7d;
+  --info: #5fc4d9;
+
+  /* Neutrals are tinted toward the active accent's hue (--hue, set per accent). */
+  --hue: 232;
+  --sat: 13%;
+  --surface-0: hsl(var(--hue) var(--sat) 8%);
+  --surface-1: hsl(var(--hue) var(--sat) 12%);
+  --surface-2: hsl(var(--hue) var(--sat) 15%);
+  --border: hsl(var(--hue) var(--sat) 20%);
+  --border-strong: hsl(var(--hue) var(--sat) 26%);
+  --text-1: hsl(var(--hue) var(--sat) 92%);
+  --text-2: hsl(var(--hue) var(--sat) 68%);
+  /* Hints and captions. At least 4.5:1 on surface-0, -1 and -2 (tested). */
+  --text-3: hsl(var(--hue) var(--sat) 62%);
+
+  /* Typography */
+  --font-sans: "Geist", system-ui, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --fs-xs: 12px;
+  --fs-sm: 13px;
+  --fs-base: 15px;
+  --fs-lg: 20px;
+  --lh: 1.5;
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+
+  /* Spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --gutter: var(--space-6);
+
+  /* Radii */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 999px;
+
+  /* Vertical room #controls needs under the video in the player. */
+  --player-chrome: 60px;
+  /* Availability rows: detail text and the hour strip line up under the bar,
+     i.e. after the camera-name column plus its gap. */
+  --avail-indent: 120px;
+
+  /* Motion & layout */
+  --transition: 120ms ease;
+  --sidebar-w: 260px;
+
+  /* Bulma: type sizes and control height follow our scale. */
+  --bulma-size-small: 12px;
+  --bulma-size-normal: 13px;
+  --bulma-size-medium: 15px;
+  --bulma-size-large: 20px;
+  --bulma-control-height: 2.25em;
+  --bulma-family-primary: var(--font-sans);
+  --bulma-family-secondary: var(--font-sans);
+  --bulma-family-code: var(--font-mono);
+  --bulma-body-overflow-y: auto;
+  --bulma-body-min-width: 0;
+}
+
+/* One block per accent. --accent is the colour, --accent-on the text drawn on
+   it, --accent-quiet a translucent wash for selected rows. The Bulma
+   primary/link h/s/l are the same colour in HSL; the scheme hue tints Bulma's
+   own greys. Add an accent here AND to ACCENT_COLORS (webapp/app.py) and
+   ACCENT_HEX (js/model.js); a test fails if the three disagree or if the
+   accent lands within 25 degrees of a semantic colour. */
+:root[data-theme="dark"][data-accent="rose"] {
+  --hue: 339;
+  --accent: #ee79a1;
+  --accent-on: #160d11;
+  --accent-quiet: rgba(238, 121, 161, 0.16);
+  --bulma-primary-h: 339.5deg; --bulma-primary-s: 77.5%; --bulma-primary-l: 70.4%;
+  --bulma-link-h: 339.5deg; --bulma-link-s: 77.5%; --bulma-link-l: 70.4%;
+}
+:root[data-theme="dark"][data-accent="tangerine"] {
+  --hue: 27;
+  --accent: #f0954c;
+  --accent-on: #160f0a;
+  --accent-quiet: rgba(240, 149, 76, 0.16);
+  --bulma-primary-h: 26.7deg; --bulma-primary-s: 84.5%; --bulma-primary-l: 62.0%;
+  --bulma-link-h: 26.7deg; --bulma-link-s: 84.5%; --bulma-link-l: 62.0%;
+}
+:root[data-theme="dark"][data-accent="lime"] {
+  --hue: 78;
+  --accent: #aace59;
+  --accent-on: #10140a;
+  --accent-quiet: rgba(170, 206, 89, 0.16);
+  --bulma-primary-h: 78.5deg; --bulma-primary-s: 54.4%; --bulma-primary-l: 57.8%;
+  --bulma-link-h: 78.5deg; --bulma-link-s: 54.4%; --bulma-link-l: 57.8%;
+}
+:root[data-theme="dark"][data-accent="teal"] {
+  --hue: 175;
+  --accent: #39c9bc;
+  --accent-on: #0a1413;
+  --accent-quiet: rgba(57, 201, 188, 0.16);
+  --bulma-primary-h: 174.6deg; --bulma-primary-s: 57.1%; --bulma-primary-l: 50.6%;
+  --bulma-link-h: 174.6deg; --bulma-link-s: 57.1%; --bulma-link-l: 50.6%;
+}
+:root[data-theme="dark"][data-accent="blue"] {
+  --hue: 215;
+  --accent: #5b9cf5;
+  --accent-on: #0d1116;
+  --accent-quiet: rgba(91, 156, 245, 0.16);
+  --bulma-primary-h: 214.7deg; --bulma-primary-s: 88.5%; --bulma-primary-l: 65.9%;
+  --bulma-link-h: 214.7deg; --bulma-link-s: 88.5%; --bulma-link-l: 65.9%;
+}
+:root[data-theme="dark"][data-accent="indigo"] {
+  --hue: 232;
+  --accent: #7c8cf8;
+  --accent-on: #0d0f16;
+  --accent-quiet: rgba(124, 140, 248, 0.16);
+  --bulma-primary-h: 232.3deg; --bulma-primary-s: 89.9%; --bulma-primary-l: 72.9%;
+  --bulma-link-h: 232.3deg; --bulma-link-s: 89.9%; --bulma-link-l: 72.9%;
+}
+:root[data-theme="dark"][data-accent="violet"] {
+  --hue: 255;
+  --accent: #a78bfa;
+  --accent-on: #100d16;
+  --accent-quiet: rgba(167, 139, 250, 0.16);
+  --bulma-primary-h: 255.1deg; --bulma-primary-s: 91.7%; --bulma-primary-l: 76.3%;
+  --bulma-link-h: 255.1deg; --bulma-link-s: 91.7%; --bulma-link-l: 76.3%;
+}
+:root[data-theme="dark"][data-accent="orchid"] {
+  --hue: 288;
+  --accent: #d68be8;
+  --accent-on: #150d16;
+  --accent-quiet: rgba(214, 139, 232, 0.16);
+  --bulma-primary-h: 288.4deg; --bulma-primary-s: 66.9%; --bulma-primary-l: 72.7%;
+  --bulma-link-h: 288.4deg; --bulma-link-s: 66.9%; --bulma-link-l: 72.7%;
+}
+:root[data-theme="dark"][data-accent="graphite"] {
+  --hue: 222;
+  --accent: #c9ccd3;
+  --accent-on: #0f1117;
+  --accent-quiet: rgba(201, 204, 211, 0.16);
+  --bulma-primary-h: 222.0deg; --bulma-primary-s: 10.2%; --bulma-primary-l: 80.8%;
+  --bulma-link-h: 222.0deg; --bulma-link-s: 10.2%; --bulma-link-l: 80.8%;
+}
+
+/* Bulma's scheme, mapped onto the tokens above, plus the semantic colours as
+   Bulma info/success/warning/danger. Scoped to the dark theme so it outranks
+   Bulma's own [data-theme=dark] block. */
+:root[data-theme="dark"] {
+  --bulma-scheme-h: var(--hue);
+  --bulma-scheme-s: 13%;
+  --bulma-scheme-main-l: 15%;
+  --bulma-scheme-main-bis-l: 12%;
+  --bulma-scheme-main-ter-l: 8%;
+  --bulma-background-l: 12%;
+  --bulma-border-weak-l: 17%;
+  --bulma-border-l: 20%;
+  --bulma-text-l: 85%;
+  --bulma-text-strong-l: 92%;
+  --bulma-text-weak-l: 68%;
+  --bulma-link-on-scheme-l: var(--bulma-link-l);
+
+  --bulma-danger-h: 3.1deg; --bulma-danger-s: 74.8%; --bulma-danger-l: 59.6%;
+  --bulma-warning-h: 43.4deg; --bulma-warning-s: 72.8%; --bulma-warning-l: 55.3%;
+  --bulma-success-h: 149.7deg; --bulma-success-s: 39.4%; --bulma-success-l: 49.2%;
+  --bulma-info-h: 190.3deg; --bulma-info-s: 61.6%; --bulma-info-l: 61.2%;
+  --bulma-danger-on-scheme-l: 66%;
+}
+
+/* ------------------------------------------------------------------ base */
+html { background: var(--surface-0); }
+
+body {
+  margin: 0;
+  background: var(--surface-0);
+  color: var(--text-1);
+  font: var(--fw-regular) var(--fs-base)/var(--lh) var(--font-sans);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+a { color: var(--accent); }
+a:hover { text-decoration: underline; }
+strong { color: inherit; font-weight: var(--fw-semibold); }
+code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  color: var(--text-1);
+  background: var(--surface-2);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-xs);
+}
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Bulma components, retuned to this palette. */
+.button {
+  background-color: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-1);
+  box-shadow: none;
+  font-weight: var(--fw-medium);
+  border-radius: var(--radius-sm);
+}
+.button:hover, .button:active { border-color: var(--border-strong); color: var(--text-1); }
+.button:focus-visible { border-color: var(--accent); box-shadow: none; outline: 2px solid var(--accent); outline-offset: 2px; }
+.button.is-small { font-size: var(--fs-xs); }
+.button.is-rounded { border-radius: var(--radius-pill); }
+.button.is-primary,
+.button.is-primary:hover,
+.button.is-primary:focus-visible,
+.button.is-primary:active {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+}
+.button.is-primary:hover { filter: brightness(1.08); }
+.button.is-danger.is-outlined {
+  background-color: transparent;
+  border-color: var(--danger);
+  color: var(--danger);
+}
+.button.is-danger.is-outlined:hover { background-color: var(--danger); color: var(--accent-on); }
+.button[disabled] { opacity: 0.5; cursor: default; }
+
+.input, .select select {
+  background-color: var(--surface-2);
+  border-color: var(--border);
+  color: var(--text-1);
+  box-shadow: none;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}
+.input:hover, .select select:hover { border-color: var(--border-strong); }
+.input:focus, .select select:focus { border-color: var(--accent); box-shadow: none; outline: 1px solid var(--accent); }
+.input::placeholder { color: var(--text-3); }
+.input[disabled] { color: var(--text-3); cursor: not-allowed; }
+.input[readonly] { color: var(--text-3); cursor: not-allowed; }
+.select::after { border-color: var(--text-2); }
+.select option { background: var(--surface-1); color: var(--text-1); }
+.input.is-small, .select.is-small select { font-size: var(--fs-xs); }
+.select.is-rounded select { border-radius: var(--radius-pill); }
+.checkbox, .radio { color: var(--text-1); }
+.checkbox input, .radio input { accent-color: var(--accent); }
+
+/* -------------------------------------------------------------- header */
+header {
+  padding: var(--space-3) var(--gutter);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.brand { display: flex; align-items: center; gap: var(--space-2); cursor: pointer; }
+.brand:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.brand img { width: 24px; height: 24px; display: block; }
+.brand h1 {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  letter-spacing: 0;
+  line-height: 1.2;
+}
+.brand .version {
+  color: var(--text-3); font-size: var(--fs-xs); align-self: flex-end;
+  margin-bottom: var(--space-1); text-decoration: none;
+  font-variant-numeric: tabular-nums;
+}
+/* The version link sits inside the clickable .brand "go home" region; its own
+   click handler stops the click bubbling up (see app.js). */
+.brand .version:hover { text-decoration: underline; color: var(--accent); }
+.build-indicator {
+  display: flex; align-items: center; gap: var(--space-2);
+  font-size: var(--fs-xs); color: var(--accent); white-space: nowrap;
+  /* Progress detail can get long ("2 of 3 - front-yard - 640/785 (82%)");
+     truncate rather than push the rest of the header around. */
+  max-width: 340px; overflow: hidden; text-overflow: ellipsis;
+}
+.build-indicator[hidden] { display: none; }
+.build-indicator.build-failed { color: var(--danger); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.build-indicator.build-failed:focus-visible { outline-color: var(--danger); }
+
+/* margin-left: auto pins this to the far right of the header regardless of
+   how much else is in the flex row. */
+.help-menu { position: relative; margin-left: auto; }
+.help-btn {
+  width: 28px; height: 28px; border-radius: var(--radius-pill);
+  border: 1px solid var(--border); background: var(--surface-1);
+  color: var(--text-2); font: var(--fw-medium) var(--fs-sm)/1 var(--font-sans);
+  cursor: pointer; display: flex; align-items: center; justify-content: center;
+  padding: 0; transition: color var(--transition), border-color var(--transition);
+}
+.help-btn:hover, .help-btn[aria-expanded="true"] { color: var(--text-1); border-color: var(--border-strong); }
+.help-dropdown {
+  position: absolute; top: calc(100% + var(--space-2)); right: 0;
+  background: var(--surface-1); border: 1px solid var(--border);
+  border-radius: var(--radius-md); padding: var(--space-1);
+  display: flex; flex-direction: column; min-width: 176px; z-index: 20;
+}
+.help-dropdown[hidden] { display: none; }
+.help-dropdown a {
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  color: var(--text-2); text-decoration: none; font-size: var(--fs-sm);
+}
+.help-dropdown a:hover { background: var(--surface-2); color: var(--text-1); }
+.build-spin {
+  width: 12px; height: 12px; border: 2px solid var(--accent); border-top-color: transparent;
+  border-radius: 50%; display: inline-block; animation: build-spin 0.8s linear infinite;
+}
+@keyframes build-spin { to { transform: rotate(360deg); } }
+
+.pills { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.pill.button { background: var(--surface-1); color: var(--text-2); font-weight: var(--fw-regular); }
+.pill.button:hover { color: var(--text-1); }
+.pill.button.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-on);
+  font-weight: var(--fw-medium);
+}
+
+.nav-group { display: flex; align-items: center; gap: var(--space-2); }
+.nav-label { color: var(--text-3); font-size: var(--fs-xs); }
+.cam-select select, .view-select select { background: var(--surface-1); color: var(--text-2); }
+.cam-select select:hover, .view-select select:hover { color: var(--text-1); }
+.cam-select select:disabled { color: var(--text-3); cursor: not-allowed; opacity: 0.6; }
+
+/* ---------------------------------------------------------------- layout */
+main { flex: 1; display: flex; min-height: 0; }
+
+#content-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+#cfg-footer {
+  display: none;
+  flex-shrink: 0;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--gutter);
+  border-top: 1px solid var(--border);
+  background: var(--surface-0);
+}
+#cfg-footer.visible { display: flex; }
+.cfg-dirty { color: var(--text-1); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.cfg-dirty[hidden] { display: none; }
+
+/* Only shown on the video views (app.js sets [hidden] elsewhere); every other
+   view used to get an empty 260px column. */
+#sidebar {
+  width: var(--sidebar-w);
+  flex-shrink: 0;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+  padding: var(--space-2);
+}
+#sidebar[hidden] { display: none; }
+.vid-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+.vid-item:hover { background: var(--surface-1); }
+.vid-item.active { background: var(--accent-quiet); color: var(--accent); }
+.vid-item .size { color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vid-item.active .size { color: var(--accent); }
+
+.year-group, .month-group { border: none; }
+.year-group > summary, .month-group > summary {
+  display: flex;
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  list-style: none;
+  color: var(--text-1);
+  font-weight: var(--fw-medium);
+}
+.year-group > summary::-webkit-details-marker,
+.month-group > summary::-webkit-details-marker { display: none; }
+.year-group > summary:hover, .month-group > summary:hover { background: var(--surface-1); }
+.year-group > summary::before {
+  content: "\25B8";
+  display: inline-block;
+  margin-right: var(--space-2);
+  color: var(--text-3);
+  transition: transform var(--transition);
+}
+.year-group[open] > summary::before { transform: rotate(90deg); }
+.month-group { margin-left: var(--space-2); }
+.month-group > summary {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  color: var(--text-2);
+}
+.month-group > summary::before {
+  content: "\25B8";
+  display: inline-block;
+  margin-right: var(--space-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  transition: transform var(--transition);
+}
+.month-group[open] > summary::before { transform: rotate(90deg); }
+.month-group .vid-item { margin-left: var(--space-4); }
+/* The label takes the free space and sits at the start; the count follows it
+   on the right. (The label used to be a bare flex child between two others,
+   which centred it.) */
+.group-label { flex: 1; min-width: 0; text-align: left; }
+.group-count { color: var(--text-3); font-size: var(--fs-xs); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+
+#player-area {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* flex-start, not center: with overflow-y:auto, justify-content:center
+     pushes overflowing content's start edge out of scroll range - tall
+     views (Config, Storage) would have their top clipped and unreachable
+     by scrolling. The video player centers itself instead, via
+     'justify-content: safe center' on .video-wrap below, which degrades
+     to flex-start on overflow and so doesn't have that bug. */
+  justify-content: flex-start;
+  padding: var(--gutter);
+  overflow-y: auto;
+}
+/* flex:1 + min-height:0 (rather than height:100%) gives .video-wrap a
+   definite height derived from #player-area, so the percentage max-height on
+   the video below binds; otherwise a video taller than the window overflows
+   and pushes #controls off-screen. 'safe center' centres the player but
+   degrades to flex-start if the contents ever do overflow. */
+.video-wrap {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+}
+#empty { margin: auto; }
+video {
+  /* No width/height: a replaced element sizes to its intrinsic dimensions,
+     so a 1080p clip renders at 1080p and is never upscaled. The two max-*
+     constraints shrink it proportionally when it doesn't fit; --player-chrome
+     reserves room for #controls underneath. */
+  max-width: 100%;
+  max-height: calc(100% - var(--player-chrome));
+  border-radius: var(--radius-lg);
+  background: #000;
+}
+
+#controls {
+  margin-top: var(--space-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+#controls .ctl-label { color: var(--text-2); font-size: var(--fs-sm); }
+.button.speed { color: var(--text-2); font-weight: var(--fw-regular); background: var(--surface-1); }
+.button.speed:hover { color: var(--text-1); }
+.button.speed.active { color: var(--accent); border-color: var(--accent); }
+a.dl { color: var(--text-2); font-size: var(--fs-sm); text-decoration: none; }
+a.dl:hover { color: var(--accent); }
+.button.is-ghost.del, .button.is-ghost.rebuild {
+  background: none; border-color: transparent; box-shadow: none;
+  color: var(--text-2); font-size: var(--fs-sm); font-weight: var(--fw-regular);
+  text-decoration: none; padding: 0 var(--space-1);
+}
+.button.is-ghost.del:hover { color: var(--danger); }
+.button.is-ghost.rebuild:hover { color: var(--accent); }
+
+#empty { color: var(--text-2); text-align: center; padding: var(--space-6); line-height: 1.6; }
+
+/* ------------------------------------------------------------- banners */
+#warnings:empty { display: none; }
+.warning {
+  padding: var(--space-2) var(--gutter);
+  background: var(--accent-quiet);
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--border);
+}
+/* Only dismissable banners become flex rows, so plain textContent warnings
+   keep their existing layout untouched. */
+.warning-dismissable { display: flex; align-items: center; gap: var(--space-3); }
+.warning-dismissable > .warn-text { flex: 1; }
+.warn-dismiss {
+  flex: none; background: none; border: 0; cursor: pointer;
+  padding: 0 var(--space-1); color: inherit; opacity: 0.7;
+  font-size: var(--fs-lg); line-height: 1;
+}
+.warn-dismiss:hover { opacity: 1; }
+.warning-severe { background: rgba(224, 178, 58, 0.12); color: var(--warning); }
+.warning-critical { background: rgba(229, 83, 75, 0.12); color: var(--danger); }
+.button.storage-refresh {
+  margin-left: var(--space-2); background: none; color: var(--accent);
+}
+.button.storage-refresh:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+
+/* --------------------------------------------------------------- storage */
+#storage-view { width: 100%; max-width: 760px; }
+
+#cameras-view { width: 100%; max-width: 860px; }
+.build-box {
+  margin: var(--space-4) 0; padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+.build-box .forecast-detail { margin-bottom: var(--space-2); }
+.build-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
+.avail-day {
+  margin-bottom: var(--space-3); padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border); border-radius: var(--radius-md);
+  background: var(--surface-1);
+}
+.avail-head { display: flex; align-items: baseline; gap: var(--space-3); margin-bottom: var(--space-2); }
+.avail-date { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.avail-row { margin-bottom: var(--space-2); }
+.avail-line { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); }
+.avail-name { min-width: calc(var(--avail-indent) - var(--space-2)); }
+.avail-bar { flex: 1; height: 8px; border-radius: var(--radius-xs); background: var(--surface-2); overflow: hidden; }
+.avail-fill { height: 100%; background: var(--success); }
+.avail-fill.warn { background: var(--warning); }
+.avail-fill.bad { background: var(--danger); }
+.avail-pct { min-width: 56px; text-align: right; font-variant-numeric: tabular-nums; }
+.avail-detail { font-size: var(--fs-xs); color: var(--text-2); margin: var(--space-1) 0 0 var(--avail-indent); }
+.avail-approx { color: var(--text-3); font-style: italic; }
+/* 24 cells, midnight to midnight: shows WHEN the gaps fell, not just how many. */
+.avail-hours { display: flex; gap: 1px; margin: var(--space-1) 0 0 var(--avail-indent); }
+.avail-hour { flex: 1; height: 12px; border-radius: 0; background: var(--surface-2); }
+.avail-hour.missed { background: var(--danger); }
+.forecast-banner {
+  margin: var(--space-4) 0;
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--surface-1);
+}
+.forecast-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); margin-bottom: var(--space-1); }
+.forecast-detail { color: var(--text-2); font-size: var(--fs-sm); }
+.forecast-runway { border-color: var(--accent); }
+.forecast-runway .forecast-title { color: var(--accent); }
+.forecast-excess { border-color: var(--success); }
+.forecast-excess .forecast-title { color: var(--success); }
+.forecast-shortage { border-color: var(--danger); }
+.forecast-shortage .forecast-title { color: var(--danger); }
+.retention-line { color: var(--text-2); font-size: var(--fs-xs); margin-bottom: var(--space-2); }
+.stat-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-3);
+}
+.stat-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-4);
+}
+.stat-label { color: var(--text-2); font-size: var(--fs-xs); }
+.stat-value {
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-semibold);
+  margin: var(--space-1) 0;
+  font-variant-numeric: tabular-nums;
+}
+.stat-sub { color: var(--text-2); font-size: var(--fs-xs); }
+.stat-projection {
+  margin: var(--space-4) 0;
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+}
+.stat-projection strong { color: var(--text-1); font-weight: var(--fw-medium); }
+.stat-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.stat-table th, .stat-table td {
+  text-align: left;
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border);
+}
+.stat-table th { color: var(--text-2); font-weight: var(--fw-regular); }
+.stat-footnote {
+  margin-top: var(--space-3);
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+
+/* --- Forecast tab ----------------------------------------------------- */
+#forecast-view { width: 100%; max-width: 760px; }
+.fc-head { margin-bottom: var(--space-4); }
+.fc-title { font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.fc-sub { color: var(--text-2); font-size: var(--fs-sm); margin-top: var(--space-1); }
+.fc-note {
+  margin-bottom: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--accent-quiet);
+  color: var(--accent);
+  font-size: var(--fs-sm);
+}
+.fc-days { display: flex; flex-direction: column; gap: var(--space-2); }
+
+.fc-day {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  /* Lead time is encoded on this edge - see .lead-* below. */
+  border-left-width: 3px;
+  border-radius: var(--radius-md);
+}
+.fc-day > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+  list-style: none;
+}
+.fc-day > summary::-webkit-details-marker { display: none; }
+.fc-day > summary:hover { background: var(--surface-2); border-radius: var(--radius-md); }
+.fc-day[open] > summary { border-radius: var(--radius-md) var(--radius-md) 0 0; }
+.fc-day.quiet {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: none;
+  color: var(--text-3);
+}
+.fc-date { min-width: 112px; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.fc-date b { color: var(--text-1); font-weight: var(--fw-semibold); }
+.fc-day.quiet .fc-date { font-weight: var(--fw-regular); }
+.fc-when { min-width: 80px; color: var(--text-3); font-size: var(--fs-xs); }
+.fc-nothing { color: var(--text-3); font-size: var(--fs-xs); }
+.fc-chips { display: flex; flex-wrap: wrap; gap: var(--space-2); flex: 1; }
+
+/* Confidence is carried by this border: near days read solid, far days
+   faint. Deliberately the ONLY invented signal - everything numeric on the
+   card comes straight from the forecast APIs. */
+.fc-day.lead-near { border-left-color: var(--accent); }
+.fc-day.lead-mid  { border-left-color: var(--border-strong); }
+.fc-day.lead-far  { border-left-color: var(--border); }
+
+.fc-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-xs);
+  border: 1px solid var(--border-strong);
+  white-space: nowrap;
+}
+.fc-chip .pct { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+/* Storm uses the warning colour and snow the info colour: the chips ARE those
+   semantic hues, which is why no accent may sit near them. */
+.fc-chip-storm { border-color: var(--warning); color: var(--warning); background: rgba(224, 178, 58, 0.12); }
+.fc-chip-snow  { border-color: var(--info); color: var(--info); background: rgba(95, 196, 217, 0.12); }
+/* Moon events are computed, not predicted - a filled chip with no
+   percentage, so they never read as "probably". */
+.fc-chip-moon {
+  border-color: var(--text-2); color: var(--surface-0);
+  background: var(--text-2); font-weight: var(--fw-medium);
+}
+
+.fc-body {
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+.fc-event { font-size: var(--fs-sm); margin-bottom: var(--space-3); }
+.fc-event:last-child { margin-bottom: 0; }
+.fc-event-head { font-weight: var(--fw-medium); margin-bottom: var(--space-1); }
+.fc-event-line { color: var(--text-2); font-size: var(--fs-xs); }
+.fc-meter {
+  height: 4px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  margin: var(--space-2) 0;
+  max-width: 240px;
+  overflow: hidden;
+}
+.fc-meter > span { display: block; height: 100%; background: var(--accent); }
+.fc-agree { color: var(--text-2); font-size: var(--fs-xs); }
+.fc-certain { color: var(--text-2); font-size: var(--fs-xs); }
+.fc-footnote { margin-top: var(--space-4); color: var(--text-3); font-size: var(--fs-xs); }
+
+/* ---------------------------------------------------------------- config */
+#cfg-view { width: 100%; max-width: 720px; }
+.cfg-section {
+  background: var(--surface-1);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.cfg-section h3 {
+  margin: 0 0 var(--space-3) 0;
+  font-size: var(--fs-base);
+  font-weight: var(--fw-semibold);
+}
+.cfg-section .cfg-hint-block {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  margin-bottom: var(--space-3);
+  line-height: 1.5;
+}
+/* Nested group inside a camera card (e.g. its capture schedule). */
+.cfg-subsection {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  margin-top: var(--space-3);
+}
+.cfg-subsection h4 {
+  margin: 0 0 var(--space-2) 0;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+}
+.cfg-subsection .cfg-hint-block {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  margin-bottom: var(--space-2);
+  line-height: 1.5;
+}
+.cfg-gap { margin-top: var(--space-2); }
+.sensitivity-slider { width: 100%; accent-color: var(--accent); margin-bottom: var(--space-1); }
+.sensitivity-caption { font-size: var(--fs-xs); color: var(--text-2); margin-bottom: var(--space-1); }
+.is-custom .sensitivity-caption { color: var(--text-3); }
+.sensitivity-blurb { font-size: var(--fs-xs); color: var(--text-3); margin-bottom: var(--space-3); }
+.sensitivity-blurb:empty { margin-bottom: var(--space-3); }
+.cfg-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.cfg-row:last-child { border-bottom: none; }
+.cfg-row.cfg-row-col { flex-direction: column; align-items: stretch; gap: var(--space-1); }
+.cfg-label { font-size: var(--fs-sm); color: var(--text-1); flex: 1 1 auto; min-width: 0; }
+.cfg-hint { display: block; color: var(--text-3); font-size: var(--fs-xs); margin-top: var(--space-1); }
+.cfg-hint code, .cfg-hint-block code { font-size: var(--fs-xs); }
+.cfg-row .input, .cfg-row .select {
+  width: 200px;
+  max-width: 50%;
+  flex-shrink: 0;
+}
+.cfg-row .select select { width: 100%; }
+.cfg-row > .checkbox { flex-shrink: 0; margin-top: var(--space-1); }
+.cfg-row.cfg-row-col .input,
+.cfg-row.cfg-row-col .select { width: 100%; max-width: 100%; }
+.cfg-row .pw-field { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; }
+.cfg-row .pw-field .input, .cfg-row .pw-field .select { width: 100%; max-width: 100%; }
+.cfg-row .pw-field .input[hidden] { display: none; }
+.tz-field { display: flex; flex-direction: column; gap: var(--space-2); }
+.tz-manual-toggle { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); cursor: pointer; }
+.tz-field .select, .tz-field .input { width: 100%; max-width: 340px; }
+.tz-field .select select { width: 100%; }
+.cfg-radio-group { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.cfg-radio-group label { display: flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); cursor: pointer; }
+.cfg-check-group { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.cfg-check-group label { display: flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); cursor: pointer; }
+.swatch-radio { display: flex; gap: var(--space-2); flex-wrap: wrap; }
+.swatch-radio label {
+  display: flex; align-items: center; gap: var(--space-2); cursor: pointer;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2); border-radius: var(--radius-pill);
+  border: 1px solid var(--border); font-size: var(--fs-sm);
+}
+.swatch-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
+
+.cfg-tabs { margin-bottom: var(--space-4); }
+
+.cfg-camera-picker-row { display: flex; gap: var(--space-2); align-items: center; margin-bottom: var(--space-3); }
+
+.cfg-camera-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+}
+.cfg-camera-card:last-child { margin-bottom: 0; }
+.cfg-camera-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--space-2); }
+.cfg-camera-head strong { font-size: var(--fs-sm); }
+
+.cfg-msg { font-size: var(--fs-sm); }
+.cfg-msg.ok { color: var(--success); }
+.cfg-msg.error { color: var(--danger); }
+
+.cfg-login-row { display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; margin-bottom: var(--space-2); }
+.cfg-login-row .input { width: 200px; }
+.cfg-section.cfg-login { max-width: 520px; }
+
+.cfg-discover { margin-top: var(--space-4); border-top: 1px solid var(--border); padding-top: var(--space-3); }
+.cfg-discover-list { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-2); }
+.cfg-discover-item {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-xs);
+  padding: var(--space-2) var(--space-3);
+}
+.cfg-discover-row { display: flex; justify-content: space-between; align-items: center; }
+.cfg-discover-detail { margin-top: var(--space-2); display: none; }
+.cfg-discover-detail.open { display: block; }
+.cfg-discover-detail .input { width: 200px; margin-right: var(--space-2); margin-bottom: var(--space-2); }
+.cfg-discover-result { margin-top: var(--space-2); }
+.cfg-discover-result .button { margin-top: var(--space-2); margin-right: var(--space-2); }
+.mono { font-family: var(--font-mono); }
+
+/* --------------------------------------------------------------- phone */
+@media (max-width: 700px) {
+  :root { --gutter: var(--space-4); }
+  main { flex-direction: column; }
+  #sidebar {
+    width: 100%;
+    max-height: 40%;
+    border-right: none;
+    border-top: 1px solid var(--border);
+    order: 2;
+  }
+  #content-col { order: 1; }
+
+  /* The forecast summary row is date + relative day + chips, which needs
+     more than a phone's width. Let it wrap onto a second line and drop the
+     alignment columns, rather than overflow the card. */
+  .fc-day > summary, .fc-day.quiet { flex-wrap: wrap; }
+  .fc-date { min-width: 0; }
+  .fc-when { min-width: 0; }
+  .fc-chips { flex-basis: 100%; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

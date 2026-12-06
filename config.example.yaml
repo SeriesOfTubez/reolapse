@@ -317,7 +317,11 @@ events_video:
 webapp:
   host: 0.0.0.0
   port: 8080
-  accent_color: amber         # amber (default) / green / blue / red / purple / yellow
+  accent_color: indigo        # indigo (default) / rose / tangerine / lime / teal /
+                              # blue / violet / orchid / graphite (neutral grey).
+                              # Old names still load as the nearest colour: amber and
+                              # red -> tangerine, yellow -> lime, green -> teal,
+                              # purple -> violet
   # Web server and login tuning. All optional; the values shown are the defaults.
   # workers: 2                  # Gunicorn worker processes, 1-16 (restart the web service to apply)
   # threads: 8                  # threads per worker, 1-64 (restart to apply)
