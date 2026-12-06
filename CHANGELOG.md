@@ -63,6 +63,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are fine.
 
 ### Fixed
+- **Only one build runs at a time.** Builds could overlap (two web requests,
+  two cameras' night builds, the nightly timer during a manual build, or the
+  three Docker containers). `build_timelapse.py` now takes a lock file in the
+  storage root (`build.lock`). The nightly timers, the Docker scheduler and
+  night-mode builds pass `--wait` and wait up to the new
+  `storage.build_lock_wait_minutes` (default 360) for the running build; a
+  manual run while a build is running exits 75 ("try again later") unless given
+  `--wait`.
 - **A build killed partway left gigabytes behind for good.** A reboot, an
   out-of-memory kill or a full disk mid-build left the encoder's working
   folder (`videos/<camera>/<type>/timelapse_*`) and a half-written
