@@ -51,6 +51,20 @@ class RestartTrigger(unittest.TestCase):
         self.trigger_dir = Path(tmp.name) / "run-reolapse"
         self.trigger_dir.mkdir()
         self.calls = _no_subprocess_sudo(self)
+        # request_restart writes the trigger from a background thread. Join it
+        # before the tempdir is removed (cleanups run last-in, first-out), or
+        # cleanup races the write and fails with "Directory not empty".
+        threads = []
+        real_thread = webapp.threading.Thread
+
+        def tracked_thread(*args, **kwargs):
+            t = real_thread(*args, **kwargs)
+            threads.append(t)
+            return t
+        patcher = mock.patch.object(webapp.threading, "Thread", side_effect=tracked_thread)
+        patcher.start()
+        self.addCleanup(lambda: [t.join(5) for t in threads])
+        self.addCleanup(patcher.stop)
         for target, value in (
                 (webapp, mock.patch.object(webapp, "RESTART_TRIGGER_DIR", self.trigger_dir)),
                 (webapp, mock.patch.object(webapp, "RESTART_DELAY", 0)),
@@ -66,8 +80,12 @@ class RestartTrigger(unittest.TestCase):
         end = time.time() + timeout
         trigger = self.trigger_dir / "restart"
         while time.time() < end:
-            if trigger.exists() == present:
-                return trigger.exists()
+            # Wait for the timestamp, not just the file: write_text creates
+            # the file before it writes to it.
+            if present and trigger.exists() and trigger.read_text().strip():
+                return True
+            if not present and not trigger.exists():
+                return False
             time.sleep(0.01)
         return trigger.exists()
 

@@ -32,10 +32,19 @@
     the browser. A hash is safe to keep there because, unlike a camera
     password, it never needs to be reversed.
   - A successful login sets an `HttpOnly`, `SameSite=Lax` session cookie
-    (server-side token, 12-hour expiry). `SameSite=Lax` keeps the cookie off
-    cross-site POST/`fetch`, so a malicious off-origin page can't ride your
-    session to the write endpoints. Restarting the web service or changing
-    the passcode logs every session out.
+    (server-side token, 12-hour expiry by default, `webapp.session_hours`).
+    `SameSite=Lax` keeps the cookie off cross-site POST/`fetch`, so a malicious
+    off-origin page can't ride your session to the write endpoints. Changing
+    or clearing the passcode logs every session out; restarting the web
+    service does not.
+  - Sessions and the failed-login count are kept in a small SQLite file,
+    `web-state.sqlite3`, so all web workers share them: `/var/lib/reolapse/`
+    on a systemd install (created by systemd for the service user, mode 0600,
+    local disk), or the data volume under Docker. It holds only a SHA-256 hash
+    of each session token (a copy of the file can't be turned into a working
+    cookie) and the timestamps of recent failed logins. If it can't be opened,
+    logins return a 503 and protected pages stay locked rather than opening
+    up. With no passcode set the file isn't used.
   - There's a modest failed-login throttle. This is a convenience gate for a
     trusted LAN, **not** a substitute for the VPN/reverse-proxy guidance
     above — the cookie rides over plain HTTP since ReoLapse serves no TLS.

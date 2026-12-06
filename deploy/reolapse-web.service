@@ -11,7 +11,7 @@ Type=simple
 # the user's primary group.
 User=ubuntu
 WorkingDirectory=/opt/reolapse
-ExecStart=/opt/reolapse/venv/bin/python webapp/app.py
+ExecStart=/opt/reolapse/venv/bin/gunicorn -c webapp/gunicorn.conf.py
 Restart=on-failure
 RestartSec=10
 # /run/reolapse holds the restart trigger file that reolapse-restart.path
@@ -20,6 +20,12 @@ RestartSec=10
 RuntimeDirectory=reolapse
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+# /var/lib/reolapse holds the login-state database (web-state.sqlite3). systemd
+# creates it for the service user and keeps it writable under ProtectSystem=
+# strict, so install.sh/upgrade.sh need nothing. Local disk on purpose: SQLite
+# locking is unreliable on a NAS storage.root.
+StateDirectory=reolapse
+StateDirectoryMode=0700
 
 # --- Sandbox (RL-1) ---------------------------------------------------------
 # Never gain privileges (setuid/file capabilities), and drop every capability.

@@ -6,6 +6,7 @@ loaded first (without overriding real environment variables, so Docker /
 systemd values win). See config.example.yaml and .env.example.
 """
 
+import contextlib
 import getpass
 import json
 import logging
@@ -25,6 +26,11 @@ try:
 except ImportError:  # dotenv is optional if you set env vars another way
     def load_dotenv(*_args, **_kwargs):
         return False
+
+try:
+    import fcntl
+except ImportError:  # Windows: no advisory locks, so config locking is a no-op
+    fcntl = None
 
 try:
     from zoneinfo import ZoneInfo
@@ -91,6 +97,79 @@ def _interpolate(value):
     return value
 
 
+@contextlib.contextmanager
+def locked_config_file(path, mode="r"):
+    """Open config.yaml holding an advisory flock for the duration.
+
+    The web app rewrites config.yaml IN PLACE (a temp file plus rename is
+    impossible: the service can't create files next to it, and a rename would
+    also reset the admin:reolapse 0660 ownership). An in-place write can be
+    observed half-done by another process, so writers take LOCK_EX and every
+    reader (load_config here, and the web app's raw reads) takes LOCK_SH.
+    Advisory only: an editor that ignores flock can still race, same as before.
+    Without fcntl (Windows) the lock is a no-op.
+    """
+    exclusive = mode != "r"
+    with open(path, mode, encoding="utf-8") as f:
+        if fcntl is not None:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        try:
+            yield f
+        finally:
+            if fcntl is not None:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def read_config_text(path):
+    """config.yaml's text, read under a shared lock (see locked_config_file)."""
+    with locked_config_file(path) as f:
+        return f.read()
+
+
+def write_config_text(path, text):
+    """Replace config.yaml's contents in place under an exclusive lock.
+
+    Truncate-then-write (not rename, see locked_config_file), then fsync so a
+    crash right after a save doesn't leave an empty file. Callers render `text`
+    first, so a serialisation error can't leave the file truncated.
+    """
+    path = Path(path)
+    # r+ keeps the inode (and so the ownership/mode); only a missing file is
+    # created fresh, which the sandboxed service can't do anyway.
+    mode = "r+" if path.exists() else "w"
+    with locked_config_file(path, mode) as f:
+        f.truncate(0)
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+
+
+# Optional `webapp:` settings: key -> (default, min, max). One table so
+# validate_config, the Gunicorn conf and the live login/session code agree.
+WEBAPP_SETTINGS = {
+    "workers": (2, 1, 16),                    # web restart
+    "threads": (8, 1, 64),                    # web restart
+    "session_hours": (12, 1, 720),            # new logins
+    "login_max_failures": (10, 1, 100),       # live
+    "login_window_seconds": (300, 30, 86400),  # live
+}
+
+
+def webapp_setting_valid(key, value):
+    _default, lo, hi = WEBAPP_SETTINGS[key]
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def webapp_setting(cfg, key):
+    """A `webapp:` setting, or its default when absent or out of range. Never
+    raises: a hand-edit that validate_config would have rejected must not take
+    the web app (or its lockout guard) down, and the guard can never be turned
+    off because every minimum is at least 1."""
+    web = (cfg or {}).get("webapp")
+    value = web.get(key) if isinstance(web, dict) else None
+    return value if webapp_setting_valid(key, value) else WEBAPP_SETTINGS[key][0]
+
+
 def load_config(config_path=None):
     load_dotenv(APP_ROOT / ".env", override=False)
 
@@ -100,7 +179,7 @@ def load_config(config_path=None):
             f"Config file not found: {config_path}\n"
             "Copy config.example.yaml to config.yaml and edit it first."
         )
-    with open(config_path, "r", encoding="utf-8") as f:
+    with locked_config_file(config_path) as f:
         cfg = yaml.safe_load(f)
 
     cfg = _interpolate(cfg)

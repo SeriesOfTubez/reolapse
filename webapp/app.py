@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 """Tiny Flask app for browsing timelapse videos.
 
-    python webapp/app.py            # serves http://localhost:8080
+    python webapp/app.py            # development server, http://localhost:8080
+    gunicorn -c webapp/gunicorn.conf.py   # how the systemd unit / Compose run it
+
+Under Gunicorn there are several worker processes, so nothing a request needs
+to remember may live only in this process: sessions and the failed-login window
+are in SQLite (state_store.py) and every worker reloads config.yaml when it
+changes on disk.
 """
 
 import argparse
@@ -31,9 +37,11 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG,  # noqa: E402
-                    check_storage_writable, load_config,
-                    local_today, newest_frame, read_build_status, snapshots_dir,
-                    tzinfo_for, videos_dir)
+                    WEBAPP_SETTINGS, check_storage_writable, load_config,
+                    local_today, newest_frame, read_build_status,
+                    read_config_text, snapshots_dir, tzinfo_for, videos_dir,
+                    webapp_setting, webapp_setting_valid, write_config_text)
+from webapp.state_store import StateStore, StateStoreError, state_db_path  # noqa: E402
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
@@ -97,10 +105,11 @@ MAX_FORECAST_DAYS = 10
 # exactly as before and the whole app stays unauthenticated. See the Security
 # section of the README.
 SESSION_COOKIE = "reolapse_session"
-SESSION_TTL = 12 * 3600           # a login lasts 12h, then re-enter the passcode
 MIN_PASSCODE_LEN = 4
-AUTH_MAX_FAILURES = 10            # failed logins allowed within the window...
-AUTH_FAILURE_WINDOW = 300        # ...before the endpoint locks out (seconds)
+# Session length and the lockout (max failures per window) are the optional
+# `webapp:` settings session_hours / login_max_failures / login_window_seconds
+# (defaults 12h, 10, 300s; see common.WEBAPP_SETTINGS). The lockout can't be
+# switched off: every minimum is at least 1.
 # scrypt work factors. n*r*128 bytes of memory (~16 MiB here); maxmem must
 # clear that. Encoded into each hash so these can change without breaking
 # passcodes set under the old values.
@@ -250,6 +259,12 @@ def validate_config(cfg):
     include_events = (cfg.get("daily_video") or {}).get("include_events")
     if include_events is not None and not isinstance(include_events, bool):
         problems.append("daily_video.include_events must be true or false")
+
+    web = cfg.get("webapp")
+    if isinstance(web, dict):
+        for key, (_default, lo, hi) in WEBAPP_SETTINGS.items():
+            if key in web and not webapp_setting_valid(key, web[key]):
+                problems.append(f"webapp.{key} must be a whole number between {lo} and {hi}")
 
     pw_hash = (cfg.get("webapp") or {}).get("config_passcode_hash")
     if pw_hash is not None and not isinstance(pw_hash, str):
@@ -544,20 +559,76 @@ def request_restart(delay=None):
     return True, f"{CAPTURE_UNIT} and {WEB_UNIT} are restarting"
 
 
+def _config_signature(path):
+    """(mtime_ns, size, inode) of config.yaml, or None if it can't be stat'd.
+    Cheap enough to take on every request; an in-place rewrite always changes
+    mtime_ns, and an editor's rename-over changes the inode."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def create_app(cfg, config_path=None):
     app = Flask(__name__, static_folder="static")
-    # Mutable so a successful config save can update what every route sees
-    # without restarting this process. capture.py/build_timelapse.py are
-    # separate processes and still need a manual restart to pick up changes.
-    state = {"cfg": cfg, "path": Path(config_path) if config_path else None}
+    # Mutable so a config change can update what every route sees without
+    # restarting this process. "sig" is the on-disk signature of the config
+    # currently loaded; "bad_sig" the last one that failed to load. capture.py/
+    # build_timelapse.py are separate processes and still need a restart.
+    path = Path(config_path) if config_path else None
+    state = {"cfg": cfg, "path": path,
+             "sig": _config_signature(path) if path else None, "bad_sig": None}
+    reload_lock = threading.Lock()
 
-    # Session tokens live in-process (single threaded WSGI server): a plain
-    # dict of token -> expiry, plus a sliding window of failed-login times for
-    # brute-force throttling. Restarting the web service clears both, logging
-    # everyone out — acceptable, and it means no secret_key to persist.
-    sessions = {}
-    auth_failures = []
-    auth_lock = threading.Lock()
+    # Sessions and the failed-login window live in SQLite so every Gunicorn
+    # worker sees the same ones (see state_store.py). The file location is
+    # fixed from the STARTUP config: changing storage.root on the Config page
+    # doesn't move it until the web service restarts. Nothing touches the file
+    # while no passcode is set.
+    store = StateStore(state_db_path(cfg))
+
+    def reload_config_if_changed():
+        """Pick up a config.yaml changed by another worker or a hand-edit.
+
+        Double-checked under a per-process lock so concurrent threads reload
+        once. A file that fails to load keeps the last good config; it is
+        logged once per bad signature and not retried until the file changes
+        again (retrying every request would just re-log the same error).
+        """
+        if state["path"] is None:
+            return
+        sig = _config_signature(state["path"])
+        if sig is None or sig in (state["sig"], state["bad_sig"]):
+            return
+        with reload_lock:
+            sig = _config_signature(state["path"])
+            if sig is None or sig in (state["sig"], state["bad_sig"]):
+                return
+            try:
+                new_cfg = load_config(str(state["path"]))
+            except (Exception, SystemExit) as exc:
+                state["bad_sig"] = sig
+                log.error("config.yaml changed on disk but could not be loaded; "
+                          "keeping the previous config until it is fixed: %s", exc)
+                return
+            state["cfg"], state["sig"], state["bad_sig"] = new_cfg, sig, None
+            log.info("reloaded %s after it changed on disk (worker %s)",
+                     state["path"], os.getpid())
+
+    @app.before_request
+    def pick_up_config_changes():
+        # Static assets never read config; everything else (including "/" and
+        # /api/*) must see the current one.
+        if not request.path.startswith("/static/"):
+            reload_config_if_changed()
+
+    def adopt_saved_config():
+        """Load the config this worker just wrote and record its signature
+        (taken BEFORE the load, so a later write still triggers a reload)."""
+        sig = _config_signature(state["path"])
+        state["cfg"] = load_config(str(state["path"]))
+        state["sig"], state["bad_sig"] = sig, None
 
     def passcode_hash():
         return ((state["cfg"].get("webapp") or {}).get("config_passcode_hash") or "").strip()
@@ -565,32 +636,36 @@ def create_app(cfg, config_path=None):
     def auth_enabled():
         return bool(passcode_hash())
 
+    def session_ttl():
+        return webapp_setting(state["cfg"], "session_hours") * 3600
+
     def new_session():
         token = secrets.token_urlsafe(32)
-        with auth_lock:
-            sessions[token] = time.time() + SESSION_TTL
+        store.add_session(token, session_ttl())
         return token
 
     def session_valid():
         token = request.cookies.get(SESSION_COOKIE)
         if not token:
             return False
-        now = time.time()
-        with auth_lock:
-            for t in [k for k, exp in sessions.items() if exp < now]:
-                sessions.pop(t, None)
-            exp = sessions.get(token)
-        return exp is not None and exp >= now
+        try:
+            return store.session_valid(token)
+        except StateStoreError:
+            return False          # fail closed; the store already logged why
 
     def clear_sessions():
-        with auth_lock:
-            sessions.clear()
+        store.clear_sessions()
+
+    def store_unavailable(exc):
+        return jsonify({"error": f"the login state database {store.path} is unavailable "
+                                 "(see the web service log); logins are refused until it "
+                                 "is fixed"}), 503
 
     def set_session_cookie(resp, token):
         # No secure=True: LAN deployments run plain HTTP with no TLS. SameSite
         # =Lax still blocks the cookie on cross-site POST/fetch, so a malicious
-        # off-origin page can't ride the session to hit the write endpoints.
-        resp.set_cookie(SESSION_COOKIE, token, max_age=SESSION_TTL,
+        # off-origin page can't ride the session to the write endpoints.
+        resp.set_cookie(SESSION_COOKIE, token, max_age=session_ttl(),
                         httponly=True, samesite="Lax")
         return resp
 
@@ -820,7 +895,7 @@ def create_app(cfg, config_path=None):
         # Parse the file directly (NOT common.load_config), so ${VAR} secret
         # placeholders come through unresolved and real secret values are
         # never sent to the browser.
-        raw = state["path"].read_text(encoding="utf-8")
+        raw = read_config_text(state["path"])
         parsed = yaml.safe_load(raw) or {}
         # The passcode hash never goes to the browser (it's managed through the
         # dedicated /api/auth/passcode endpoint, not the config editor).
@@ -860,7 +935,7 @@ def create_app(cfg, config_path=None):
         # browser, so the saved payload never carries it — re-inject the
         # current on-disk hash so a config save doesn't silently disable auth.
         try:
-            on_disk = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            on_disk = yaml.safe_load(read_config_text(path)) or {}
             existing_hash = (on_disk.get("webapp") or {}).get("config_passcode_hash")
             old_root = (on_disk.get("storage") or {}).get("root")
         except (OSError, yaml.YAMLError):
@@ -878,22 +953,24 @@ def create_app(cfg, config_path=None):
             # admin:reolapse 0660). copyfile just rewrites the contents.
             if path.exists():
                 shutil.copyfile(path, backup)
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(new_cfg, f, sort_keys=False, default_flow_style=False,
-                                allow_unicode=True)
+            # Rendered first so a serialisation error can't leave config.yaml
+            # truncated; written in place under an exclusive lock (no rename:
+            # see common.locked_config_file).
+            write_config_text(path, yaml.safe_dump(
+                new_cfg, sort_keys=False, default_flow_style=False, allow_unicode=True))
         except OSError as exc:
             return jsonify({"error": f"failed to write {path}: {exc}"}), 500
 
         note = (
-            "Saved. This page now reflects the change, but capture.py and "
-            "build_timelapse.py are separate processes — restart the "
-            "reolapse-capture/reolapse-web services (or `docker compose "
-            "restart`) for them to pick it up too. "
+            "Saved. The web app picks the change up in every worker straight "
+            "away, but capture.py and build_timelapse.py are separate "
+            "processes — restart the reolapse-capture/reolapse-web services "
+            "(or `docker compose restart`) for them to pick it up too. "
             f"Previous version backed up to {backup.name}. Comments and "
             "formatting in config.yaml are not preserved by this editor."
         )
         try:
-            state["cfg"] = load_config(str(path))
+            adopt_saved_config()
             if old_root is not None and new_cfg["storage"].get("root") != old_root:
                 note += (" You changed storage.root: on systemd installs, re-run upgrade.sh "
                          "(with the same REOLAPSE_REF you installed with) before capture "
@@ -967,29 +1044,37 @@ def create_app(cfg, config_path=None):
     def auth_login():
         if not auth_enabled():
             return jsonify({"error": "no passcode is set; the Config page is open"}), 400
-        now = time.time()
-        with auth_lock:
-            auth_failures[:] = [t for t in auth_failures if now - t < AUTH_FAILURE_WINDOW]
-            if len(auth_failures) >= AUTH_MAX_FAILURES:
-                retry = int(AUTH_FAILURE_WINDOW - (now - auth_failures[0])) + 1
-                return jsonify({"error": f"too many attempts — wait {retry}s and try again",
-                                "retry_after": retry}), 429
+        # Reserve-then-verify: the attempt is counted (atomically, across all
+        # workers) BEFORE the slow passcode check, so a burst of parallel
+        # guesses can't all slip past the limit before any of them is recorded.
+        try:
+            allowed, retry = store.reserve_attempt(
+                webapp_setting(state["cfg"], "login_max_failures"),
+                webapp_setting(state["cfg"], "login_window_seconds"))
+        except StateStoreError as exc:
+            return store_unavailable(exc)
+        if not allowed:
+            return jsonify({"error": f"too many attempts — wait {retry}s and try again",
+                            "retry_after": retry}), 429
         body = request.get_json(silent=True) or {}
         if not verify_passcode(str(body.get("passcode") or ""), passcode_hash()):
             time.sleep(0.4)   # blunt scripted guessing; harmless at this scale
-            with auth_lock:
-                auth_failures.append(now)
-            return jsonify({"error": "incorrect passcode"}), 401
-        with auth_lock:
-            auth_failures.clear()
-        return set_session_cookie(jsonify({"ok": True}), new_session())
+            return jsonify({"error": "incorrect passcode"}), 401   # reservation stays
+        try:
+            store.clear_attempts()
+            token = new_session()
+        except StateStoreError as exc:
+            return store_unavailable(exc)
+        return set_session_cookie(jsonify({"ok": True}), token)
 
     @app.post("/api/auth/logout")
     def auth_logout():
         token = request.cookies.get(SESSION_COOKIE)
         if token:
-            with auth_lock:
-                sessions.pop(token, None)
+            try:
+                store.delete_session(token)
+            except StateStoreError:
+                pass   # can't revoke what can't be read; session_valid fails closed anyway
         resp = jsonify({"ok": True})
         resp.delete_cookie(SESSION_COOKIE, samesite="Lax")
         return resp
@@ -1013,9 +1098,17 @@ def create_app(cfg, config_path=None):
                 return jsonify({"error": f"passcode must be at least {MIN_PASSCODE_LEN} characters"}), 400
             new_hash = hash_passcode(new_passcode)
 
+        # Refuse BEFORE touching config.yaml if sessions can't be recorded or
+        # cleared: a passcode that is set but whose sessions can't be revoked
+        # (or issued) would be worse than no change.
+        try:
+            store.check()
+        except StateStoreError as exc:
+            return store_unavailable(exc)
+
         path = state["path"]
         try:
-            parsed = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            parsed = yaml.safe_load(read_config_text(path)) or {}
         except (OSError, yaml.YAMLError) as exc:
             return jsonify({"error": f"failed to read {path}: {exc}"}), 500
         webapp_cfg = parsed.get("webapp")
@@ -1034,21 +1127,29 @@ def create_app(cfg, config_path=None):
             # admin:reolapse 0660). copyfile just rewrites the contents.
             if path.exists():
                 shutil.copyfile(path, backup)
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(parsed, f, sort_keys=False, default_flow_style=False,
-                                allow_unicode=True)
+            write_config_text(path, yaml.safe_dump(
+                parsed, sort_keys=False, default_flow_style=False, allow_unicode=True))
         except OSError as exc:
             return jsonify({"error": f"failed to write {path}: {exc}"}), 500
         try:
-            state["cfg"] = load_config(str(path))
+            adopt_saved_config()
         except SystemExit as exc:
             return jsonify({"error": f"saved, but this page failed to reload config: {exc}"}), 500
 
         # Any passcode change invalidates existing sessions. Setting one from an
         # open page logs the setter straight in; clearing drops the cookie.
-        clear_sessions()
+        try:
+            clear_sessions()
+            token = new_session() if new_hash else None
+        except StateStoreError:
+            # Lost the database between the check above and now. The other
+            # workers already see the new passcode, so say what state we're in.
+            return jsonify({"error": "the passcode was changed, but the login state "
+                                     "database became unavailable, so existing "
+                                     "sessions could not be revoked; check the web "
+                                     "service log"}), 503
         if new_hash:
-            return set_session_cookie(jsonify({"ok": True, "enabled": True}), new_session())
+            return set_session_cookie(jsonify({"ok": True, "enabled": True}), token)
         resp = jsonify({"ok": True, "enabled": False})
         resp.delete_cookie(SESSION_COOKIE, samesite="Lax")
         return resp
@@ -1110,6 +1211,22 @@ def create_app(cfg, config_path=None):
     return app
 
 
+def wsgi():
+    """Gunicorn app factory (webapp/gunicorn.conf.py: wsgi_app = "webapp.app:wsgi()").
+
+    Runs once per worker (preload_app is off), so every worker builds its own
+    app from the file and later follows it via the reload hook.
+    """
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    config_path = Path(os.environ.get("REOLAPSE_CONFIG") or DEFAULT_CONFIG).resolve()
+    cfg = load_config(str(config_path))
+    # Same as main(): keep serving when storage isn't writable so the Config
+    # page can fix it.
+    check_storage_writable(cfg["storage"]["root"], log)
+    log.info("ReoLapse web v%s worker %s", APP_VERSION, os.getpid())
+    return create_app(cfg, config_path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", default=None, help="path to config.yaml")
@@ -1126,6 +1243,8 @@ def main():
     check_storage_writable(cfg["storage"]["root"], log)
     web = cfg.get("webapp", {})
     print(f"ReoLapse web v{APP_VERSION}")
+    log.info("Starting the Flask development server (single process). Production "
+             "runs under Gunicorn: gunicorn -c webapp/gunicorn.conf.py")
     app = create_app(cfg, config_path)
     app.run(host=web.get("host", "127.0.0.1"), port=web.get("port", 8080), threaded=True)
 

@@ -66,6 +66,8 @@ STALE_MAX_SECONDS = 12 * 3600
 
 # {cache key: (fetched_at, payload)} guarded by _CACHE_LOCK — the Flask app is
 # threaded, so two simultaneous page loads must not both hit the network.
+# Per web worker, on purpose: under Gunicorn each worker keeps its own copy.
+# Correctness doesn't depend on sharing; the cost is N fetches per TTL.
 _CACHE = {}
 _CACHE_LOCK = threading.Lock()
 
