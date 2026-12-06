@@ -493,6 +493,7 @@ class GunicornConf(Env):
         self.assertFalse(conf.preload_app)
         self.assertIsNone(conf.accesslog)
         self.assertEqual((conf.timeout, conf.graceful_timeout), (60, 10))
+        self.assertIs(conf.control_socket_disable, True)
 
     def test_defaults_and_out_of_range_hand_edit_falls_back(self):
         self.write_config(base_config(self.data))
@@ -590,6 +591,8 @@ class RealGunicornSmoke(Env):
 
     def test_login_and_config_save_work_across_real_workers(self):
         self.assertEqual(self.booted(), self.WORKERS)
+        # The control socket is disabled in the conf (see gunicorn.conf.py).
+        self.assertNotIn("Control socket", self.log_text())
         kids = subprocess.run(["pgrep", "-P", str(self.proc.pid)], capture_output=True,
                               text=True).stdout.split()
         self.assertEqual(len(kids), self.WORKERS)
@@ -611,14 +614,22 @@ class RealGunicornSmoke(Env):
         res = self.requests.post(self.base + "/api/config", json=body, cookies=cookies,
                                  timeout=10, headers={"Connection": "close"})
         self.assertEqual(res.status_code, 200, res.text)
-        for _ in range(30):
+        # Keep asking until every other worker has served a request and logged
+        # its own reload (the saving worker adopts directly and doesn't log
+        # one). The kernel decides which worker accepts each connection, so a
+        # fixed request count doesn't guarantee every worker is reached; every
+        # response along the way must already show the change.
+        reloaded = set()
+        deadline = time.time() + 20
+        requests_made = 0
+        while len(reloaded) < self.WORKERS - 1 and time.time() < deadline:
             self.assertEqual(self.get("/api/config", cookies).json()["config"]
                              ["webapp"]["accent_color"], "blue")
             self.assertIn(f"--accent: {BLUE};", self.get("/").text)
-        # Each worker that served the pages after the save reloaded on its own
-        # (the saving worker adopts directly and doesn't log a reload).
-        reloaded = set(re.findall(r"reloaded .* \(worker (\d+)\)", self.log_text()))
+            requests_made += 2
+            reloaded = set(re.findall(r"reloaded .* \(worker (\d+)\)", self.log_text()))
         self.assertGreaterEqual(len(reloaded), self.WORKERS - 1, self.log_text())
+        self.assertGreaterEqual(requests_made, 2)
         self.assertEqual(self.db_path.stat().st_mode & 0o777, 0o600)
 
         # SIGTERM stops master and workers cleanly.

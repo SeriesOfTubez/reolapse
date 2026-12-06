@@ -35,3 +35,8 @@ accesslog = None
 errorlog = "-"
 timeout = 60
 graceful_timeout = 10
+# Gunicorn 25.1+ opens a control socket (worker count, reload, shutdown via
+# `gunicornc`) by default, in $XDG_RUNTIME_DIR or ~/.gunicorn/. Nothing here
+# uses it; it is a management interface we don't need, and the service user's
+# home is off-limits under ProtectHome=yes anyway. Off.
+control_socket_disable = True
