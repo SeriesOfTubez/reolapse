@@ -263,10 +263,12 @@ test.describe("preset matching", () => {
   });
 
   test("hand-tuned numbers are Custom (-1), never the nearest tier", () => {
-    const cfg = {events: {storm_cape_min: 801, storm_precip_mm: 0.1, storm_gust_kmh: 60}};
+    const cfg = {events: {storm_cape_min: 801, storm_precip_mm: 0.1}};
     assert.equal(fromCfg(cfg, M.STORM_SENSITIVITY_PRESETS), -1);
-    const one = {events: {storm_cape_min: 1500, storm_precip_mm: 0.5, storm_gust_kmh: 79}};
-    assert.equal(fromCfg(one, M.STORM_SENSITIVITY_PRESETS), -1);   // two of three match
+    const one = {events: {storm_cape_min: 1500, storm_precip_mm: 0.4}};
+    assert.equal(fromCfg(one, M.STORM_SENSITIVITY_PRESETS), -1);   // one of two match
+    const wind = {events: {wind_gust_kmh: 79}};
+    assert.equal(fromCfg(wind, M.WIND_SENSITIVITY_PRESETS), -1);
   });
 
   test("keys absent from the config read as the default tier", () => {
@@ -301,7 +303,7 @@ test.describe("preset matching", () => {
   });
 
   test("every preset table is internally consistent", () => {
-    for (const table of [M.STORM_SENSITIVITY_PRESETS, M.SNOW_SENSITIVITY_PRESETS, M.VIDEO_QUALITY_PRESETS]) {
+    for (const table of [M.STORM_SENSITIVITY_PRESETS, M.WIND_SENSITIVITY_PRESETS, M.SNOW_SENSITIVITY_PRESETS, M.VIDEO_QUALITY_PRESETS]) {
       const keys = Object.keys(table[0].values).sort();
       for (const p of table) {
         assert.deepEqual(Object.keys(p.values).sort(), keys, p.name);
@@ -352,5 +354,233 @@ test.describe("video grouping and event labels", () => {
                        "2026-11-18_storm_14", "x2026-11-18_storm"]) {
       assert.equal(M.parseEventLabel(bad), null, String(bad));
     }
+  });
+});
+
+// ---- RL-23: wind ------------------------------------------------------------
+
+// A config as it was before the split: storm_gust_kmh, no `wind` anywhere.
+function preSplit() {
+  const cfg = sampleConfig();
+  cfg.events.storm_cape_min = 400;
+  cfg.events.storm_gust_kmh = 45;          // the Aggressive storm tier
+  cfg.events.burst_tags = ["storm", "snow"];
+  cfg.events_video.tags = ["storm"];
+  return cfg;
+}
+
+test.describe("migrateConfig: wind split", () => {
+  test("renames storm_gust_kmh to wind_gust_kmh and puts wind next to storm in both lists", () => {
+    const cfg = M.migrateConfig(preSplit());
+    assert.equal(cfg.events.wind_gust_kmh, 45);
+    assert.ok(!("storm_gust_kmh" in cfg.events));
+    assert.deepEqual(cfg.events.burst_tags, ["storm", "wind", "snow"]);
+    assert.deepEqual(cfg.events_video.tags, ["storm", "wind"]);
+  });
+
+  test("a list without storm gets no wind", () => {
+    const cfg = preSplit();
+    cfg.events.burst_tags = ["snow"];
+    M.migrateConfig(cfg);
+    assert.deepEqual(cfg.events.burst_tags, ["snow"]);
+    assert.deepEqual(cfg.events_video.tags, ["storm", "wind"]);
+  });
+
+  test("wind already listed means it is not pre-split: lists untouched, key still renamed", () => {
+    const cfg = preSplit();
+    cfg.events_video.tags = ["wind"];
+    M.migrateConfig(cfg);
+    assert.deepEqual(cfg.events.burst_tags, ["storm", "snow"]);
+    assert.deepEqual(cfg.events_video.tags, ["wind"]);
+    assert.equal(cfg.events.wind_gust_kmh, 45);
+  });
+
+  test("an existing wind_gust_kmh wins over the legacy key, which is dropped", () => {
+    const cfg = preSplit();
+    cfg.events.wind_gust_kmh = 80;
+    M.migrateConfig(cfg);
+    assert.equal(cfg.events.wind_gust_kmh, 80);
+    assert.ok(!("storm_gust_kmh" in cfg.events));
+    assert.deepEqual(cfg.events.burst_tags, ["storm", "snow"]);   // new key present: not pre-split
+  });
+
+  test("a fresh config (neither key) is left alone", () => {
+    const cfg = sampleConfig();
+    delete cfg.events.storm_gust_kmh;
+    const before = M.snapshotConfig(cfg);
+    M.migrateConfig(cfg);
+    assert.ok(!("wind_gust_kmh" in cfg.events));
+    assert.equal(M.snapshotConfig(cfg), before);
+  });
+
+  test("idempotent, and the page is not dirty after migration", () => {
+    const cfg = M.migrateConfig(preSplit());
+    const snap = M.snapshotConfig(cfg);
+    assert.equal(M.isDirty(snap, cfg), false);
+    M.migrateConfig(cfg);
+    assert.equal(M.snapshotConfig(cfg), snap);
+    // Saving what the page now shows is what the rule used to imply.
+    assert.deepEqual(M.effectiveTags(cfg, "burst_tags"), cfg.events.burst_tags);
+    assert.deepEqual(M.effectiveTags(cfg, "video_tags"), cfg.events_video.tags);
+  });
+
+  test("effectiveTags agrees before and after migration (behaviour preserved)", () => {
+    const before = preSplit();
+    const want = {burst: M.effectiveTags(before, "burst_tags"), video: M.effectiveTags(before, "video_tags")};
+    assert.deepEqual(want, {burst: ["storm", "snow", "wind"], video: ["storm", "wind"]});
+    const after = M.migrateConfig(preSplit());
+    assert.deepEqual(M.effectiveTags(after, "burst_tags").sort(), want.burst.slice().sort());
+    assert.deepEqual(M.effectiveTags(after, "video_tags").sort(), want.video.slice().sort());
+  });
+});
+
+test.describe("wind and storm presets", () => {
+  const idx = (presets, cfg) =>
+    M.matchPresetIndex(presets, M.presetCurrentValues(cfg, presets, 1));
+
+  test("storm presets carry no gust key", () => {
+    for (const p of M.STORM_SENSITIVITY_PRESETS) {
+      assert.deepEqual(Object.keys(p.values).sort(), ["events.storm_cape_min", "events.storm_precip_mm"], p.name);
+    }
+    assert.deepEqual(M.STORM_SENSITIVITY_PRESETS.map(p => p.values["events.storm_cape_min"]), [1500, 800, 400]);
+    assert.deepEqual(M.STORM_SENSITIVITY_PRESETS.map(p => p.values["events.storm_precip_mm"]), [0.5, 0.1, 0.1]);
+  });
+
+  test("wind presets are 80 / 60 / 45 with the approved blurbs", () => {
+    assert.deepEqual(M.WIND_SENSITIVITY_PRESETS.map(p => [p.name, p.values["events.wind_gust_kmh"]]),
+      [["Conservative", 80], ["Balanced", 60], ["Aggressive", 45]]);
+    assert.deepEqual(M.WIND_SENSITIVITY_PRESETS.map(p => p.blurb), [
+      "Only strong gust fronts and squalls.",
+      "Gusty days that move clouds and trees noticeably.",
+      "Breezy days too; expect more clips."]);
+  });
+
+  test("an existing Aggressive storm config maps to Aggressive/Aggressive after migration", () => {
+    const cfg = M.migrateConfig(preSplit());
+    assert.equal(idx(M.STORM_SENSITIVITY_PRESETS, cfg), 2);
+    assert.equal(idx(M.WIND_SENSITIVITY_PRESETS, cfg), 2);
+  });
+
+  test("each old tier lands on the same named tier for both sliders", () => {
+    [[1500, 0.5, 80, 0], [800, 0.1, 60, 1], [400, 0.1, 45, 2]].forEach(([cape, precip, gust, want]) => {
+      const cfg = {events: {storm_cape_min: cape, storm_precip_mm: precip, storm_gust_kmh: gust}};
+      M.migrateConfig(cfg);
+      assert.equal(idx(M.STORM_SENSITIVITY_PRESETS, cfg), want);
+      assert.equal(idx(M.WIND_SENSITIVITY_PRESETS, cfg), want);
+    });
+  });
+});
+
+test.describe("wouldRecord", () => {
+  const cams = [{name: "driveway", events_enabled: true}, {name: "back-garden"},
+                {name: "indoor", events_enabled: false}];
+  const base = (over = {}) => Object.assign({
+    events: {weather_enabled: true, burst_tags: ["storm", "wind", "snow"], wind_gust_kmh: 45,
+             burst_interval_seconds: 10, snow_cm_min: 0.1},
+    events_video: {tags: ["wind", "storm"]},
+  }, over);
+  const wind = {kind: "wind", peak_gust: 53};
+
+  test("the approved sentence for wind, cameras listed, opted-out one dropped", () => {
+    const r = M.wouldRecord(base(), wind, cams);
+    assert.equal(r.records, true);
+    assert.deepEqual(r.actions, ["burst", "clip"]);
+    assert.deepEqual(r.cameras, ["driveway", "back-garden"]);
+    assert.equal(r.reason,
+      "If the forecast holds, this would trigger a wind recording: gusts up to 53 km/h, "
+      + "at or above your 45 km/h (Aggressive). Capture speeds up to every 10 s and a wind clip is built. "
+      + "Cameras: driveway, back-garden.");
+  });
+
+  test("an NWS-only wind event (no peak_gust) never says \"null km/h\"", () => {
+    const r = M.wouldRecord(base(), {kind: "wind", peak_gust: null, agreement: "nws-only"}, cams);
+    assert.equal(r.records, true);                       // precondition: the chip is shown
+    assert.ok(!/null|undefined/.test(r.reason), r.reason);
+    assert.match(r.reason, /National Weather Service expects high wind/);
+  });
+
+  test("tag in burst_tags only / clip tags only / both / neither", () => {
+    const only = (burst, clip) => M.wouldRecord(
+      base({events: Object.assign(base().events, {burst_tags: burst}), events_video: {tags: clip}}), wind, cams);
+    assert.deepEqual(only(["wind"], []).actions, ["burst"]);
+    assert.deepEqual(only([], ["wind"]).actions, ["clip"]);
+    assert.deepEqual(only(["wind"], ["wind"]).actions, ["burst", "clip"]);
+    const neither = only(["storm"], ["storm"]);
+    assert.equal(neither.records, false);
+    assert.deepEqual(neither.actions, []);
+    assert.match(only(["wind"], []).reason, /Capture speeds up/);
+    assert.doesNotMatch(only(["wind"], []).reason, /clip is built/);
+    assert.match(only([], ["wind"]).reason, /clip is built/);
+    assert.doesNotMatch(only([], ["wind"]).reason, /Capture speeds up/);
+  });
+
+  test("weather tagging off means no chip", () => {
+    const cfg = base();
+    cfg.events.weather_enabled = false;
+    assert.equal(M.wouldRecord(cfg, wind, cams).records, false);
+    assert.equal(M.wouldRecord(base(), wind, cams).records, true);   // control
+  });
+
+  test("camera opt-outs drop cameras; no willing camera means no chip", () => {
+    assert.deepEqual(M.wouldRecord(base(), wind, cams).cameras, ["driveway", "back-garden"]);
+    const none = M.wouldRecord(base(), wind, [{name: "indoor", events_enabled: false}]);
+    assert.equal(none.records, false);
+    assert.deepEqual(none.cameras, []);
+  });
+
+  test("the legacy rule applies: a pre-split storm entry records wind too", () => {
+    const legacy = {events: {weather_enabled: true, burst_tags: ["storm"], storm_gust_kmh: 45},
+                    events_video: {tags: []}};
+    const r = M.wouldRecord(legacy, wind, cams);
+    assert.equal(r.records, true);
+    assert.deepEqual(r.actions, ["burst"]);
+    assert.match(r.reason, /at or above your 45 km\/h \(Aggressive\)/);
+  });
+
+  test("snow applies snow_cm_min to each forecast hour", () => {
+    const snow = hours => ({kind: "snow", hourly_snow_cm: hours});
+    assert.equal(M.wouldRecord(base(), snow([0.05, 0.09]), cams).records, false);   // below 0.1
+    const yes = M.wouldRecord(base(), snow([0.05, 0.3]), cams);
+    assert.equal(yes.records, true);
+    assert.match(yes.reason, /up to 0.3 cm of snow in an hour/);
+    assert.match(yes.reason, /approximate/);
+    assert.equal(M.wouldRecord(base(), snow([]), cams).records, false);
+    const strict = base();
+    strict.events.snow_cm_min = 0.5;
+    assert.equal(M.wouldRecord(strict, snow([0.3]), cams).records, false);
+    const trace = base();
+    trace.events.snow_cm_min = 0;
+    assert.equal(M.wouldRecord(trace, snow([0]), cams).records, false);   // nothing measurable
+  });
+
+  test("storm records on its tag; moon events never do", () => {
+    assert.equal(M.wouldRecord(base(), {kind: "storm"}, cams).records, true);
+    for (const kind of ["full-moon", "blue-moon", "harvest-moon", "blood-moon", "lunar-eclipse"]) {
+      const cfg = base();
+      cfg.events.burst_tags.push(kind);
+      cfg.events_video.tags.push(kind);
+      // Carry wind- and snow-shaped fields too, so only the kind can say no.
+      const r = M.wouldRecord(cfg, {kind, certain: true, peak_gust: 99, hourly_snow_cm: [5]}, cams);
+      assert.equal(r.records, false, kind);
+    }
+  });
+
+  test("always 'would', never 'will'", () => {
+    for (const ev of [wind, {kind: "storm"}, {kind: "snow", hourly_snow_cm: [1]}]) {
+      const r = M.wouldRecord(base(), ev, cams);
+      assert.equal(r.records, true, ev.kind);
+      assert.match(r.reason, /would trigger/);
+      assert.doesNotMatch(r.reason, /\bwill\b/);
+    }
+  });
+});
+
+test.describe("tagIconName", () => {
+  test("wind, storm, snow and moon tags have icons; others do not", () => {
+    assert.equal(M.tagIconName("wind"), "wind-cloud");
+    assert.equal(M.tagIconName("storm"), "cloud-bolt");
+    assert.equal(M.tagIconName("snow"), "snowflake");
+    assert.equal(M.tagIconName("blood-moon"), "moon");
+    assert.equal(M.tagIconName("rain"), null);
   });
 });

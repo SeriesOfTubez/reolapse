@@ -42,6 +42,43 @@ function richText(parent, text) {
   return parent;
 }
 
+// Inline stroke icons, built with DOM calls only (no markup parsing, no icon
+// library, CSP-safe). Always decorative: aria-hidden, with visible text beside it.
+const SVG_NS = "http://www.w3.org/2000/svg";
+const ICON_PATHS = {
+  // a cloud outline shared by three of the icons
+  "wind-cloud": ["M17.5 12a4.5 4.5 0 0 0-8.7-1.5A3.5 3.5 0 0 0 6.5 14H9",
+                 "M3 18h10a2.5 2.5 0 1 1-2.5 2.5", "M3 21.5h6"],
+  "cloud-bolt": ["M17.5 15a4.5 4.5 0 0 0-1-8.9 6 6 0 0 0-11.4 1.9A4 4 0 0 0 6 15",
+                 "M13 12l-3 5h4l-3 5"],
+  "snowflake": ["M12 2v20", "M4.9 7l14.2 10", "M19.1 7L4.9 17",
+                "M9.5 3.5L12 6l2.5-2.5", "M9.5 20.5L12 18l2.5 2.5"],
+  "moon": ["M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"],
+  "camera": ["M3 8a2 2 0 0 1 2-2h2l1.5-2h7L17 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+             "M12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8z"],
+};
+
+function icon(name) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "16");
+  svg.setAttribute("height", "16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("class", `ico ico-${name}`);
+  (ICON_PATHS[name] || []).forEach(d => {
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", d);
+    svg.appendChild(path);
+  });
+  return svg;
+}
+
 // Bulma wants a <select> wrapped in div.select; every select in the UI goes
 // through this so the wrapper (and its size) is decided in one place.
 function selectWrap(select, extraClass) {
@@ -360,8 +397,11 @@ const VIDEO_VIEWS = ["daily", "yearly", "events"];
 const MONTH_NAMES = M.MONTH_NAMES;
 
 function makeVidItem(v) {
+  const parsed = v.type === "events" ? M.parseEventLabel(v.label) : null;
+  const iconName = parsed ? M.tagIconName(parsed.tag) : null;
   const div = h("div", {class: "vid-item"},
-    h("span", {text: v.label}), h("span", {class: "size", text: `${v.size_mb} MB`}));
+    h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: v.label})),
+    h("span", {class: "size", text: `${v.size_mb} MB`}));
   div.onclick = () => play(v, div);
   return div;
 }
@@ -512,7 +552,7 @@ function fmtGB(n) {
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 const FC_LABELS = {
-  storm: "Thunderstorms", snow: "Snow",
+  storm: "Thunderstorms", wind: "Windy", snow: "Snow",
   "full-moon": "Full moon", "blue-moon": "Blue moon",
   "harvest-moon": "Harvest moon", "blood-moon": "Blood moon",
   "lunar-eclipse": "Lunar eclipse",
@@ -529,12 +569,14 @@ const FC_AGREEMENT = {
   "single-source": "One forecast only — beyond the NWS 7-day range",
 };
 
-function fcIsMoon(kind) { return kind !== "storm" && kind !== "snow"; }
+function fcIsMoon(kind) { return kind !== "storm" && kind !== "snow" && kind !== "wind"; }
 
 function fcChip(ev) {
-  const kindClass = ev.kind === "storm" ? "storm" : ev.kind === "snow" ? "snow" : "moon";
+  const kindClass = ["storm", "wind", "snow"].includes(ev.kind) ? ev.kind : "moon";
   const span = document.createElement("span");
   span.className = `fc-chip fc-chip-${kindClass}`;
+  const iconName = M.tagIconName(ev.kind);
+  if (iconName) span.appendChild(icon(iconName));
   const label = FC_LABELS[ev.kind] || ev.kind;
   // Moon events carry no percentage on purpose — they're computed, not
   // predicted, so a probability would be a lie.
@@ -562,13 +604,38 @@ function fcDateEl(label) {
   return h("span", {class: "fc-date"}, h("b", {text: label.dow}), label.rest);
 }
 
-function fcEventDetail(ev) {
+let fcRecordingSeq = 0;
+
+// The "Records" chip: a real button that toggles an explainer (hover and
+// keyboard focus show it too, via CSS). Null unless the decision says the
+// event would trigger a recording.
+function fcRecordsChip(ev, recording) {
+  if (!recording) return null;
+  const verdict = M.wouldRecord(recording, ev, recording.cameras || []);
+  if (!verdict.records) return null;
+  const tipId = `fc-rec-tip-${++fcRecordingSeq}`;
+  const tip = h("span", {class: "fc-rec-tip", id: tipId, role: "note", text: verdict.reason});
+  const btn = h("button", {type: "button", class: "fc-rec-btn", "aria-expanded": "false",
+                           "aria-controls": tipId}, icon("camera"), "Records");
+  const wrap = h("span", {class: "fc-rec"}, btn, tip);
+  btn.addEventListener("click", () => {
+    const open = wrap.classList.toggle("open");
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+  });
+  return wrap;
+}
+
+function fcEventDetail(ev, recording) {
   const wrap = document.createElement("div");
   wrap.className = "fc-event";
 
   const head = document.createElement("div");
   head.className = "fc-event-head";
-  head.textContent = ev.headline || FC_LABELS[ev.kind] || ev.kind;
+  const headIcon = M.tagIconName(ev.kind);
+  if (headIcon) head.appendChild(icon(headIcon));
+  head.appendChild(h("span", {text: ev.headline || FC_LABELS[ev.kind] || ev.kind}));
+  const records = fcRecordsChip(ev, recording);
+  if (records) head.appendChild(records);
   wrap.appendChild(head);
 
   if (ev.certain) {
@@ -591,10 +658,14 @@ function fcEventDetail(ev) {
     line.textContent = ev.detail;
     wrap.appendChild(line);
   }
-  if (ev.peak_cape) {
+  if (ev.peak_cape || (ev.kind === "storm" && ev.peak_gust)) {
+    // A storm quotes gusts only when they also cleared the wind threshold.
     const line = document.createElement("div");
     line.className = "fc-event-line";
-    line.textContent = `Peak instability ${ev.peak_cape} J/kg · peak gusts ${ev.peak_gust} km/h`;
+    const parts = [];
+    if (ev.peak_cape) parts.push(`Peak instability ${ev.peak_cape} J/kg`);
+    if (ev.peak_gust) parts.push(`peak gusts ${ev.peak_gust} km/h`);
+    line.textContent = parts.join(" · ").replace(/^p/, "P");
     wrap.appendChild(line);
   }
   if (ev.probability != null) {
@@ -606,7 +677,9 @@ function fcEventDetail(ev) {
     wrap.appendChild(meter);
     const line = document.createElement("div");
     line.className = "fc-event-line";
-    line.textContent = `${ev.probability}% chance of precipitation`;
+    // The APIs' number is the chance of precipitation; a storm's says "rain"
+    // so it never reads as "60% chance of a storm".
+    line.textContent = `${ev.probability}% chance of ${ev.probability_of || "precipitation"}`;
     wrap.appendChild(line);
   }
   const agree = document.createElement("div");
@@ -691,7 +764,7 @@ async function renderForecast() {
 
     const body = document.createElement("div");
     body.className = "fc-body";
-    day.events.forEach(ev => body.appendChild(fcEventDetail(ev)));
+    day.events.forEach(ev => body.appendChild(fcEventDetail(ev, data.recording)));
     if (!day.nws_covered && day.events.some(e => !fcIsMoon(e.kind))) {
       const line = document.createElement("div");
       line.className = "fc-agree";
@@ -1037,12 +1110,13 @@ async function renderAvailability() {
 // ---------------------------------------------------------------------
 // Config page
 // ---------------------------------------------------------------------
-const EVENT_TAGS = ["storm", "snow", "rain", "full-moon", "blue-moon",
+const EVENT_TAGS = ["storm", "wind", "snow", "rain", "full-moon", "blue-moon",
                     "harvest-moon", "blood-moon", "lunar-eclipse"];
 
 // Slider presets (STORM_/SNOW_SENSITIVITY_PRESETS, VIDEO_QUALITY_PRESETS) live
 // in model.js with the matching logic; see sensitivityGroup() below.
-const {STORM_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS, VIDEO_QUALITY_PRESETS} = M;
+const {STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
+       VIDEO_QUALITY_PRESETS} = M;
 
 async function renderConfig() {
   state.cfgSnapshot = null;   // set again once the form has rendered
@@ -2420,7 +2494,7 @@ function buildEventsSection() {
   sec.appendChild(fieldRow("Burst tags", "Which active tags switch capture to the faster Burst interval above "
     + "— e.g. capture more frequently during an actual storm so the event clip (see Event video clips below) "
     + "has enough footage.",
-    tagCheckGroup("events.burst_tags", ["storm", "snow", "rain"]), true));
+    tagCheckGroup("events.burst_tags", ["storm", "wind", "snow", "rain"]), true));
 
   // Shared limitation for both sliders below, stated once rather than in
   // each subsection: they only govern the Open-Meteo path. NWS alerts
@@ -2448,9 +2522,10 @@ function buildEventsSection() {
     + "— the other two tiers agree it just needs to be nonzero.",
     numberField("events.storm_precip_mm", {default: 0.1, min: 0, step: "0.1"}));
   const gustRow = fieldRow("Wind gusts (km/h)",
-    "Gusts this strong tag a storm on their own, rain or no rain — that's a squall or gust front, which is "
-    + "usually the most dramatic thing a timelapse can catch. 60 km/h is roughly 37 mph.",
-    numberField("events.storm_gust_kmh", {default: 60, min: 0}));
+    "Gusts this strong tag `wind`, rain or no rain. Wind is its own event, separate from storms: windy days "
+    + "make fun cloud timelapses. 60 km/h is roughly 37 mph. Pick `wind` under Burst tags and Event video "
+    + "clips to record it.",
+    numberField("events.wind_gust_kmh", {default: 60, min: 0}));
 
   const tuning = sensitivityGroup({
     title: "Storm detection tuning",
@@ -2458,12 +2533,10 @@ function buildEventsSection() {
       + "storm downpour usually comes back labelled as rain showers. So a storm is also inferred from the "
       + "physical measurements below. Pick a tier, or edit the raw numbers directly for a custom setup.",
     presets: STORM_SENSITIVITY_PRESETS,
-    describe: v => `CAPE ${v["events.storm_cape_min"]} J/kg · rain ${v["events.storm_precip_mm"]} mm · `
-      + `gusts ${v["events.storm_gust_kmh"]} km/h`,
+    describe: v => `CAPE ${v["events.storm_cape_min"]} J/kg · rain ${v["events.storm_precip_mm"]} mm`,
     rows: [
       {path: "events.storm_cape_min", row: capeRow},
       {path: "events.storm_precip_mm", row: precipRow},
-      {path: "events.storm_gust_kmh", row: gustRow},
     ],
   });
   tuning.appendChild(fieldRow("Outage grace (minutes)",
@@ -2473,6 +2546,17 @@ function buildEventsSection() {
     + "an outage policy, not a sensitivity.",
     numberField("events.stale_grace_minutes", {default: 15, min: 0})));
   sec.appendChild(tuning);
+
+  sec.appendChild(sensitivityGroup({
+    title: "Wind detection tuning",
+    intro: "Gusty days tag \"wind\", separately from storms. Windy days can make good cloud timelapses; pick "
+      + "wind under Burst tags and Event video clips to record them.",
+    presets: WIND_SENSITIVITY_PRESETS,
+    describe: v => `gusts ${v["events.wind_gust_kmh"]} km/h`,
+    rows: [
+      {path: "events.wind_gust_kmh", row: gustRow},
+    ],
+  }));
 
   const snowRow = fieldRow("Minimum snowfall (cm)",
     "cm in the reporting interval before live snow tagging fires — deliberately the same \"in the reporting "
@@ -2501,7 +2585,7 @@ function buildEventsSection() {
   fc.appendChild(fh);
   const fintro = document.createElement("div");
   fintro.className = "cfg-hint-block";
-  fintro.textContent = "The Forecast tab shows storms, snow, and moon events coming up. It only reads "
+  fintro.textContent = "The Forecast tab shows storms, wind, snow, and moon events coming up. It only reads "
     + "forecasts — it never changes what gets captured. The thresholds above decide what counts as a "
     + "forecast storm too, so what it predicts matches what actually gets tagged.";
   fc.appendChild(fintro);

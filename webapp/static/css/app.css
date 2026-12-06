@@ -703,6 +703,7 @@ a.dl:hover { color: var(--accent); }
 .fc-chip-snow  { border-color: var(--info); color: var(--info); background: rgba(95, 196, 217, 0.12); }
 /* Moon events are computed, not predicted - a filled chip with no
    percentage, so they never read as "probably". */
+.fc-chip-wind  { border-color: var(--text-2); color: var(--text-1); background: var(--surface-2); }
 .fc-chip-moon {
   border-color: var(--text-2); color: var(--surface-0);
   background: var(--text-2); font-weight: var(--fw-medium);
@@ -714,7 +715,32 @@ a.dl:hover { color: var(--accent); }
 }
 .fc-event { font-size: var(--fs-sm); margin-bottom: var(--space-3); }
 .fc-event:last-child { margin-bottom: 0; }
-.fc-event-head { font-weight: var(--fw-medium); margin-bottom: var(--space-1); }
+.fc-event-head {
+  position: relative;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  font-weight: var(--fw-medium); margin-bottom: var(--space-1);
+}
+.ico { flex: none; vertical-align: middle; }
+.vid-label { display: inline-flex; align-items: center; gap: var(--space-2); }
+
+/* "Records" chip: a button that toggles (and on hover/focus shows) the explainer. */
+.fc-rec { display: inline-flex; }   /* the tip anchors to .fc-event-head, so it never leaves the card */
+.fc-rec-btn {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--accent); border-radius: var(--radius-pill);
+  background: transparent; color: var(--accent);
+  font: inherit; font-size: var(--fs-xs); font-weight: var(--fw-medium); cursor: pointer;
+}
+.fc-rec-btn:hover, .fc-rec-btn:focus-visible { background: var(--surface-2); }
+.fc-rec-tip {
+  display: none; position: absolute; top: 100%; left: 0; z-index: 5;
+  margin-top: var(--space-1); width: 320px; max-width: 100%;
+  padding: var(--space-3); border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+  background: var(--surface-2); color: var(--text-1);
+  font-size: var(--fs-xs); font-weight: var(--fw-regular); line-height: 1.5;
+}
+.fc-rec:hover .fc-rec-tip, .fc-rec:focus-within .fc-rec-tip, .fc-rec.open .fc-rec-tip { display: block; }
 .fc-event-line { color: var(--text-2); font-size: var(--fs-xs); }
 .fc-meter {
   height: 4px;

@@ -7,6 +7,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **A "Records" chip on forecast storm, snow and wind events** (a button; hover,
+  focus or tap shows why): when weather tagging is on and the event's tag is in
+  your burst tags or event clip tags, it says what the event would trigger and
+  which cameras would take part. Snow applies the sensitivity slider's
+  `snow_cm_min` to each forecast hour (approximate). Inline icons for wind,
+  storm, snow, moon and camera appear on the Forecast tab and on event clips in
+  the Events list.
 - **Home Assistant integration over MQTT (phase 1, read-only).** An optional
   `mqtt:` section (off by default; also on the Config page) publishes ReoLapse's
   state to an MQTT broker using Home Assistant discovery: per camera, last
@@ -37,6 +44,27 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Wind is its own event (`wind`), no longer a kind of `storm`.** Gusts at or
+  above `events.wind_gust_kmh` (default 60 km/h) now tag `wind`, live and in
+  the forecast; `storm` means a thunder code, CAPE with rain, or an NWS
+  thunderstorm/tornado/hurricane alert. A day can carry both. NWS "high wind",
+  "wind advisory" and "extreme wind" alerts, and an observed "squall", tag
+  `wind`. The Config page gets a **Wind detection tuning** slider
+  (Conservative 80 / Balanced 60 / Aggressive 45 km/h) and the Storm slider
+  loses its gust number; both sliders land on the same named tier as before.
+  `wind` can be picked under Burst tags and Event video clips like `storm`
+  and `snow`.
+  **Upgrading keeps behaviour:** `events.storm_gust_kmh` is still read when
+  `wind_gust_kmh` is absent, and a config that still has it and does not
+  mention `wind` records `wind` wherever it lists `storm` (burst capture, event
+  clips, the Home Assistant burst sensor). Opening the Config page renames the
+  key and writes `wind` into the lists; save once and the config is explicit.
+- **The Forecast tab labels weather honestly.** Storms say "Thunderstorms" and
+  show the chance of *rain*, not a chance of a storm, and only quote a peak
+  gust when it also cleared the wind threshold. Wind shows as "Windy" with its
+  peak gust and hours and no probability (the forecast APIs publish none). One
+  summary per day per kind. The Home Assistant "Next forecast event" sensor
+  follows (e.g. `Windy on 2026-12-07`).
 - **Logins now survive a web restart.** Sessions and the failed-login window
   moved from process memory to SQLite so every Gunicorn worker shares them, so
   pressing Restart services no longer logs you out. Changing or clearing the
@@ -81,6 +109,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   off, also on the Config page). It never runs while another build is running.
 
 ### Security
+- The Forecast tab's API (`/api/forecast`, no login needed) no longer passes raw fetch errors to the browser. A failed Open-Meteo, NWS or location lookup used to quote the exception text, and a connection error includes the request URL with your latitude and longitude (a geocoding error, the ZIP). The page now gets a short reason ("timed out", "could not connect", "HTTP 503"); the full error is in the web service log. Found by CodeQL (py/stack-trace-exposure).
 - **The services no longer run as the account that installed them.** On
   systemd installs, capture, the web app and the nightly builds now run as a
   dedicated no-login `reolapse` user inside a systemd sandbox

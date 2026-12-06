@@ -62,6 +62,9 @@ NWS_TAG_MAP = [
     ("thunderstorm", "storm"),
     ("hurricane", "storm"),
     ("tropical storm", "storm"),
+    ("extreme wind", "wind"),
+    ("high wind", "wind"),
+    ("wind advisory", "wind"),
     ("blizzard", "snow"),
     ("winter storm", "snow"),
     ("winter weather", "snow"),
@@ -75,7 +78,7 @@ NWS_TAG_MAP = [
 # means one is actually happening at the nearest ASOS site.
 NWS_OBSERVED_MAP = [
     ("thunderstorm", "storm"),
-    ("squall", "storm"),
+    ("squall", "wind"),
     ("funnel", "storm"),
     ("snow", "snow"),
     ("sleet", "snow"),
@@ -103,7 +106,8 @@ WMO_TAGS = {
 # CAPE is convective *potential*, not occurrence — it can sit above 2000 J/kg
 # under a clear sky — so it only counts alongside actual falling precipitation.
 STORM_CAPE_MIN = 800.0       # J/kg, with precipitation: convective rain
-STORM_GUST_MIN = 60.0        # km/h, on its own: squall / downburst
+STORM_GUST_MIN = 60.0        # legacy name for WIND_GUST_MIN, kept for importers
+WIND_GUST_MIN = 60.0         # km/h: gusts this strong tag `wind` (own event, not `storm`)
 STORM_PRECIP_MIN = 0.1       # mm in the reporting interval = "actually raining"
 
 # cm in the reporting interval — deliberately the same "mm/cm in the interval"
@@ -112,6 +116,48 @@ STORM_PRECIP_MIN = 0.1       # mm in the reporting interval = "actually raining"
 # behaviour-compatible with the code-only rule below; raising it makes live
 # snow tagging less sensitive.
 SNOW_CM_MIN = 0.0
+
+
+def wind_gust_min(events_cfg) -> float:
+    """The wind-gust threshold: `wind_gust_kmh`, else the legacy
+    `storm_gust_kmh` (gusts used to tag `storm`), else WIND_GUST_MIN. The new
+    key wins when both are set. One function so live tagging, the forecast
+    and the tests all read it the same way."""
+    events_cfg = events_cfg or {}
+    legacy = _num(events_cfg.get("storm_gust_kmh"), WIND_GUST_MIN)
+    return _num(events_cfg.get("wind_gust_kmh"), legacy)
+
+
+_EFFECTIVE_KEYS = {
+    "burst_tags": ("events", "burst_tags"),
+    "video_tags": ("events_video", "tags"),
+}
+
+
+def effective_tags(cfg, key) -> list:
+    """The configured tag list for `key` ("burst_tags" = events.burst_tags,
+    "video_tags" = events_video.tags), with the pre-split upgrade rule applied.
+
+    Before `wind` existed, gusts tagged `storm`, so a storm in these lists
+    also recorded windy days. A config that still has the legacy
+    `events.storm_gust_kmh` key, has no `events.wind_gust_kmh`, and does not
+    mention `wind` in either list is a pre-split config: wherever `storm` is
+    listed, `wind` counts as listed too. The Config page rewrites the lists
+    (and renames the key) on its first save, after which the config is
+    explicit and this rule never applies again."""
+    cfg = cfg or {}
+    section, name = _EFFECTIVE_KEYS[key]
+    tags = list((cfg.get(section) or {}).get(name) or [])
+    ev = cfg.get("events") or {}
+    mentions_wind = any("wind" in list((cfg.get(sec) or {}).get(nm) or [])
+                        for sec, nm in _EFFECTIVE_KEYS.values())
+    # A key set to null (`storm_gust_kmh:` with no value) counts as absent,
+    # exactly as model.js isPreSplit reads it.
+    pre_split = (ev.get("storm_gust_kmh") is not None and ev.get("wind_gust_kmh") is None
+                 and not mentions_wind)
+    if pre_split and "storm" in tags and "wind" not in tags:
+        tags.append("wind")
+    return tags
 
 
 def _skyfield(cache_dir):
@@ -306,7 +352,7 @@ def open_meteo_tags(lat, lon, timeout=10, cfg=None) -> dict:
     """
     cfg = cfg or {}
     cape_min = _num(cfg.get("storm_cape_min"), STORM_CAPE_MIN)
-    gust_min = _num(cfg.get("storm_gust_kmh"), STORM_GUST_MIN)
+    gust_min = wind_gust_min(cfg)
     precip_min = _num(cfg.get("storm_precip_mm"), STORM_PRECIP_MIN)
     snow_min = _num(cfg.get("snow_cm_min"), SNOW_CM_MIN)
 
@@ -337,9 +383,10 @@ def open_meteo_tags(lat, lon, timeout=10, cfg=None) -> dict:
     if precip >= precip_min and cape >= cape_min:
         tags.setdefault("storm", f"Open-Meteo convective: {precip} mm precip, "
                                  f"CAPE {cape:.0f} J/kg")
-    # A squall line's gust front is worth capturing whether or not it's raining.
+    # A strong gust front is worth capturing whether or not it's raining. It is
+    # its own `wind` event now, not a storm: windy days make good cloud clips.
     if gusts >= gust_min:
-        tags.setdefault("storm", f"Open-Meteo wind gusts {gusts:.0f} km/h")
+        tags.setdefault("wind", f"Open-Meteo wind gusts {gusts:.0f} km/h")
 
     # snow tag fires iff (a WMO snow code OR any measurable snowfall) AND the
     # snowfall rate clears snow_cm_min. `snowfall` absent from the response

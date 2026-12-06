@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_LOCK_WAIT_MINUTES,  # noqa: E402
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, build_lock_wait_minutes_valid,
-                    check_storage_writable, load_config,
+                    camera_events_enabled, check_storage_writable, load_config,
                     local_today, newest_frame, read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_setting, webapp_setting_valid, write_config_text)
@@ -325,7 +325,7 @@ def validate_config(cfg):
     # would otherwise fail open (fall back to the default) and quietly not do
     # what the user asked.
     for key in ("storm_cape_min", "storm_precip_mm", "storm_gust_kmh",
-                "stale_grace_minutes", "forecast_snow_cm_min", "snow_cm_min"):
+                "wind_gust_kmh", "stale_grace_minutes", "forecast_snow_cm_min", "snow_cm_min"):
         val = (cfg.get("events") or {}).get(key)
         if val is None:
             continue
@@ -617,6 +617,24 @@ def _config_signature(path):
     return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
+def recording_view(cfg):
+    """The slice of the config the Forecast tab's "Records" chips judge against
+    (model.js wouldRecord). Config-shaped on purpose, so the same function
+    works on a full config. Only what the decision reads: tag lists, the
+    thresholds, the burst interval and each camera's name and opt-out."""
+    ev = cfg.get("events") or {}
+    keys = ("weather_enabled", "burst_tags", "burst_interval_seconds",
+            "storm_cape_min", "storm_precip_mm", "storm_gust_kmh", "wind_gust_kmh",
+            "snow_cm_min")
+    return {
+        "events": {k: ev[k] for k in keys if k in ev},
+        "events_video": {"tags": list((cfg.get("events_video") or {}).get("tags") or [])},
+        "cameras": [{"name": str(c.get("name")),
+                     "events_enabled": camera_events_enabled(cfg, c)}
+                    for c in cfg.get("cameras") or [] if isinstance(c, dict) and c.get("name")],
+    }
+
+
 def create_app(cfg, config_path=None):
     app = Flask(__name__, static_folder="static")
     # Mutable so a config change can update what every route sees without
@@ -797,10 +815,18 @@ def create_app(cfg, config_path=None):
             days = forecast_mod.DEFAULT_FORECAST_DAYS
         cache_dir = Path(cfg["storage"]["root"]) / "ephemeris"
         try:
-            return jsonify(forecast_mod.get_forecast(cfg, cache_dir, days))
-        except Exception as exc:
+            payload = dict(forecast_mod.get_forecast(cfg, cache_dir, days))
+            # What the "Records" chips need to say whether an event would
+            # trigger a recording. Nothing secret: tag lists, thresholds and
+            # camera names, all of which /api/videos and the page already show.
+            payload["recording"] = recording_view(cfg)
+            return jsonify(payload)
+        except Exception:
             # Only reached when there's nothing cached to fall back on either.
-            return jsonify({"error": f"forecast unavailable: {exc}", "days": [],
+            # The exception text stays in the log: this route needs no login,
+            # and fetch errors quote URLs that carry the location.
+            log.exception("forecast unavailable")
+            return jsonify({"error": "forecast unavailable, see the web service log", "days": [],
                             "warnings": [], "sources": {}}), 503
 
     @app.get("/api/update-check")

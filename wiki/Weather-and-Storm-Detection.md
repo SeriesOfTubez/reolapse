@@ -60,7 +60,7 @@ back as *rain showers* instead. Detecting storms from that code alone means the
 deployment ran 19 days through repeated storms and logged **zero** storm tags
 for exactly this reason.
 
-So `storm` is corroborated from four independent signals, any one of which is
+So `storm` is corroborated from independent signals, any one of which is
 enough:
 
 | signal | source | why |
@@ -69,13 +69,39 @@ enough:
 | Observed thunderstorm | nearest NWS station (US) | what's actually happening now, not a forecast |
 | WMO code 95 / 96 / 99 | Open-Meteo | when the model does say thunderstorm |
 | Rain **plus** high CAPE | Open-Meteo | convective rain the code labels as showers |
-| Strong wind gusts | Open-Meteo | squall / gust front, wet or dry |
 
 CAPE (convective available potential energy) is *potential*, not occurrence — it
 can sit above 2000 J/kg under a clear sky — so it only ever tags a storm
-alongside actual falling rain. Tune the thresholds with `events.storm_cape_min`,
-`storm_precip_mm`, and `storm_gust_kmh`, or from the Config page under
-**Storm detection tuning**.
+alongside actual falling rain. Tune the thresholds with `events.storm_cape_min`
+and `storm_precip_mm`, or from the Config page under **Storm detection
+tuning**. Gusts are not part of this: see the next section.
+
+## Wind
+
+Windy days are their own event, `wind`, because they make fun cloud
+timelapses even when nothing is falling from the sky. A `wind` tag fires when:
+
+| signal | source |
+|---|---|
+| Gusts at or above `events.wind_gust_kmh` (default `60` km/h) | Open-Meteo |
+| An active High Wind, Wind Advisory or Extreme Wind alert | NWS alerts (US) |
+| An observed squall | nearest NWS station (US) |
+
+A moment can carry both `storm` and `wind`. Tune the threshold from the Config
+page under **Wind detection tuning** (Conservative 80 km/h, Balanced 60,
+Aggressive 45) or by editing `wind_gust_kmh`. Like the other sliders it tunes
+the Open-Meteo signal only; NWS alerts and observations are keyword matches.
+
+Pick `wind` under **Burst tags** and **Event video clips** to record it, the
+same way as `storm` and `snow`. Before wind existed, gusts tagged `storm`, so
+the old key is `storm_gust_kmh`. It is still read when `wind_gust_kmh` is
+absent, and a config that still has it and never mentions `wind` records
+`wind` wherever it lists `storm`, so upgrading changes nothing you record. Open
+the Config page and save once: it renames the key and writes `wind` into the
+lists, after which the config says so explicitly.
+
+Replaying history: frames tagged `storm` by gusts before the split keep that
+tag in the conditions log, so old event clips are unchanged.
 
 Replayed against 92 days of real hourly weather, this raised storm detection
 from 5 days to 17, with 5 dry-hour triggers out of 1588 (all of them genuine
@@ -104,23 +130,23 @@ NWS alerts and station observations are keyword matches and stay
 unthresholded regardless of this setting, same as the storm alert/observed
 rows above.
 
-Both the storm and snow thresholds are exposed on the Config page as
-**Storm detection tuning** / **Snow detection tuning** sliders with
+The storm, wind and snow thresholds are exposed on the Config page as
+**Storm detection tuning** / **Wind detection tuning** / **Snow detection tuning** sliders with
 Conservative / Balanced / Aggressive presets — dragging one writes concrete
 numbers into the same config keys described here (no separate "preset"
 setting is stored), and a hand-edited value that doesn't exactly match a
 tier shows as "Custom." Each tier carries a one-line note in the UI describing
 what it trades away, since the name and the raw numbers alone don't convey it:
 
-| Tier | Storm | Snow |
-|---|---|---|
-| Conservative | only severe storms; few false alarms, but pop-up storms will be missed | only real accumulation; flurries ignored |
-| Balanced | catches most real storms without tagging ordinary rain | any measurable snowfall in the reporting interval |
-| Aggressive | catches weak and pop-up storms; expect some heavy showers tagged as storms | any snow at all, including a reported trace |
+| Tier | Storm | Wind | Snow |
+|---|---|---|---|
+| Conservative | only severe storms; few false alarms, but pop-up storms will be missed | 80 km/h: only strong gust fronts and squalls | only real accumulation; flurries ignored |
+| Balanced | catches most real storms without tagging ordinary rain | 60 km/h: gusty days that move clouds and trees noticeably | any measurable snowfall in the reporting interval |
+| Aggressive | catches weak and pop-up storms; expect some heavy showers tagged as storms | 45 km/h: breezy days too; expect more clips | any snow at all, including a reported trace |
 
 Worth remembering when a storm you clearly remember doesn't appear in the
 Events tab: at **Balanced**, a thunderstorm that never reaches CAPE 800 J/kg or
-60 km/h gusts, with no NWS alert and the station reporting plain rain, is tagged
+a thunder code, with no NWS alert and the station reporting plain rain, is tagged
 `rain` — and `rain` is in neither `events.burst_tags` nor `events_video.tags` by
 default, so it produces no burst and no clip.
 

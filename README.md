@@ -58,7 +58,7 @@ through a bundled single-page web app.
 - **Season tagging.** Every frame and video is tagged with its astronomical
   season (spring/summer/fall/winter), hemisphere-aware — useful for filtering
   once a search UI exists, and it's what "changing seasons" is about anyway.
-- **Frame & video tagging.** Active conditions (`storm`, `snow`, `rain`,
+- **Frame & video tagging.** Active conditions (`storm`, `wind`, `snow`, `rain`,
   `full-moon`, `blue-moon`, `harvest-moon`, `blood-moon`, `lunar-eclipse`,
   the season) are logged and embedded in each JPEG's comment and each video's
   metadata, so the data stays self-describing and searchable later.
@@ -321,8 +321,10 @@ python webapp/app.py            # serve the web UI
 ## Weather tagging & storm bursts
 
 With a location set, ReoLapse polls NWS + Open-Meteo and tags
-`storm`/`snow`/`rain` conditions, triggering faster burst capture and a
-per-event clip. Storm detection corroborates five independent signals rather
+`storm`/`wind`/`snow`/`rain` conditions, triggering faster burst capture and a
+per-event clip. Gusty days are their own `wind` event (separate from `storm`,
+with its own sensitivity slider), because windy days make good cloud
+timelapses. Storm detection corroborates five independent signals rather
 than trusting a single weather code, since thunderstorm conditions are
 otherwise under-reported — a real deployment logged zero storm tags over 19
 days of repeated storms before this. See the
@@ -343,7 +345,7 @@ wiki page for eclipse visibility rules and requirements.
 
 ## Forecast tab (what's coming)
 
-The **Forecast** tab looks 10 days ahead at storms, snow, and moon events
+The **Forecast** tab looks 10 days ahead at storms, wind, snow, and moon events
 using the same detection thresholds as live capture, without a made-up
 confidence score — just what the forecasts actually say and whether the two
 sources agree. See the

@@ -34,6 +34,7 @@ try:
 except ImportError:  # Windows: no advisory locks, builds are not serialised
     fcntl = None
 
+import events
 from common import (build_lock_wait_minutes, build_status_path, camera_events_enabled,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
@@ -902,7 +903,7 @@ def daily_exclusion_tags(cfg, cam):
     burst = ecfg.get("burst_interval_seconds")
     if burst is None or burst >= camera_interval_seconds(cfg, cam):
         return []
-    return list(ecfg.get("burst_tags") or [])
+    return events.effective_tags(cfg, "burst_tags")
 
 
 def frames_outside_spans(cfg, date, frames, tags):
@@ -957,7 +958,7 @@ def pad_to_min_frames(all_frames, start_hhmmss, end_hhmmss, min_frames):
 
 def build_event_videos(cfg, date, camera=None):
     ev = cfg.get("events_video") or {}
-    tags = ev.get("tags") or []
+    tags = events.effective_tags(cfg, "video_tags")
     if not tags:
         return
     min_frames = event_min_frames(cfg)

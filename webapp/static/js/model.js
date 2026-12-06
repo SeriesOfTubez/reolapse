@@ -67,6 +67,32 @@
     return DEFAULT_ACCENT;
   }
 
+  // ---- Wind / tag lists (RL-23) --------------------------------------------
+  // Before `wind` existed, gusts tagged `storm`. A config that still has the
+  // legacy events.storm_gust_kmh, has no events.wind_gust_kmh, and mentions
+  // `wind` in neither tag list is pre-split: wherever `storm` is listed, `wind`
+  // counts too. Must agree with events.effective_tags in events.py.
+  const TAG_LISTS = {burst_tags: "events.burst_tags", video_tags: "events_video.tags"};
+
+  function isPreSplit(cfg) {
+    return cfgGet(cfg, "events.storm_gust_kmh", null) != null
+      && cfgGet(cfg, "events.wind_gust_kmh", null) == null
+      && !Object.values(TAG_LISTS).some(path => (cfgGet(cfg, path, []) || []).includes("wind"));
+  }
+
+  function effectiveTags(cfg, key) {
+    const tags = [...(cfgGet(cfg, TAG_LISTS[key], []) || [])];
+    if (isPreSplit(cfg) && tags.includes("storm") && !tags.includes("wind")) tags.push("wind");
+    return tags;
+  }
+
+  // Gust threshold: wind_gust_kmh, else the legacy storm_gust_kmh, else 60.
+  function windGustMin(cfg) {
+    const legacy = Number(cfgGet(cfg, "events.storm_gust_kmh", 60));
+    const v = Number(cfgGet(cfg, "events.wind_gust_kmh", legacy));
+    return Number.isFinite(v) ? v : 60;
+  }
+
   // ---- Render-time migrations ----------------------------------------------
   // Applied once, right after the config is fetched and BEFORE the dirty
   // snapshot is taken, so what the screen shows is what a Save would write and
@@ -82,6 +108,24 @@
       const minFrames = cfgGet(cfg, "events_video.min_frames", 30);
       cfgSet(cfg, "events_video.min_seconds", Math.round((minFrames / fps) * 10) / 10);
       cfgDelete(cfg, "events_video.min_frames");
+    }
+    // RL-23: gusts became their own `wind` event. Rename the threshold and,
+    // for a pre-split config, write `wind` next to `storm` in both tag lists so
+    // the saved config says what the implicit rule used to. Idempotent: after
+    // one pass the legacy key is gone and the lists mention wind.
+    if (cfgGet(cfg, "events.storm_gust_kmh", null) != null) {
+      if (isPreSplit(cfg)) {
+        Object.values(TAG_LISTS).forEach(path => {
+          const list = cfgGet(cfg, path, null);
+          if (!Array.isArray(list)) return;
+          const at = list.indexOf("storm");
+          if (at >= 0 && !list.includes("wind")) list.splice(at + 1, 0, "wind");
+        });
+      }
+      if (cfgGet(cfg, "events.wind_gust_kmh", null) == null) {
+        cfgSet(cfg, "events.wind_gust_kmh", cfgGet(cfg, "events.storm_gust_kmh", 60));
+      }
+      cfgDelete(cfg, "events.storm_gust_kmh");
     }
     // Old accent names are shown as, and saved back as, the new ones.
     const accent = cfgGet(cfg, "webapp.accent_color", null);
@@ -124,13 +168,26 @@
   const STORM_SENSITIVITY_PRESETS = [
     {name: "Conservative",
      blurb: "Only severe storms. Few false alarms, but pop-up storms will be missed.",
-     values: {"events.storm_cape_min": 1500, "events.storm_precip_mm": 0.5, "events.storm_gust_kmh": 80}},
+     values: {"events.storm_cape_min": 1500, "events.storm_precip_mm": 0.5}},
     {name: "Balanced",
      blurb: "Catches most real storms without tagging ordinary rain.",
-     values: {"events.storm_cape_min": 800, "events.storm_precip_mm": 0.1, "events.storm_gust_kmh": 60}},
+     values: {"events.storm_cape_min": 800, "events.storm_precip_mm": 0.1}},
     {name: "Aggressive",
      blurb: "Catches weak and pop-up storms; expect some heavy showers tagged as storms.",
-     values: {"events.storm_cape_min": 400, "events.storm_precip_mm": 0.1, "events.storm_gust_kmh": 45}},
+     values: {"events.storm_cape_min": 400, "events.storm_precip_mm": 0.1}},
+  ];
+  // Gust values are the ones the storm presets used to carry, so an existing
+  // config lands on the same named tier for both sliders after migration.
+  const WIND_SENSITIVITY_PRESETS = [
+    {name: "Conservative",
+     blurb: "Only strong gust fronts and squalls.",
+     values: {"events.wind_gust_kmh": 80}},
+    {name: "Balanced",
+     blurb: "Gusty days that move clouds and trees noticeably.",
+     values: {"events.wind_gust_kmh": 60}},
+    {name: "Aggressive",
+     blurb: "Breezy days too; expect more clips.",
+     values: {"events.wind_gust_kmh": 45}},
   ];
   const SNOW_SENSITIVITY_PRESETS = [
     {name: "Conservative",
@@ -180,6 +237,81 @@
       paths.every(path => Math.abs(Number(values[path]) - preset.values[path]) < 1e-9));
   }
 
+  // ---- Forecast: would this event record? (RL-23 "Records" chip) -----------
+  const RECORDABLE = ["storm", "wind", "snow"];
+
+  function presetNameFor(presets, defaultIndex, cfg) {
+    const idx = matchPresetIndex(presets, presetCurrentValues(cfg, presets, defaultIndex));
+    return idx >= 0 ? presets[idx].name : "custom";
+  }
+
+  // The decision, pure. `cfg` is a config (or the slice /api/forecast returns
+  // as `recording`), `event` a forecast event, `cameras` the camera objects
+  // ({name, events_enabled}). Returns {records, actions, cameras, reason}:
+  // actions is a subset of ["burst", "clip"]; reason is the sentence the chip
+  // shows ("would", never "will") or, when records is false, why not.
+  function wouldRecord(cfg, event, cameras) {
+    const no = reason => ({records: false, actions: [], cameras: [], reason});
+    const kind = event && event.kind;
+    if (!RECORDABLE.includes(kind)) return no("This kind of event does not trigger recording.");
+    if (!cfgGet(cfg, "events.weather_enabled", false)) return no("Weather tagging is off.");
+
+    const actions = [];
+    if (effectiveTags(cfg, "burst_tags").includes(kind)) actions.push("burst");
+    if (effectiveTags(cfg, "video_tags").includes(kind)) actions.push("clip");
+    if (!actions.length) return no(`${kind} is not in your burst tags or event clip tags.`);
+
+    // Cameras that opted out of events neither burst nor get a clip.
+    const names = (cameras || []).filter(c => c && c.events_enabled !== false).map(c => c.name);
+    if (!names.length) return no("No camera follows weather events.");
+
+    let what;
+    if (kind === "wind") {
+      const min = windGustMin(cfg);
+      // The effective threshold (legacy key included), not the raw new key.
+      const at = matchPresetIndex(WIND_SENSITIVITY_PRESETS, {"events.wind_gust_kmh": min});
+      const tier = at >= 0 ? WIND_SENSITIVITY_PRESETS[at].name : "custom";
+      // An NWS-only wind event has no Open-Meteo gust to quote; an NWS wind
+      // alert tags wind live whatever the gust setting.
+      what = event.peak_gust == null
+        ? "the National Weather Service expects high wind"
+        : `gusts up to ${event.peak_gust} km/h, at or above your ${min} km/h (${tier})`;
+    } else if (kind === "storm") {
+      what = "thunderstorm conditions, judged by your storm sensitivity ("
+        + presetNameFor(STORM_SENSITIVITY_PRESETS, 1, cfg) + ")";
+    } else {
+      const min = Number(cfgGet(cfg, "events.snow_cm_min", 0));
+      const hourly = Array.isArray(event.hourly_snow_cm) ? event.hourly_snow_cm : [];
+      const peak = hourly.length ? Math.max(...hourly.map(Number)) : 0;
+      // The live check needs measurable snowfall that clears snow_cm_min.
+      if (!(peak > 0 && peak >= min)) return no(`No forecast hour reaches your ${min} cm snow setting.`);
+      const tier = presetNameFor(SNOW_SENSITIVITY_PRESETS, 1, cfg);
+      what = `up to ${peak} cm of snow in an hour, at or above your ${min} cm (${tier}). `
+        + "This is approximate: the live check runs every poll";
+    }
+    const interval = cfgGet(cfg, "events.burst_interval_seconds", 10);
+    const parts = [];
+    if (actions.includes("burst")) parts.push(`Capture speeds up to every ${interval} s`);
+    if (actions.includes("clip")) parts.push(`a ${kind} clip is built`);
+    const doing = parts.length === 2 ? `${parts[0]} and ${parts[1]}.`
+      : parts[0].charAt(0).toUpperCase() + parts[0].slice(1) + ".";
+    return {
+      records: true, actions, cameras: names,
+      reason: `If the forecast holds, this would trigger a ${kind} recording: ${what}. `
+        + `${doing} Cameras: ${names.join(", ")}.`,
+    };
+  }
+
+  // Icon name for an event tag (labels in the Events list, Forecast chips).
+  const MOON_TAGS = ["full-moon", "blue-moon", "harvest-moon", "blood-moon", "lunar-eclipse"];
+  function tagIconName(tag) {
+    if (tag === "wind") return "wind-cloud";
+    if (tag === "storm") return "cloud-bolt";
+    if (tag === "snow") return "snowflake";
+    if (MOON_TAGS.includes(tag)) return "moon";
+    return null;
+  }
+
   // ---- Videos --------------------------------------------------------------
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -226,7 +358,9 @@
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
     migrateConfig, snapshotConfig, changedPaths, isDirty,
-    STORM_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS, VIDEO_QUALITY_PRESETS,
+    STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
+    VIDEO_QUALITY_PRESETS,
+    effectiveTags, windGustMin, wouldRecord, tagIconName,
     presetCurrentValues, matchPresetIndex,
     MONTH_NAMES, groupByYearMonth, parseEventLabel,
   };

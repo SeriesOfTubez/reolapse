@@ -233,7 +233,7 @@ events:
   # latitude: 0.0
   # longitude: 0.0
   poll_minutes: 5
-  burst_tags: [storm, snow]   # tags that switch capture to the burst interval
+  burst_tags: [storm, wind, snow]   # tags that switch capture to the burst interval
   burst_interval_seconds: 10  # use a value that divides interval_seconds
   # force_tags: [storm]       # testing hook: pretend these are always active
 
@@ -246,8 +246,12 @@ events:
                               # only potential — it can sit above 2000 under a
                               # clear sky — so it never tags on its own.
   storm_precip_mm: 0.1        # mm in the reporting interval = "actually raining"
-  storm_gust_kmh: 60          # gusts this strong tag a storm on their own, wet
-                              # or dry — that's a squall/gust front worth having
+  wind_gust_kmh: 60           # gusts this strong tag `wind`, wet or dry. Wind
+                              # is its own event (windy days make good cloud
+                              # clips), separate from `storm`. Replaces the old
+                              # storm_gust_kmh, which is still read when this
+                              # key is absent; the Config page renames it for
+                              # you on the next save.
   snow_cm_min: 0.0            # cm in the reporting interval before live snow
                               # tagging fires. NOT the same unit as
                               # forecast_snow_cm_min below (that's cm
@@ -284,7 +288,7 @@ events:
                               # it settling".
 
 events_video:
-  tags: [storm, snow]         # render a clip per active span of these tags
+  tags: [storm, wind, snow]   # render a clip per active span of these tags
   min_seconds: 5               # every tagged span gets a clip, even a brief
                               # one — but a span shorter than this gets padded
                               # with extra frames from around the event so the
