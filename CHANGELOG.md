@@ -23,6 +23,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New dependency: `paho-mqtt`.
 
 ### Changed
+- The Restart services button now says whether capture actually restarted
+  ("Capture restarted at …"), and saving a changed `storage.root` on the Config
+  page reminds you to re-run `upgrade.sh`. Saving the config no longer copies
+  file metadata onto `config.yaml.bak` (it only rewrites the contents).
 - **Python 3.10 or newer is now required.** PyYAML 6.0.4 dropped Python 3.8
   and 3.9, so on those versions pip can't satisfy `requirements.txt`. The
   Docker image (Python 3.12) isn't affected. For bare-metal installs this rules
@@ -39,6 +43,32 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   off, also on the Config page). It never runs while another build is running.
 
 ### Security
+- **The services no longer run as the account that installed them.** On
+  systemd installs, capture, the web app and the nightly builds now run as a
+  dedicated no-login `reolapse` user inside a systemd sandbox
+  (`NoNewPrivileges`, `ProtectSystem=strict`, no capabilities, restricted
+  syscalls and address families; writes allowed only to the storage root and,
+  for the web service, `config.yaml`/`config.yaml.bak`). Before, they ran as
+  whoever ran `install.sh` (`ubuntu` on cloud images, with passwordless sudo
+  for everything), and the web app listens on `0.0.0.0`, so code execution in
+  it meant root. The Config page's **Restart services** button no longer needs
+  a sudoers rule: the web app writes a trigger file and a root-owned systemd
+  path unit does the restart (rate-limited). `deploy/reolapse.sudoers` and
+  `REOLAPSE_SKIP_SUDOERS` are gone, and the upgrade deletes
+  `/etc/sudoers.d/reolapse`. `REOLAPSE_USER` renames the service account.
+- **Upgrade note.** `upgrade.sh` migrates an existing install automatically
+  (creates the user, changes ownership, rewrites the units, prints each step;
+  a second run changes nothing). **Upgrading from 0.6.x with `bash upgrade.sh`
+  from the install dir takes two runs:** the first runs the old script, which
+  updates the code but still runs the services as you; run it again to migrate.
+  `curl … | bash` fetches the new script and needs one run. From now on
+  `upgrade.sh` hands over to the version it just checked out, so this won't
+  recur. If you change `storage.root` later, re-run
+  `upgrade.sh` so the sandbox allows the new path; capture refuses to start
+  and logs why if it can't write there. **Downgrading to 0.6.x afterwards needs
+  the files handed back first:**
+  `sudo chown -R <admin>:<admin> <storage root> $DEST/config.yaml* $DEST/.env`
+  (for a default install: `sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env`).
 - PyYAML minimum raised to 6.0.4, which fixes exponential merge-key expansion
   (yaml/pyyaml#937): a small YAML document using `<<:` merge keys could use
   enormous CPU and memory while parsing. The Config page parses YAML posted

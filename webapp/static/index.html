@@ -2146,9 +2146,9 @@ function tagCheckGroup(path, allTags) {
 // GET /api/config and would silently discard unsaved edits.
 const CONFIG_TABS = [["app", "App Settings"], ["cameras", "Cameras"]];
 
-// Restart-reconnect timings. The web service defers its own restart by ~1.5s
-// (schedule_self_restart) so the HTTP response can reach us first, and systemd
-// takes a moment more. Probing before that window closes would get an answer
+// Restart-reconnect timings. The web service defers writing the restart trigger
+// by ~1.5s (RESTART_DELAY in app.py) so the HTTP response can reach us first,
+// and systemd takes a moment more. Probing before that window closes would get an answer
 // from the old process that is about to die, and reload us into a page that is
 // immediately cut off - so wait it out before the first probe.
 const RESTART_GRACE_MS = 2500;
@@ -2160,8 +2160,9 @@ function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
 
 // Polls until the web service is serving again. /api/auth is the probe because
 // it is deliberately unauthenticated and cheap - any answer at all means Flask
-// is back. Returns false if it never comes back, so the caller can tell the
-// user rather than spinning forever.
+// is back. Returns the probe's JSON (truthy; carries capture_active_since), or
+// false if it never comes back, so the caller can tell the user rather than
+// spinning forever.
 async function waitForServerBack() {
   await sleep(RESTART_GRACE_MS);
   const deadline = Date.now() + RESTART_GIVE_UP_MS;
@@ -2170,8 +2171,8 @@ async function waitForServerBack() {
     const probeTimer = setTimeout(() => ctl.abort(), RESTART_PROBE_TIMEOUT_MS);
     try {
       // no-store so a cached 200 can't be mistaken for the service being up.
-      const res = await fetch("/api/auth", {cache: "no-store", signal: ctl.signal});
-      if (res.ok) return true;
+      const res = await fetch("/api/auth?capture=1", {cache: "no-store", signal: ctl.signal});
+      if (res.ok) return await res.json();
     } catch (e) {
       // Connection refused/aborted while the service is down - keep waiting.
     } finally {
@@ -2262,6 +2263,7 @@ function renderConfigForm(area) {
     msg.className = "cfg-msg";
     msg.textContent = "";
     let note = "Services restarting…";
+    let captureBefore = null;
     try {
       const res = await fetch("/api/restart", {method: "POST"});
       const data = await res.json();
@@ -2275,6 +2277,7 @@ function renderConfigForm(area) {
         return;
       }
       note = data.note || note;
+      captureBefore = data.capture_active_since || null;
     } catch (e) {
       // The web service restarting itself can drop this very connection -
       // that's the expected outcome here, not a failure.
@@ -2284,7 +2287,21 @@ function renderConfigForm(area) {
     // user on a stale page: wait for the service to answer, then reload.
     msg.className = "cfg-msg ok";
     msg.textContent = note + " Reconnecting…";
-    if (await waitForServerBack()) {
+    const back = await waitForServerBack();
+    if (back) {
+      // Say whether capture really restarted: its active-since time moves
+      // when it did. Brief pause so the line is readable before the reload.
+      const since = back.capture_active_since || null;
+      if (since && since !== captureBefore) {
+        msg.textContent = "Capture restarted at " + since + ". Reloading…";
+      } else if (since) {
+        msg.className = "cfg-msg error";
+        msg.textContent = "Capture's start time did not change (" + since
+          + ") - it may not have restarted. Reloading…";
+      } else {
+        msg.textContent = "Services restarted. Reloading…";
+      }
+      await sleep(2500);
       location.reload();
       return;
     }

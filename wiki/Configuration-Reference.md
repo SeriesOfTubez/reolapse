@@ -73,12 +73,13 @@ dropdown, radio, or text field.
   footer has a **Restart services** button that runs
   `systemctl restart reolapse-capture.service` and
   `reolapse-web.service` for you, so you don't need shell access just to
-  apply a config change. It requires a narrowly-scoped passwordless sudo rule
-  (only those two restart commands, nothing else). The **easy installer sets
-  this up automatically**; for a manual install, install the ready-made
-  `deploy/reolapse.sudoers` drop-in (see
-  [Installation](Installation#install-on-a-linux-vm-systemd)). Without the rule
-  the button just fails with a clear error instead of hanging. Docker
+  apply a config change. It needs no sudo: the web service writes a trigger
+  file under `/run/reolapse/` and a systemd path unit
+  (`reolapse-restart.path`, installed by `install.sh`/`upgrade.sh`) performs the
+  restart as root — see the [Security](Security) page. Without that unit the
+  button fails with a clear error instead of hanging. After the page reloads it
+  reports when capture came back up ("Capture restarted at …"), or warns if its
+  start time didn't change. Docker
   deployments don't have `systemctl` at all — the button detects this and
   tells you to run `docker compose restart` instead. The page waits for the
   web service to start answering again and then reloads itself, so there's
@@ -87,7 +88,9 @@ dropdown, radio, or text field.
 - **Comments are not preserved.** This editor round-trips the YAML as data,
   not text, so saving from the UI strips out `config.yaml`'s hand-written
   comments. A backup of the previous file is written to `config.yaml.bak`
-  before every save.
+  before every save. If you change `storage.root`, the save note reminds you to
+  re-run `upgrade.sh` on systemd installs — the service sandbox only allows the
+  storage path it was set up with.
 - **Config page access (optional passcode).** The **Config page access**
   section at the bottom of the page lets you set a single passcode that gates
   this page and its write/scan endpoints — video browsing stays open. Setting

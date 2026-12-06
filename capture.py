@@ -26,7 +26,8 @@ import events
 import update_check
 from common import (APP_ROOT, APP_VERSION, camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
-                    classify_capture_failure, load_config, local_now,
+                    check_storage_writable, classify_capture_failure,
+                    load_config, local_now,
                     local_today, probe_frame_count, record_capture_miss,
                     snapshots_dir, tzinfo_for, videos_dir)
 
@@ -583,6 +584,11 @@ def main():
     )
     log.info("ReoLapse capture v%s", APP_VERSION)
     cfg = load_config(args.config)
+
+    # Fail fast and loudly if the sandboxed service can't write to storage
+    # (typically: storage.root was changed without re-running upgrade.sh).
+    if not check_storage_writable(cfg["storage"]["root"], log):
+        sys.exit(1)
 
     if args.loop:
         loop(cfg, args.config)

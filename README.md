@@ -210,8 +210,8 @@ Open <http://localhost:8080>. Three services start: `capture` (continuous),
 ## Install on a Linux VM (systemd)
 
 For a Debian/Ubuntu host, the easy installer clones into `/opt/reolapse`, sets
-up the virtualenv, installs and enables the systemd units, and starts the web
-UI:
+up the virtualenv, creates a dedicated no-login `reolapse` service user,
+installs and enables the sandboxed systemd units, and starts the web UI:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/install.sh | bash
@@ -223,15 +223,23 @@ not as root. It stops short of capturing — you still fill in `config.yaml`
 and `.env` before starting the capture service; the script prints the exact
 next steps.
 
-For manual install steps, retargeting the systemd units to your user/path,
-the optional Config-page Restart button, and env-var install options, see the
+The code stays owned by you; the services run as `reolapse` (own data folder,
+no shell, no sudo) inside a systemd sandbox, and you edit `config.yaml` and
+`.env` as yourself without sudo. The Config page's Restart button works
+without any sudo rule. Details: the wiki's Security page.
+
+For manual install steps, the service user and file ownership, the Restart
+button's systemd path unit, and env-var install options, see the
 [Installation](https://github.com/SeriesOfTubez/reolapse/wiki/Installation)
 wiki page.
 
 ## Upgrading
 
-Upgrades only touch code — `config.yaml`, `.env`, and `data/` are never
-touched.
+Upgrades only touch code — the contents of `config.yaml`, `.env`, and `data/`
+are never touched. The first upgrade from an older install also migrates it to
+the dedicated `reolapse` service user (it prints every ownership and unit change
+it makes, and a second run changes nothing). If you change `storage.root`
+later, re-run the upgrade so the sandbox allows the new path.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/upgrade.sh | bash
