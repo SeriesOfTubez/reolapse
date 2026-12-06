@@ -70,10 +70,12 @@ through a bundled single-page web app.
   playback-speed controls and downloads. Range requests supported for seeking.
   Daily/event videos are grouped into a collapsible year/month tree once
   there are enough of them to need one.
-- **Accent color.** Pick from four preset colors (`webapp.accent_color`) —
-  indigo (default), blue, violet, orchid. Each is far enough in hue from the
-  status colors (red, yellow, green, cyan) that an accent is never mistaken for
-  a warning. The old names (amber, green, red, yellow, purple) still load.
+- **Accent color.** Pick from nine preset colors (`webapp.accent_color`) —
+  indigo (default), rose, tangerine, lime, teal, blue, violet, orchid, or a
+  neutral graphite. Each is at least 25° of hue from the status colors (red,
+  yellow, green, cyan), so an accent is not mistaken for a warning. The old
+  names still load as the nearest new color (amber and red → tangerine,
+  yellow → lime, green → teal, purple → violet).
 - **Config page.** Edit `config.yaml` from the browser — every setting except
   secrets, which stay read-only and env-var-only. Includes network discovery
   to find Reolink cameras/NVRs on your LAN. See

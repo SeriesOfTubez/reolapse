@@ -212,7 +212,7 @@ test.describe("migrateConfig", () => {
   });
 
   test("legacy accent names are rewritten to the new ones; new names and absence untouched", () => {
-    for (const [from, to] of [["amber", "indigo"], ["purple", "violet"], ["red", "indigo"]]) {
+    for (const [from, to] of [["amber", "tangerine"], ["purple", "violet"], ["red", "tangerine"], ["green", "teal"], ["yellow", "lime"]]) {
       const cfg = sampleConfig(); cfg.webapp.accent_color = from;
       assert.equal(M.migrateConfig(cfg).webapp.accent_color, to, from);
     }
@@ -224,16 +224,17 @@ test.describe("migrateConfig", () => {
 });
 
 test.describe("accent map", () => {
-  test("the four current accents map to themselves", () => {
-    assert.deepEqual(Object.keys(M.ACCENT_HEX).sort(), ["blue", "indigo", "orchid", "violet"]);
+  test("the nine current accents map to themselves", () => {
+    assert.deepEqual(Object.keys(M.ACCENT_HEX).sort(),
+      ["blue", "graphite", "indigo", "lime", "orchid", "rose", "tangerine", "teal", "violet"]);
     for (const name of Object.keys(M.ACCENT_HEX)) assert.equal(M.resolveAccent(name), name);
   });
 
   test("legacy names map as designed", () => {
     assert.deepEqual(M.LEGACY_ACCENTS, {
-      purple: "violet", amber: "indigo", green: "indigo", red: "indigo", yellow: "indigo"});
+      purple: "violet", amber: "tangerine", green: "teal", red: "tangerine", yellow: "lime"});
     assert.equal(M.resolveAccent("purple"), "violet");
-    assert.equal(M.resolveAccent("amber"), "indigo");
+    assert.equal(M.resolveAccent("amber"), "tangerine");
   });
 
   test("unknown, missing and inherited-property names fall back to the default", () => {

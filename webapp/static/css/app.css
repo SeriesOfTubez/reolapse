@@ -26,7 +26,7 @@
 /* ---------------------------------------------------------------- tokens */
 :root {
   /* Semantic colours. Fixed: an accent is only allowed if its OKLCH hue is at
-     least 40 degrees from every one of these (see the accent blocks below). */
+     least 25 degrees from every one of these (see the accent blocks below). */
   --danger: #e5534b;
   --warning: #e0b23a;
   --success: #4caf7d;
@@ -101,7 +101,39 @@
    primary/link h/s/l are the same colour in HSL; the scheme hue tints Bulma's
    own greys. Add an accent here AND to ACCENT_COLORS (webapp/app.py) and
    ACCENT_HEX (js/model.js); a test fails if the three disagree or if the
-   accent lands within 40 degrees of a semantic colour. */
+   accent lands within 25 degrees of a semantic colour. */
+:root[data-theme="dark"][data-accent="rose"] {
+  --hue: 339;
+  --accent: #ee79a1;
+  --accent-on: #160d11;
+  --accent-quiet: rgba(238, 121, 161, 0.16);
+  --bulma-primary-h: 339.5deg; --bulma-primary-s: 77.5%; --bulma-primary-l: 70.4%;
+  --bulma-link-h: 339.5deg; --bulma-link-s: 77.5%; --bulma-link-l: 70.4%;
+}
+:root[data-theme="dark"][data-accent="tangerine"] {
+  --hue: 27;
+  --accent: #f0954c;
+  --accent-on: #160f0a;
+  --accent-quiet: rgba(240, 149, 76, 0.16);
+  --bulma-primary-h: 26.7deg; --bulma-primary-s: 84.5%; --bulma-primary-l: 62.0%;
+  --bulma-link-h: 26.7deg; --bulma-link-s: 84.5%; --bulma-link-l: 62.0%;
+}
+:root[data-theme="dark"][data-accent="lime"] {
+  --hue: 78;
+  --accent: #aace59;
+  --accent-on: #10140a;
+  --accent-quiet: rgba(170, 206, 89, 0.16);
+  --bulma-primary-h: 78.5deg; --bulma-primary-s: 54.4%; --bulma-primary-l: 57.8%;
+  --bulma-link-h: 78.5deg; --bulma-link-s: 54.4%; --bulma-link-l: 57.8%;
+}
+:root[data-theme="dark"][data-accent="teal"] {
+  --hue: 175;
+  --accent: #39c9bc;
+  --accent-on: #0a1413;
+  --accent-quiet: rgba(57, 201, 188, 0.16);
+  --bulma-primary-h: 174.6deg; --bulma-primary-s: 57.1%; --bulma-primary-l: 50.6%;
+  --bulma-link-h: 174.6deg; --bulma-link-s: 57.1%; --bulma-link-l: 50.6%;
+}
 :root[data-theme="dark"][data-accent="blue"] {
   --hue: 215;
   --accent: #5b9cf5;
@@ -133,6 +165,14 @@
   --accent-quiet: rgba(214, 139, 232, 0.16);
   --bulma-primary-h: 288.4deg; --bulma-primary-s: 66.9%; --bulma-primary-l: 72.7%;
   --bulma-link-h: 288.4deg; --bulma-link-s: 66.9%; --bulma-link-l: 72.7%;
+}
+:root[data-theme="dark"][data-accent="graphite"] {
+  --hue: 222;
+  --accent: #c9ccd3;
+  --accent-on: #0f1117;
+  --accent-quiet: rgba(201, 204, 211, 0.16);
+  --bulma-primary-h: 222.0deg; --bulma-primary-s: 10.2%; --bulma-primary-l: 80.8%;
+  --bulma-link-h: 222.0deg; --bulma-link-s: 10.2%; --bulma-link-l: 80.8%;
 }
 
 /* Bulma's scheme, mapped onto the tokens above, plus the semantic colours as

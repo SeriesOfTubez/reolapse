@@ -63,25 +63,30 @@ MQTT_SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
 # Selectable accent colours: name -> hex. The CSS carries the full palette
 # (webapp/static/css/app.css, one [data-accent="<name>"] block each); this
 # table names the valid choices and a test keeps the hexes in step. An accent
-# is only offered if its OKLCH hue sits at least 40 degrees from every
+# is only offered if its OKLCH hue sits at least 25 degrees from every
 # semantic colour (danger/warning/success/info), so an accent can never be
 # mistaken for a status.
 ACCENT_COLORS = {
-    "blue":   "#5b9cf5",
-    "indigo": "#7c8cf8",
-    "violet": "#a78bfa",
-    "orchid": "#d68be8",
+    "rose":      "#ee79a1",
+    "tangerine": "#f0954c",
+    "lime":      "#aace59",
+    "teal":      "#39c9bc",
+    "blue":      "#5b9cf5",
+    "indigo":    "#7c8cf8",
+    "violet":    "#a78bfa",
+    "orchid":    "#d68be8",
+    "graphite":  "#c9ccd3",  # neutral: no hue, so never read as a status
 }
 DEFAULT_ACCENT = "indigo"
 # Names from before the palette changed. A config.yaml that still says
 # "amber" keeps loading and validating; it is shown (and served) as the
 # mapped colour, and the next save from the Config page writes the new name.
-LEGACY_ACCENTS = {
+LEGACY_ACCENTS = {   # each old name -> the current accent nearest in hue
     "purple": "violet",
-    "amber": "indigo",
-    "green": "indigo",
-    "red": "indigo",
-    "yellow": "indigo",
+    "amber": "tangerine",
+    "red": "tangerine",
+    "yellow": "lime",
+    "green": "teal",
 }
 
 

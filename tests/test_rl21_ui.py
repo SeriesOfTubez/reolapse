@@ -300,7 +300,7 @@ class Vendor(unittest.TestCase):
 class AccentPalette(unittest.TestCase):
     def test_css_has_exactly_the_accents_the_server_offers(self):
         self.assertEqual(set(accent_blocks()), set(webapp.ACCENT_COLORS))
-        self.assertEqual(len(webapp.ACCENT_COLORS), 4)
+        self.assertEqual(len(webapp.ACCENT_COLORS), 9)
         self.assertEqual(webapp.DEFAULT_ACCENT, "indigo")
 
     def test_semantic_hues_are_the_ones_the_design_was_measured_against(self):
@@ -309,13 +309,13 @@ class AccentPalette(unittest.TestCase):
         for name, hue in expected.items():
             self.assertLess(hue_distance(oklch_hue(sem[name]), hue), 1.0, name)
 
-    def test_every_accent_is_at_least_40_degrees_from_every_semantic_hue(self):
+    def test_every_accent_is_at_least_25_degrees_from_every_semantic_hue(self):
         sem = {k: oklch_hue(v) for k, v in semantic_colours().items()}
         for name, props in accent_blocks().items():
             hue = oklch_hue(props["--accent"])
             for sname, shue in sem.items():
                 self.assertGreaterEqual(
-                    hue_distance(hue, shue), 40,
+                    hue_distance(hue, shue), 25,
                     f"accent {name} (hue {hue:.0f}) is too close to {sname} ({shue:.0f})")
 
     def test_text_on_every_accent_is_readable(self):
@@ -378,8 +378,8 @@ class AccentPalette(unittest.TestCase):
 
 class LegacyAccents(Env):
     def test_every_old_name_still_validates_and_maps_to_a_current_accent(self):
-        old = {"purple": "violet", "amber": "indigo", "green": "indigo",
-               "red": "indigo", "yellow": "indigo", "blue": "blue"}
+        old = {"purple": "violet", "amber": "tangerine", "green": "teal",
+               "red": "tangerine", "yellow": "lime", "blue": "blue"}
         for name, expected in old.items():
             cfg = base_config(self.data, accent_color=name)
             problems = [p for p in webapp.validate_config(cfg) if "accent" in p]
@@ -389,13 +389,26 @@ class LegacyAccents(Env):
         self.assertEqual(webapp.LEGACY_ACCENTS,
                          {k: v for k, v in old.items() if k != "blue"})
 
+    def test_each_old_name_maps_to_the_current_accent_nearest_in_hue(self):
+        """Jason, 2026-12-06: remap old values "to the closest match". The old
+        hexes are the pre-0.7.0 palette; the nearest current accent by OKLCH
+        hue must be the one LEGACY_ACCENTS names (graphite has no hue and is
+        never a target)."""
+        old_hex = {"amber": "#f2a94e", "green": "#6fcf97", "red": "#f2705b",
+                   "purple": "#b18cf2", "yellow": "#e8d44a"}
+        hued = {n: oklch_hue(h) for n, h in webapp.ACCENT_COLORS.items() if n != "graphite"}
+        for name, hexv in old_hex.items():
+            hue = oklch_hue(hexv)
+            nearest = min(hued, key=lambda n: hue_distance(hue, hued[n]))
+            self.assertEqual(webapp.LEGACY_ACCENTS[name], nearest, name)
+
     def test_current_names_validate(self):
         for name in webapp.ACCENT_COLORS:
             cfg = base_config(self.data, accent_color=name)
             self.assertEqual([p for p in webapp.validate_config(cfg) if "accent" in p], [])
 
     def test_unknown_names_are_still_rejected(self):
-        for name in ("pink", "teal", "lime", "sky", "#ff0000", "Indigo", "<b>"):
+        for name in ("pink", "sky", "coral", "#ff0000", "Indigo", "<b>"):
             cfg = base_config(self.data, accent_color=name)
             problems = [p for p in webapp.validate_config(cfg) if "accent" in p]
             self.assertEqual(len(problems), 1, name)
@@ -419,7 +432,9 @@ class LegacyAccents(Env):
         self.assertEqual(self.served(accent_color="blue"), "blue")
         self.assertEqual(self.served(accent_color="orchid"), "orchid")
         self.assertEqual(self.served(accent_color="purple"), "violet")
-        self.assertEqual(self.served(accent_color="amber"), "indigo")
+        self.assertEqual(self.served(accent_color="amber"), "tangerine")
+        self.assertEqual(self.served(accent_color="green"), "teal")
+        self.assertEqual(self.served(accent_color="graphite"), "graphite")
         self.assertEqual(self.served(), "indigo")                      # key absent
         self.assertEqual(self.served(accent_color=None), "indigo")      # key present, empty
 

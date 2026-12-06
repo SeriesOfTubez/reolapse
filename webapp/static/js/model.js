@@ -50,11 +50,13 @@
   // Must agree with ACCENT_COLORS / LEGACY_ACCENTS in webapp/app.py and the
   // [data-accent] blocks in css/app.css (tests/test_rl21_ui.py checks all three).
   const ACCENT_HEX = {
+    rose: "#ee79a1", tangerine: "#f0954c", lime: "#aace59", teal: "#39c9bc",
     blue: "#5b9cf5", indigo: "#7c8cf8", violet: "#a78bfa", orchid: "#d68be8",
+    graphite: "#c9ccd3",
   };
   const DEFAULT_ACCENT = "indigo";
   const LEGACY_ACCENTS = {
-    purple: "violet", amber: "indigo", green: "indigo", red: "indigo", yellow: "indigo",
+    purple: "violet", amber: "tangerine", red: "tangerine", yellow: "lime", green: "teal",
   };
 
   function resolveAccent(name) {
