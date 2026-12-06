@@ -1825,6 +1825,7 @@ async function renderConfig() {
   state.passwordVars = data.password_vars || [];
   state.mqttPasswordVars = data.mqtt_password_vars || [];
   state.detectedTimezone = data.detected_timezone || null;
+  state.webappLimits = data.webapp_limits || {};
   renderConfigForm(area);
 }
 
@@ -1952,6 +1953,25 @@ function numberField(path, opts) {
   if (opts.max != null) input.max = opts.max;
   input.value = cfgGet(path, opts.default != null ? opts.default : 0);
   input.oninput = () => cfgSet(path, input.value === "" ? null : parseFloat(input.value));
+  return input;
+}
+
+// Whole-number setting whose range comes from the server (webapp_limits).
+// Empty removes the key so the setting falls back to its default; anything
+// else is sent as typed (no rounding or clamping) and the server rejects a
+// bad value with its own message.
+function intField(path, limits) {
+  limits = limits || {};
+  const input = document.createElement("input");
+  input.type = "number";
+  input.step = 1;
+  if (limits.min != null) input.min = limits.min;
+  if (limits.max != null) input.max = limits.max;
+  input.value = cfgGet(path, limits.default != null ? limits.default : "");
+  input.oninput = () => {
+    if (input.value === "") cfgDelete(path);
+    else cfgSet(path, Number(input.value));
+  };
   return input;
 }
 
@@ -3310,12 +3330,64 @@ function buildWebappSection() {
   const sec = document.createElement("div");
   sec.className = "cfg-section";
   sec.innerHTML = `<h3>Web UI</h3>`;
-  sec.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
+  const lim = key => (state.webappLimits || {})[key] || {};
+  const range = key => {
+    const l = lim(key);
+    return l.min != null && l.max != null ? `${l.min}\u2013${l.max}` : "";
+  };
+  const restartNote = "<strong>Needs a web restart</strong>";
+
+  const server = document.createElement("div");
+  server.className = "cfg-subsection";
+  server.innerHTML = `<h4>Server</h4>`;
+  server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
     + "interface, making it reachable from other devices on your network — use 127.0.0.1 to restrict it to "
     + "this machine only. Takes effect on restart (see Restart services below).",
     textField("webapp.host", {default: "0.0.0.0"})));
-  sec.appendChild(fieldRow("Port", "TCP port this web UI listens on. Takes effect on restart (see Restart "
+  server.appendChild(fieldRow("Port", "TCP port this web UI listens on. Takes effect on restart (see Restart "
     + "services below).", numberField("webapp.port", {default: 8080})));
+  server.appendChild(fieldRow("Workers", `Gunicorn worker processes (${range("workers")}). ${restartNote}: `
+    + "use Restart services below on a systemd install, or restart the web container on Docker.",
+    intField("webapp.workers", lim("workers"))));
+  server.appendChild(fieldRow("Threads per worker", `Requests each worker handles at once `
+    + `(${range("threads")}). ${restartNote} (see Workers).`,
+    intField("webapp.threads", lim("threads"))));
+  sec.appendChild(server);
+
+  const signin = document.createElement("div");
+  signin.className = "cfg-subsection";
+  signin.innerHTML = `<h4>Sign-in</h4>
+    <div class="cfg-hint-block">Only used when a Config passcode is set.</div>`;
+  signin.appendChild(fieldRow("Session length (hours)", `How long a sign-in lasts, in hours `
+    + `(${range("session_hours")}). Applies to new sign-ins; existing ones keep the length they started with.`,
+    intField("webapp.session_hours", lim("session_hours"))));
+  signin.appendChild(fieldRow("Failed sign-ins before lockout", `Wrong passcodes allowed within the window `
+    + `before sign-in locks (${range("login_max_failures")}). Applies as soon as you save. `
+    + "The lockout can't be turned off.",
+    intField("webapp.login_max_failures", lim("login_max_failures"))));
+  signin.appendChild(fieldRow("Lockout window (seconds)", `How far back failed sign-ins are counted, in `
+    + `seconds (${range("login_window_seconds")}). Applies as soon as you save.`,
+    intField("webapp.login_window_seconds", lim("login_window_seconds"))));
+  const summary = document.createElement("div");
+  summary.className = "cfg-hint-block";
+  summary.style.marginTop = "8px";
+  const fmtSeconds = n => {
+    if (n % 3600 === 0) return `${n / 3600} ${n === 3600 ? "hour" : "hours"}`;
+    if (n % 60 === 0) return `${n / 60} ${n === 60 ? "minute" : "minutes"}`;
+    return `${n} ${n === 1 ? "second" : "seconds"}`;
+  };
+  const updateSummary = () => {
+    const max = cfgGet("webapp.login_max_failures", lim("login_max_failures").default);
+    const win = cfgGet("webapp.login_window_seconds", lim("login_window_seconds").default);
+    summary.innerHTML = Number.isInteger(max) && Number.isInteger(win) && max > 0 && win > 0
+      ? `Sign-in locks after <strong>${max}</strong> wrong ${max === 1 ? "passcode" : "passcodes"} within `
+        + `<strong>${fmtSeconds(win)}</strong>.`
+      : "";
+  };
+  signin.addEventListener("input", updateSummary);
+  updateSummary();
+  signin.appendChild(summary);
+  sec.appendChild(signin);
 
   const colorRow = document.createElement("div");
   colorRow.className = "cfg-row cfg-row-col";
@@ -3346,8 +3418,8 @@ function buildWebappSection() {
   const hint = document.createElement("div");
   hint.className = "cfg-hint-block";
   hint.style.marginTop = "8px";
-  hint.textContent = "Accent color applies on next page load after saving. "
-    + "Everything else needs a service restart to take effect.";
+  hint.textContent = "Accent color applies on next page load after saving. Sign-in settings apply as soon "
+    + "as you save (session length, to new sign-ins). Host, port, workers and threads need a web restart.";
   sec.appendChild(hint);
 
   return sec;

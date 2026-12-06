@@ -40,9 +40,9 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `events_video.retention_days` | Delete an event clip this many days after its date; `0` = forever |
 | `mqtt.*` | Optional, off by default: publish status to Home Assistant over MQTT (`enabled`, `host`, `port`, `username`, `password` as a `${VAR}`, `tls`, `tls_ca`, `node_id`, `discovery_prefix`, `base_url`, `publish_interval_seconds`). Read-only; runs in the capture service, so changes need a capture restart — see [Home Assistant (MQTT)](Home-Assistant) |
 | `webapp.accent_color` | UI accent color: `amber` (default), `green`, `blue`, `red`, `purple`, `yellow` |
-| `webapp.workers` / `webapp.threads` | Gunicorn worker processes (default `2`, 1-16) and threads per worker (default `8`, 1-64). Restart the web service to apply. Not on the Config page yet |
-| `webapp.session_hours` | How long a login lasts (default `12`, 1-720). Applies to new logins |
-| `webapp.login_max_failures` / `webapp.login_window_seconds` | The login lockout: this many failed attempts (default `10`, 1-100) within this many seconds (default `300`, 30-86400) lock the login out until the window passes. Applies immediately. The lockout can't be turned off |
+| `webapp.workers` / `webapp.threads` | Gunicorn worker processes (default `2`, 1-16) and threads per worker (default `8`, 1-64). Restart the web service to apply. On the Config page (Web UI section) |
+| `webapp.session_hours` | How long a login lasts (default `12`, 1-720). Applies to new logins. On the Config page (Web UI section) |
+| `webapp.login_max_failures` / `webapp.login_window_seconds` | The login lockout: this many failed attempts (default `10`, 1-100) within this many seconds (default `300`, 30-86400) lock the login out until the window passes. Applies immediately. The lockout can't be turned off. On the Config page (Web UI section) |
 
 See the inline comments in `config.example.yaml` for the full reference.
 
