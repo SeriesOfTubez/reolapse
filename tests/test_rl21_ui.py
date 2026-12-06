@@ -17,6 +17,7 @@ import re
 import sys
 import tempfile
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path
 from unittest import mock
 
@@ -193,15 +194,53 @@ class SecurityHeaders(Env):
         self.assertEqual(webapp.SECURITY_HEADERS["Content-Security-Policy"], EXPECTED_CSP)
 
 
+
+class _ScriptCollector(HTMLParser):
+    """Collects every <script> with its attributes and body. A real HTML parser,
+    so `</script >` and other end-tag spellings browsers accept are handled."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.scripts, self._cur = [], None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "script":
+            self._cur = [dict(attrs), ""]
+
+    def handle_data(self, data):
+        if self._cur is not None:
+            self._cur[1] += data
+
+    def handle_endtag(self, tag):
+        if tag == "script" and self._cur is not None:
+            self.scripts.append(tuple(self._cur))
+            self._cur = None
+
+    def close(self):
+        super().close()
+        if self._cur is not None:          # unterminated <script>: still count it
+            self.scripts.append(tuple(self._cur))
+            self._cur = None
+
+
+def _scripts(html):
+    p = _ScriptCollector()
+    p.feed(html)
+    p.close()
+    return p.scripts
+
+
 # ============================================================ no inline code
 
 class NoInlineCode(Env):
     def test_index_html_is_markup_only(self):
         html = INDEX.read_text(encoding="utf-8")
         self.assertNotIn("<style", html)
-        for m in re.finditer(r"<script\b([^>]*)>(.*?)</script>", html, flags=re.S | re.I):
-            self.assertEqual(m.group(2).strip(), "", "inline script body")
-            self.assertIn("src=", m.group(1))
+        scripts = _scripts(html)
+        self.assertEqual(len(scripts), 2)   # model.js + app.js; proves the parser saw them
+        for attrs, body in scripts:
+            self.assertEqual(body.strip(), "", "inline script body")
+            self.assertTrue(attrs.get("src"), "script without src")
         self.assertNotRegex(html, r"\sstyle\s*=")
         self.assertNotRegex(html, r"\son[a-z]+\s*=", "inline event handler")
         self.assertNotIn("javascript:", html.lower())
