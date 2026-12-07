@@ -458,30 +458,30 @@
   tag("now", ["webapp.accent_color", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:687", "daily_video.crf": "build_timelapse.py:687",
-    "daily_video.deflicker_size": "build_timelapse.py:688",
-    "daily_video.max_height": "build_timelapse.py:689",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:446",
-    "daily_video.preset": "build_timelapse.py:691",
+    "daily_video.fps": "build_timelapse.py:709", "daily_video.crf": "build_timelapse.py:709",
+    "daily_video.deflicker_size": "build_timelapse.py:710",
+    "daily_video.max_height": "build_timelapse.py:711",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:463",
+    "daily_video.preset": "build_timelapse.py:713",
     "daily_video.include_events": "common.py:372",
-    "daily_video.retention_days": "build_timelapse.py:720",
+    "daily_video.retention_days": "build_timelapse.py:742",
     "cameras.*.include_events_in_daily": "common.py:370",
-    "yearly.fps": "build_timelapse.py:1070", "yearly.crf": "build_timelapse.py:1070",
-    "yearly.deflicker_size": "build_timelapse.py:1071", "yearly.preset": "build_timelapse.py:1074",
-    "yearly.min_days_before_render": "build_timelapse.py:1049",
-    "yearly.archive_frames_per_day": "build_timelapse.py:488",
-    "yearly.video_frames_per_day": "build_timelapse.py:526",
-    "yearly.video_window": "build_timelapse.py:525",
-    "yearly.retention_years": "build_timelapse.py:745",
-    "events_video.tags": "build_timelapse.py:961",
+    "yearly.fps": "build_timelapse.py:1103", "yearly.crf": "build_timelapse.py:1103",
+    "yearly.deflicker_size": "build_timelapse.py:1104", "yearly.preset": "build_timelapse.py:1107",
+    "yearly.min_days_before_render": "build_timelapse.py:1082",
+    "yearly.archive_frames_per_day": "build_timelapse.py:505",
+    "yearly.video_frames_per_day": "build_timelapse.py:543",
+    "yearly.video_window": "build_timelapse.py:542",
+    "yearly.retention_years": "build_timelapse.py:767",
+    "events_video.tags": "build_timelapse.py:983",
     "events_video.min_seconds": "common.py:396",
     "events_video.gap_minutes": "common.py:427",
-    "events_video.fps": "build_timelapse.py:993", "events_video.crf": "build_timelapse.py:993",
-    "events_video.deflicker_size": "build_timelapse.py:974",
-    "events_video.preset": "build_timelapse.py:1000",
-    "events_video.retention_days": "build_timelapse.py:768",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:230",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1148",
+    "events_video.fps": "build_timelapse.py:1015", "events_video.crf": "build_timelapse.py:1015",
+    "events_video.deflicker_size": "build_timelapse.py:996",
+    "events_video.preset": "build_timelapse.py:1022",
+    "events_video.retention_days": "build_timelapse.py:790",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:247",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:1181",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -513,6 +513,32 @@
               title: `Takes effect after the ${e.service} service restarts.`};
     }
     return null;
+  }
+
+  // Section-level tag: when most of a section's settings apply at the next
+  // build (Video, in practice), one "Next build" tag on the section heading
+  // replaces the same tag on every field, and only the fields that differ keep
+  // one of their own: "Applies now" for a live setting, the restart tag as
+  // before. Elsewhere the per-field tags are unchanged. `paths` are the
+  // section's field paths; returns {heading: tag|null, fieldTag(path): tag|null}.
+  const NOW_TAG = {kind: "now", text: "Applies now", title: "Takes effect as soon as you save."};
+  const SECTION_TAG_MIN_FIELDS = 3;
+  function sectionTagPlan(paths) {
+    const list = paths || [];
+    const build = list.filter(p => { const t = appliesTag(p); return t && t.kind === "build"; }).length;
+    const hoist = list.length >= SECTION_TAG_MIN_FIELDS && build * 2 > list.length;
+    const heading = hoist ? appliesTag(list.find(p => { const t = appliesTag(p); return t && t.kind === "build"; })) : null;
+    return {
+      heading,
+      fieldTag(path) {
+        const own = appliesTag(path);
+        if (!heading) return own;
+        if (own && own.kind === "build") return null;           // said once, on the heading
+        if (own) return own;                                    // a restart
+        const e = appliesFor(path);
+        return e && e.when === "now" ? NOW_TAG : null;          // live: say so, or it reads as build
+      },
+    };
   }
 
   // Leaf paths that differ between a snapshot (JSON string) and a config, like
@@ -637,6 +663,7 @@
 
   // ---- Header navigation (D9, P3-6) -----------------------------------------
   const NAV_ITEMS = [
+    {type: "home", label: "Home"},
     {type: "daily", label: "Daily"},
     {type: "yearly", label: "Yearly"},
     {type: "events", label: "Events"},
@@ -647,6 +674,226 @@
   ];
   const VIDEO_VIEWS = ["daily", "yearly", "events"];
   function isVideoView(type) { return VIDEO_VIEWS.includes(type); }
+
+
+  // ---- Home dashboard (RL-24) ---------------------------------------------
+  // First-slice thresholds; RL-28 promotes them to settings.
+  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90};
+  // A camera's badge shows "Gap today" once its longest gap passes this: at
+  // least 5 minutes, and at least three of its own intervals.
+  const GAP_BADGE_SECONDS = 300;
+  const HOME_POLL_MS = 60000;
+
+  // One camera's state from /api/availability: `latest` is its entry in the
+  // payload's `latest` map (frame, age_seconds, in_window, interval_seconds)
+  // and `today` its row in days[0] (longest_gap_seconds).
+  //   offline  no frame for more than 3 intervals while it should be capturing
+  //   idle     outside its capture window (a daylight camera at night is not offline)
+  //   none     no frame on disk at all
+  //   gap      capturing, but today had a gap worth a badge
+  //   online   otherwise
+  function cameraState(latest, today) {
+    const l = latest || {};
+    if (l.age_seconds == null) return l.in_window === false ? "idle" : "none";
+    const interval = Number(l.interval_seconds) > 0 ? Number(l.interval_seconds) : 60;
+    if (l.in_window !== false && l.age_seconds > ATTENTION.offlineIntervals * interval) return "offline";
+    if (l.in_window === false) return "idle";
+    const longest = Number((today || {}).longest_gap_seconds) || 0;
+    if (longest >= Math.max(GAP_BADGE_SECONDS, 3 * interval)) return "gap";
+    return "online";
+  }
+
+  const CAMERA_STATE_LABELS = {online: "Online", idle: "Idle", gap: "Gap today",
+                               offline: "Offline", none: "No frames"};
+  // The badge colour for each state: neutral, success, warning or danger only.
+  const CAMERA_STATE_TONES = {online: "success", idle: "neutral", gap: "warning",
+                              offline: "danger", none: "neutral"};
+
+  // Day-bar level for the 14-day strip: the same cut-offs as Capture health.
+  function dayLevel(pct) {
+    if (pct == null) return "none";
+    return pct < 80 ? "bad" : pct < 98 ? "warn" : "ok";
+  }
+
+  // "3 s ago" / "5 min ago" / "2 h ago" / "3 d ago"
+  function ageLabel(seconds) {
+    if (seconds == null || !Number.isFinite(seconds)) return "";
+    const s = Math.max(0, Math.round(seconds));
+    if (s < 90) return `${s} s ago`;
+    if (s < 5400) return `${Math.round(s / 60)} min ago`;
+    if (s < 129600) return `${Math.round(s / 3600)} h ago`;
+    return `${Math.round(s / 86400)} d ago`;
+  }
+
+  // "12 s" / "4 min" / "1.5 h"
+  function lengthLabel(seconds) {
+    if (seconds == null || !Number.isFinite(seconds)) return "\u2014";
+    if (seconds < 90) return `${Math.round(seconds)} s`;
+    if (seconds < 5400) return `${Math.round(seconds / 60)} min`;
+    return `${(seconds / 3600).toFixed(1)} h`;
+  }
+
+  // "2026-12-06 00:12:01" (the history's local time) or an ISO string with an
+  // offset (a video's built_at) -> epoch ms. NaN when it is neither.
+  function parseWhen(text) {
+    if (typeof text !== "string") return NaN;
+    return Date.parse(/^\d{4}-\d{2}-\d{2} \d/.test(text) ? text.replace(" ", "T") : text);
+  }
+
+  // "Today 00:12" / "Yesterday 00:10" / "Dec 3 00:10", in the browser's local time.
+  function builtLabel(epochMs, nowMs) {
+    if (!Number.isFinite(epochMs)) return "\u2014";
+    const d = new Date(epochMs), now = new Date(nowMs);
+    const day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((day(now) - day(d)) / 86400000);
+    const clock = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+    if (diff === 0) return `Today ${clock}`;
+    if (diff === 1) return `Yesterday ${clock}`;
+    return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()} ${clock}`;
+  }
+
+  // Everything on Home that needs a person to look, worst first. `input`:
+  //   cameras [{name, latest, today}]   buildStatus (/api/build-status)
+  //   storage (/api/storage)
+  // Each item: {key, severity "danger"|"warning", text, action} where action is
+  // the page that explains it: "cameras", "storage" or "build-failure".
+  function attentionItems(input) {
+    const items = [];
+    const cams = (input && input.cameras) || [];
+    cams.forEach(c => {
+      if (cameraState(c.latest, c.today) === "offline") {
+        const l = c.latest || {};
+        items.push({key: `offline:${c.name}`, rank: 0, severity: "danger", action: "cameras",
+                    text: `${c.name} has sent no frame for ${ageLabel(l.age_seconds).replace(" ago", "")}`});
+      }
+    });
+    const used = Number((((input || {}).storage || {}).system || {}).disk_used_pct);
+    if (Number.isFinite(used) && used >= ATTENTION.diskPct) {
+      items.push({key: "disk", rank: 1, severity: "danger", action: "storage",
+                  text: `The disk is ${used}% full`});
+    }
+    const last = (((input || {}).buildStatus) || {}).last;
+    const running = (((input || {}).buildStatus) || {}).state === "running";
+    if (last && last.ok === false && !running) {
+      const kind = last.kind ? `${last.kind} ` : "";
+      items.push({key: "build", rank: 2, severity: "warning", action: "build-failure",
+                  text: `The last ${kind}build${last.label ? " (" + last.label + ")" : ""} failed`});
+    }
+    cams.forEach(c => {
+      const longest = Number((c.today || {}).longest_gap_seconds) || 0;
+      if (cameraState(c.latest, c.today) !== "offline" && longest >= ATTENTION.gapMinutes * 60) {
+        items.push({key: `gap:${c.name}`, rank: 3, severity: "warning", action: "cameras",
+                    text: `${c.name} had a ${Math.round(longest / 60)} min gap today`});
+      }
+    });
+    return items.sort((a, b) => a.rank - b.rank);
+  }
+
+  // "ok of total" figures for the four stat tiles. Missing data gives a tile
+  // with value "\u2014" and a neutral tone, never a made-up number.
+  function homeTiles(d) {
+    const cams = (d && d.cameras) || null;           // [{name, latest, today}] or null
+    const tiles = [];
+
+    if (cams) {
+      const states = cams.map(c => cameraState(c.latest, c.today));
+      const online = states.filter(s => s !== "offline" && s !== "none").length;
+      const ages = cams.map(c => (c.latest || {}).age_seconds).filter(a => a != null);
+      tiles.push({key: "cameras", label: "Cameras online", value: `${online} of ${cams.length}`,
+        sub: ages.length ? `Last frame ${ageLabel(Math.min(...ages))}` : "No frames yet",
+        pct: cams.length ? 100 * online / cams.length : null,
+        tone: !cams.length ? "neutral" : online === cams.length ? "success"
+              : online === 0 ? "danger" : "warning"});
+      let got = 0, want = 0;
+      cams.forEach(c => {
+        const t = c.today || {};
+        // Burst frames can push captured past expected: count at most what was due.
+        if (t.captured != null && t.expected > 0) { got += Math.min(t.captured, t.expected); want += t.expected; }
+      });
+      const pct = want ? Math.min(100, Math.round(1000 * got / want) / 10) : null;
+      tiles.push({key: "captured", label: "Captured today", value: pct == null ? "\u2014" : `${pct}%`,
+        sub: want ? `${got.toLocaleString("en-US")} of ${want.toLocaleString("en-US")} frames` : "Nothing scheduled yet",
+        pct, tone: pct == null ? "neutral" : pct >= 98 ? "success" : pct >= 80 ? "warning" : "danger"});
+    } else {
+      tiles.push({key: "cameras", label: "Cameras online", value: null});
+      tiles.push({key: "captured", label: "Captured today", value: null});
+    }
+
+    const sys = d && d.storage ? (d.storage.system || {}) : null;
+    if (sys) {
+      const used = Number(sys.disk_used_pct);
+      tiles.push(Number.isFinite(used)
+        ? {key: "disk", label: "Disk", value: `${used}%`,
+           sub: `${sys.disk_free_gb} GB free of ${sys.disk_total_gb} GB`, pct: used,
+           tone: used >= ATTENTION.diskPct ? "danger" : used >= 80 ? "warning" : "success"}
+        : {key: "disk", label: "Disk", value: "\u2014", sub: "No storage stats yet", pct: null, tone: "neutral"});
+    } else {
+      tiles.push({key: "disk", label: "Disk", value: null});
+    }
+
+    if (d && d.builds) {
+      const total = d.builds.built + d.builds.failed;
+      const last = (d.builds.builds || [])[0];
+      let sub = d.builds.recorded ? "No builds in 7 days" : "None recorded yet";
+      if (last) {
+        sub = `Last: ${last.kind}, ${lengthLabel(last.seconds)}${last.ok ? "" : ", failed"}`;
+      }
+      tiles.push({key: "builds", label: "Builds, last 7 days",
+        value: total ? `${d.builds.built} of ${total}` : "\u2014", sub,
+        pct: total ? 100 * d.builds.built / total : null,
+        tone: !total ? "neutral" : d.builds.failed === 0 ? "success"
+              : last && !last.ok ? "danger" : "warning"});
+    } else {
+      tiles.push({key: "builds", label: "Builds, last 7 days", value: null});
+    }
+    return tiles;
+  }
+
+  // The Latest builds table: the newest `limit` video files (by built_at), plus
+  // failed builds from the history that happened after the oldest of them, in
+  // time order, newest first. Failures are never counted against the limit:
+  // dropping one to make room would hide the thing that most needs a look.
+  function buildRows(videos, history, limit) {
+    const n = limit || 6;
+    const files = (videos || []).map(v => ({kind: "video", at: parseWhen(v.built_at), video: v}))
+      .filter(r => Number.isFinite(r.at))
+      .sort((a, b) => b.at - a.at).slice(0, n);
+    const since = files.length >= n ? files[files.length - 1].at : -Infinity;
+    const failed = (history || []).filter(b => b && b.ok === false)
+      .map(b => ({kind: "failed", at: parseWhen(b.finished_at), build: b}))
+      .filter(r => Number.isFinite(r.at) && r.at >= since);
+    return files.concat(failed).sort((a, b) => b.at - a.at);
+  }
+
+  // The next `n` days with anything expected, from /api/forecast's days.
+  function noteworthyDays(days, n) {
+    return (days || []).filter(d => d.events && d.events.length).slice(0, n || 4);
+  }
+
+  // The "when" half of the coming-up footer: "00:10", "when the night ends", or
+  // null when the server did not say.
+  function nextBuildLabel(schedule) {
+    if (!schedule) return null;
+    const total = Number(schedule.cameras) || 0, night = Number(schedule.night_cameras) || 0;
+    if (total > 0 && night === total) return "when the night ends";
+    if (!schedule.daily_build_at) return null;
+    return night > 0 ? `${schedule.daily_build_at} (night cameras: when the night ends)`
+                     : schedule.daily_build_at;
+  }
+
+  // Storage panel: the four parts of the stacked bar, each with its share of
+  // their sum. Zero-size parts stay in the list (the legend still names them).
+  function storageSegments(system) {
+    const s = system || {};
+    const parts = [
+      {key: "daily", label: "Daily videos", gb: Number(s.daily_video_gb_total) || 0},
+      {key: "yearly", label: "Yearly frames", gb: Number(s.yearly_frames_gb) || 0},
+      {key: "snapshots", label: "Snapshots", gb: Number(s.snapshots_gb) || 0},
+      {key: "events", label: "Event clips", gb: Number(s.events_gb_total) || 0},
+    ];
+    const total = parts.reduce((t, p) => t + p.gb, 0);
+    return parts.map(p => Object.assign({}, p, {pct: total ? 100 * p.gb / total : 0}));
+  }
 
   // ---- Forecast (P3-8) -----------------------------------------------------
   // "60% chance of rain": the APIs' number is the chance of precipitation; a
@@ -766,7 +1013,11 @@
     APPLIES, normalizePath, appliesFor, appliesTag, changedFields, classifyChanges,
     restartServices, restartCue, needsCaptureConfirm,
     CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
+    sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView,
+    ATTENTION, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
+    cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
+    attentionItems, homeTiles, buildRows, noteworthyDays, nextBuildLabel, storageSegments,
     chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,
     formatEventLabel,
     presetCurrentValues, matchPresetIndex,
