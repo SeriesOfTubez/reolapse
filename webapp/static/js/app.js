@@ -4,7 +4,7 @@ const M = window.ReoModel;
 
 let state = { videos: [], cameras: [], camera: null, type: "home", cfgConfirmSeq: 0,
               lastVideoView: "daily", before: "home", want: null, current: null,
-              videosLoaded: false,
+              videosLoaded: false, autoplay: false, wantExplicit: false,
               configSection: M.DEFAULT_SECTION, configCameraIndex: 0,
               cfgSnapshot: null };
 
@@ -203,6 +203,7 @@ async function load() {
   const data = await res.json();
   state.videos = data.videos;
   state.videosLoaded = true;
+  state.autoplay = data.autoplay === true;   // RL-31: re-read on every load
   if (data.version) {
     const v = document.getElementById("version");
     if (v) {
@@ -232,7 +233,7 @@ async function load() {
   // Home draws before this list arrives (and again each time a build finishes):
   // update its video-driven panels in place instead of rebuilding the page.
   if (state.type === "home" && homeMounted()) homeVideosChanged();
-  else refresh();
+  else refresh({keep: true});   // a refresh must not restart the video being watched
 }
 
 // --- Shared UI components ---
@@ -380,7 +381,7 @@ window.addEventListener("hashchange", async () => {
   }
 });
 
-function refresh() {
+function refresh(opts) {
   syncHash();
   const sidebar = document.getElementById("sidebar");
   if (state.type !== "config") {
@@ -397,7 +398,7 @@ function refresh() {
   else if (state.type === "cameras") renderAvailability();
   else if (state.type === "forecast") renderForecast();
   else if (state.type === "config") renderConfig();
-  else renderList();
+  else renderList(opts);
 }
 
 document.getElementById("types").addEventListener("click", async e => {
@@ -563,19 +564,24 @@ function makeVidItem(v) {
   const div = h("div", {class: "vid-item", title: v.label + ".mp4"},
     h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: shown})),
     h("span", {class: "size", text: `${v.size_mb} MB`}));
-  div.onclick = () => play(v, div);
+  div.onclick = () => play(v, div, {explicit: true});   // a click is always a choice to play
   div.dataset.label = v.label;
   return div;
 }
 
-function renderList() {
+// opts.keep: this is a refresh of the list (a build just finished), not an
+// opening. If the video being watched is still in it, leave the player alone
+// (no restart, no jump to the newest) and only redraw the list around it.
+function renderList(opts) {
   const list = state.videos.filter(v => v.camera === state.camera && v.type === state.type);
   const box = document.getElementById("sidebar");
   box.innerHTML = "";
   let firstEl = null;
   // A video the Home page asked for (a Play link): select it instead of the newest.
   const want = state.want;
+  const wantExplicit = state.wantExplicit;
   state.want = null;
+  state.wantExplicit = false;
 
   // Daily/event labels start with YYYY-MM-DD, so they group naturally by
   // year and month. Yearly labels are just a year - nothing to group.
@@ -610,19 +616,46 @@ function renderList() {
     });
   }
 
+  const cur = state.current;
+  // Kept only while the file is the same one: a rebuild of the video being
+  // watched replaces it under the player, whose next range request would read
+  // the new file at the old offsets. A changed entry opens normally instead.
+  const same = cur && list.find(v => v.label === cur.label);
+  const stillThere = cur && cur.camera === state.camera && cur.type === state.type
+    && same && same.built_at === cur.built_at && same.size_mb === cur.size_mb;
+  const keepEl = opts && opts.keep && !want && stillThere && document.querySelector("#player-area video")
+    && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === cur.label);
+  if (keepEl) {
+    keepEl.classList.add("active");
+    for (let d = keepEl.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+    return;
+  }
+
   if (list.length) {
-    let pick = list[0], pickEl = firstEl;
+    let pick = list[0], pickEl = firstEl, explicit = false;
+    // A refresh after the watched video was rebuilt: reopen that video (paused
+    // unless autoplay is on), not the newest.
+    const rebuiltEl = opts && opts.keep && !want && same && cur.camera === state.camera
+      && cur.type === state.type && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === cur.label);
+    if (rebuiltEl) {
+      pick = same;
+      pickEl = rebuiltEl;
+      for (let d = rebuiltEl.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+    }
     if (want) {
       const found = list.find(v => v.label === want);
       const el = found && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === want);
       if (found && el) {
         pick = found;
         pickEl = el;
+        explicit = wantExplicit;
         // Its month and year may be folded shut.
         for (let d = el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
       }
     }
-    play(pick, pickEl);
+    // No label asked for (Home's Yearly card): the newest, still a deliberate choice.
+    if (!want && wantExplicit) explicit = true;
+    play(pick, pickEl, {explicit});
     if (pickEl && want && pick.label === want) pickEl.scrollIntoView({block: "nearest"});
   } else {
     const area = document.getElementById("player-area");
@@ -634,13 +667,18 @@ function renderList() {
   }
 }
 
-function play(v, itemEl) {
+// opts.explicit: the person chose this video (list click, Home Play/card link).
+// Otherwise it is just the one a view opened with: it loads paused (first frame
+// and length only) unless the autoplay setting is on.
+function play(v, itemEl, opts) {
+  const playNow = M.shouldAutoplay({explicit: !!(opts && opts.explicit), setting: state.autoplay});
   state.current = v;
   document.querySelectorAll(".vid-item").forEach(el => el.classList.remove("active"));
   if (itemEl) itemEl.classList.add("active");
   const area = document.getElementById("player-area");
 
-  const video = h("video", {controls: true, autoplay: true, muted: true});
+  const video = h("video", {controls: true, muted: true, autoplay: playNow,
+                            preload: playNow ? "auto" : "metadata"});
   video.muted = true;   // the attribute alone doesn't always satisfy autoplay policy
   video.src = v.url;
   // Playback speed: a Bulma addon group, the current speed marked is-selected.
@@ -672,6 +710,10 @@ function play(v, itemEl) {
     delBtn);
   area.innerHTML = "";
   area.appendChild(h("div", {class: "video-wrap"}, video, controls));
+  if (playNow) {
+    const started = video.play();
+    if (started && started.catch) started.catch(() => {});   // policy refusal: the controls are there
+  }
 
   speedBtns.forEach(b => {
     b.onclick = () => {
@@ -1841,6 +1883,9 @@ function renderConfigForm(area) {
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
         applyAccent(cfgGet("webapp.accent_color", null));
+        // Autoplay too: the next video view this page opens follows the saved
+        // value, without a reload (other open tabs pick it up on their next load).
+        state.autoplay = cfgGet("webapp.autoplay", false) === true;
         // The Restart button turns warning-coloured only while a restart is really pending.
         const restart = data.restart_needed || [];
         setRestartPending(M.restartServices(restart).length > 0);
@@ -2845,6 +2890,12 @@ function buildWebSection() {
   const sec = sectionBox("web");
   sec.appendChild(buildAccessGroup());
 
+  const playback = groupBox("Playback");
+  playback.appendChild(fieldRow("Autoplay videos",
+    "Start the newest video as soon as you open Daily, Yearly or Events. Off: it loads paused.",
+    checkboxField("webapp.autoplay", {default: false})));
+  sec.appendChild(playback);
+
   const lim = key => (state.webappLimits || {})[key] || {};
   const range = key => {
     const l = lim(key);
@@ -2915,7 +2966,7 @@ function buildWebSection() {
   });
   sec.appendChild(fieldRow("Accent color", null, swatchGroup, true));
 
-  sec.appendChild(explain("Accent color changes as soon as you save. Sign-in settings apply as soon "
+  sec.appendChild(explain("Accent color and autoplay change as soon as you save. Sign-in settings apply as soon "
     + "as you save (session length, to new sign-ins).", "cfg-gap"));
 
   return sec;
@@ -3183,11 +3234,12 @@ function homeGo(type) {
 }
 
 // Home -> one video (or the newest of a type), with its camera selected.
-function homeOpenVideo(type, camera, label) {
+function homeOpenVideo(type, camera, label, explicit) {
   state.type = type;
   state.lastVideoView = type;
   if (camera && state.cameras.includes(camera)) state.camera = camera;
   state.want = label || null;
+  state.wantExplicit = !!explicit;
   mountCameraPicker();
   refresh();
 }
@@ -3328,7 +3380,7 @@ const HOME_RENDER = {
       }
       const v = r.video;
       const play = h("button", {type: "button", class: "button is-small", text: "Play"});
-      play.onclick = () => homeOpenVideo(v.type, v.camera, v.label);
+      play.onclick = () => homeOpenVideo(v.type, v.camera, v.label, true);
       const shown = (v.type === "events" && M.formatEventLabel(v.label)) || v.label;
       return h("tr", null,
         h("td", {class: "mono", text: v.camera}),
@@ -3495,8 +3547,8 @@ function updateCamCard(card, c) {
     return a;
   };
   card.links.replaceChildren(
-    link("Yesterday", () => homeOpenVideo("daily", c.name, yesterday)),
-    link("Yearly", () => homeOpenVideo("yearly", c.name)),
+    link("Yesterday", () => homeOpenVideo("daily", c.name, yesterday, true)),
+    link("Yearly", () => homeOpenVideo("yearly", c.name, null, true)),
     link(events == null ? "Events" : `Events · ${events}`, () => homeOpenVideo("events", c.name)));
 }
 

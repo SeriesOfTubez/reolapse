@@ -123,6 +123,10 @@ def validate_config(cfg):
             if key in web and not webapp_setting_valid(key, web[key]):
                 problems.append(f"webapp.{key} must be a whole number between {lo} and {hi}")
 
+    autoplay = (web or {}).get("autoplay") if isinstance(web, dict) else None
+    if autoplay is not None and not isinstance(autoplay, bool):
+        problems.append("webapp.autoplay must be true or false")
+
     pw_hash = (cfg.get("webapp") or {}).get("config_passcode_hash")
     if pw_hash is not None and not isinstance(pw_hash, str):
         problems.append("webapp.config_passcode_hash must be a string (set it via the Config page, not by hand)")

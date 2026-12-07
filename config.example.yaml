@@ -332,6 +332,7 @@ webapp:
   # session_hours: 12           # how long a login lasts, 1-720 (applies to new logins)
   # login_max_failures: 10      # failed logins allowed within the window, 1-100 (applies live)...
   # login_window_seconds: 300   # ...before the login locks out, 30-86400 (applies live)
+  # autoplay: false             # true = start the newest video as soon as you open Daily, Yearly or Events
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the
   # Config page, which stores a salted scrypt hash here as:
