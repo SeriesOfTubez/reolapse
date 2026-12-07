@@ -37,8 +37,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_DAYS,  # noqa: E402
-                    BUILD_LOCK_WAIT_MINUTES, camera_daylight_config,
+from common import (APP_ROOT, APP_VERSION, VIDEO_DELETED_MARKER,  # noqa: E402
+                    BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
                     camera_events_enabled, check_storage_writable, clear_sprite_redo_request,
                     load_config, read_capture_config, read_sprite_redo_request,
@@ -260,7 +260,7 @@ def failed_build_cards(cfg, videos, kinds_wanted, camera, tag, when):
     cams = [str((c or {}).get("name")) for c in cfg.get("cameras") or []]
     seen, cards = set(), []
     try:
-        history = read_build_history(cfg)
+        history = read_build_history(cfg, build_history_days(cfg))
     except Exception:
         log.exception("build history unreadable (failed-build cards skipped)")
         return []
@@ -981,7 +981,7 @@ def create_app(cfg, config_path=None):
         ever held a line, so "nothing in 7 days" and "never recorded" read
         differently. Reasons are fixed phrases, never exception text."""
         try:
-            days = max(1, min(BUILD_HISTORY_DAYS, int(request.args.get("days", 7))))
+            days = max(1, min(build_history_days(state["cfg"]), int(request.args.get("days", 7))))
         except (TypeError, ValueError):
             days = 7
         try:
@@ -1093,7 +1093,18 @@ def create_app(cfg, config_path=None):
         cfg = state["cfg"]
         try:
             import availability
-            return jsonify(availability.report(cfg, days=days, tz=resolved_tz()))
+            report = availability.report(cfg, days=days, tz=resolved_tz())
+            if isinstance(report, dict):
+                # Home's "Needs attention" thresholds (RL-28): bounded whole
+                # numbers, nothing sensitive, picked up by an open Home on its
+                # next 60 s poll.
+                report["attention"] = {
+                    "offline_intervals": webapp_setting(cfg, "attention_offline_intervals"),
+                    "gap_minutes": webapp_setting(cfg, "attention_gap_minutes"),
+                    "disk_pct": webapp_setting(cfg, "attention_disk_pct"),
+                    "disk_warn_pct": webapp_setting(cfg, "attention_disk_warn_pct"),
+                }
+            return jsonify(report)
         except Exception:
             # No login on this route: the cause goes to the log, not the page.
             log.exception("availability report failed")
@@ -1570,6 +1581,20 @@ def create_app(cfg, config_path=None):
             return jsonify({"error": f"failed to delete {path.name}; see the web service log"}), 500
 
         result = {"ok": True, "deleted": f"{camera}/{vtype}/{name}"}
+        if vtype == "daily":
+            # The day's frames may still be on disk (snapshots are kept a few
+            # days). Mark the folder so the nightly retry (RL-30) doesn't rebuild
+            # a video that was deleted on purpose, and capture prunes the frames
+            # on schedule instead of keeping them for a video that never comes.
+            day_dir = snapshots_dir(cfg) / camera / path.stem
+            if day_dir.is_dir():
+                try:
+                    (day_dir / VIDEO_DELETED_MARKER).write_text("", encoding="utf-8")
+                except OSError:
+                    log.exception("could not mark %s/%s as deleted", camera, path.stem)
+                    result["warning"] = (
+                        f"{path.name} was deleted, but its snapshots could not be marked, "
+                        "so the nightly retry may build it again.")
         if vtype == "events":
             # events.jsonl indexes clips by path; a deleted clip must leave the
             # index in the same request, not 24h later on the next nightly build.

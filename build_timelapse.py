@@ -39,7 +39,9 @@ except ImportError:  # Windows: no advisory locks, builds are not serialised
     fcntl = None
 
 import events
-from common import (build_lock_wait_minutes, build_status_path, camera_events_enabled,
+from common import (NO_VIDEO_MARKERS, YEARLY_ARCHIVED_MARKER, build_lock_wait_minutes, build_status_path,
+                    camera_events_enabled, daily_retry_attempts, daily_retry_per_night,
+                    read_daily_retries, write_daily_retries,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
                     local_today, mp4_duration_seconds, probe_frame_count, read_build_status,
@@ -626,12 +628,121 @@ def run_requested_sprite_redo(cfg):
     clear_sprite_redo_request(cfg)
 
 
+def _unbuilt_day_candidates(cfg, today):
+    """Camera-days that have frames but no daily video and are not yet given up
+    on, oldest first, as (date, camera name, attempts so far). Only days before
+    yesterday: yesterday is the day the normal build just did (or does next), and
+    a failure there is retried the next night. Counts files, decodes nothing."""
+    names = [str((c or {}).get("name")) for c in cfg.get("cameras") or []]
+    cutoff = today - dt.timedelta(days=1)
+    counts = read_daily_retries(cfg)
+    limit = daily_retry_attempts(cfg)
+    found = []
+    for name in names:
+        cam_dir = snapshots_dir(cfg) / name
+        if not cam_dir.is_dir():
+            continue
+        for day_dir in cam_dir.iterdir():
+            try:
+                date = dt.date.fromisoformat(day_dir.name)
+            except ValueError:
+                continue
+            if not day_dir.is_dir() or date >= cutoff:
+                continue
+            if (videos_dir(cfg) / name / "daily" / f"{date.isoformat()}.mp4").exists():
+                continue
+            if any((day_dir / m).exists() for m in NO_VIDEO_MARKERS):
+                continue
+            if counts.get(f"{name}/{date.isoformat()}", 0) >= limit:
+                continue
+            jpgs = 0
+            for f in day_dir.glob("*.jpg"):
+                jpgs += 1
+                if jpgs >= MIN_FRAMES:
+                    break
+            if jpgs < MIN_FRAMES:
+                continue
+            found.append((date, name, counts.get(f"{name}/{date.isoformat()}", 0)))
+    found.sort()
+    return found
+
+
+def retry_unbuilt_days(cfg, today=None):
+    """Retry camera-days that have frames but no daily video (RL-30).
+
+    Nothing else retries a build that was killed (out of memory) or hit a full
+    disk, and capture's prune guard keeps such a day's frames forever. Two kinds:
+      - inside daily-video retention: build it like the nightly build does, at
+        most daily_video.retry_per_night per run, each at most
+        daily_video.retry_attempts times (the attempt is written down BEFORE the
+        build, so a killed process still counts);
+      - past retention (no video would be kept): archive the yearly frames only,
+        then drop a marker so capture may prune the frames. Cheap, so not capped.
+    Returns (built, archived) counts."""
+    today = today or local_today(build_timezone(cfg))
+    retention = cfg["daily_video"].get("retention_days", 0) or 0
+    keep_from = today - dt.timedelta(days=retention) if retention else None
+    cap = daily_retry_per_night(cfg)
+    counts = read_daily_retries(cfg)
+    built = archived = started = 0
+    for date, name, _attempts in _unbuilt_day_candidates(cfg, today):
+        key = f"{name}/{date.isoformat()}"
+        day_dir = snapshots_dir(cfg) / name / date.isoformat()
+        if keep_from is not None and date < keep_from:
+            frames = usable_frames(day_frames(cfg, name, date), f"{name} {date}")
+            if len(frames) < MIN_FRAMES:
+                log.warning("%s: %s is past daily-video retention but has too few readable "
+                            "frames to archive; leaving it", name, date)
+                continue
+            try:
+                archive_yearly_frames(cfg, name, date, frames)
+                (day_dir / YEARLY_ARCHIVED_MARKER).write_text("", encoding="utf-8")
+            except OSError:
+                # No marker without a finished archive; the next night tries again.
+                log.exception("%s: could not archive the yearly frames for %s", name, date)
+                continue
+            archived += 1
+            log.info("%s: %s is past daily-video retention; yearly frames archived", name, date)
+            continue
+        if started >= cap:
+            continue
+        started += 1
+        counts[key] = counts.get(key, 0) + 1
+        write_daily_retries(cfg, counts)
+        cam = next(c for c in cfg["cameras"] if str(c.get("name")) == name)
+        t0 = time.time()
+        log.info("%s: retrying the missing daily video for %s (attempt %d)", name, date, counts[key])
+        try:
+            build_camera_day(cfg, cam, date, season_metadata(cfg, date))
+        except Exception:
+            log.exception("%s: retry of the daily build for %s failed", name, date)
+        video = videos_dir(cfg) / name / "daily" / f"{date.isoformat()}.mp4"
+        ok = video.exists()
+        record_history(cfg, "daily", date.isoformat(), [name], ok, time.time() - t0,
+                       None if ok else "retry_failed")
+        built += ok
+    # Drop entries that are done (video exists) or moot (folder gone).
+    live = {k: v for k, v in counts.items()
+            if (snapshots_dir(cfg) / k.split("/", 1)[0] / k.split("/", 1)[-1]).is_dir()
+            and not (videos_dir(cfg) / k.split("/", 1)[0] / "daily"
+                     / f"{k.split('/', 1)[-1]}.mp4").exists()}
+    if live != read_daily_retries(cfg):
+        write_daily_retries(cfg, live)
+    return built, archived
+
+
 def nightly_maintenance(cfg):
     """Housekeeping that rides at the end of the nightly daily build, inside its
-    build lock: backfill missing thumbnails, run a queued preview redo, sweep
-    orphaned sidecars. A failure is logged and never changes the build's
-    outcome. (RL-30's "retry days that have frames but no video" belongs here
-    too.)"""
+    build lock: retry camera-days that have frames but no video, backfill missing
+    thumbnails, run a queued preview redo, sweep orphaned sidecars. A failure is
+    logged and never changes the build's outcome."""
+    try:
+        built, archived = retry_unbuilt_days(cfg)
+        if built or archived:
+            log.info("retry of unbuilt days: %d video(s) built, %d day(s) archived only",
+                     built, archived)
+    except Exception:
+        log.exception("retry of unbuilt days failed (the daily build is unaffected)")
     try:
         touched, made = backfill_sidecars(cfg)
         if touched:
@@ -991,9 +1102,6 @@ def cmd_daily(cfg, args):
         # frozen on stale numbers for as long as builds keep failing -- exactly
         # when accurate free space matters most.
         elapsed = time.time() - start
-        # After `elapsed` is taken, so a night of thumbnail backfill never
-        # inflates the recorded build time. Still inside the build lock.
-        nightly_maintenance(cfg)
         log.info("daily build for %s finished in %.1f min%s", date, elapsed / 60,
                  f" ({len(failed)} camera(s) failed)" if failed else "")
         try:
@@ -1006,6 +1114,13 @@ def cmd_daily(cfg, args):
             storage_stats.write_stats(cfg)
         except Exception:
             log.exception("storage stats update failed (daily videos are unaffected)")
+
+        # Last, and after `elapsed` is taken, so a night of retries or thumbnail
+        # backfill never inflates the recorded build time, and a maintenance step
+        # that gets the process killed (a retry can run out of memory) cannot
+        # also cost this night's build-time record or storage stats. Still inside
+        # the build lock.
+        nightly_maintenance(cfg)
 
 
 def build_camera_day(cfg, cam, date, season, progress=None):

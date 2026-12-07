@@ -491,7 +491,7 @@ class BuildsApi(Base):
         self.assertEqual(self.client.get("/api/builds?days=abc").get_json()["days"], 7)
         wide = self.client.get("/api/builds?days=30").get_json()
         self.assertEqual(wide["built"], 3)                                       # "old" is back
-        self.assertEqual(self.client.get("/api/builds?days=9999").get_json()["days"], common.BUILD_HISTORY_DAYS)
+        self.assertEqual(self.client.get("/api/builds?days=9999").get_json()["days"], common.BUILD_HISTORY_DAYS[0])
 
     def test_no_history_says_so_rather_than_claiming_zero_builds(self):
         common.build_history_path(self.cfg).unlink()

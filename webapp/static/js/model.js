@@ -448,7 +448,7 @@
     "events.burst_interval_seconds", "events.burst_tags", "events.storm_cape_min",
     "events.storm_precip_mm", "events.wind_gust_kmh", "events.snow_cm_min",
     "events.stale_grace_minutes",
-    "storage.keep_snapshots_days",   // pruned by capture (capture.py:349)
+    "storage.keep_snapshots_days",   // pruned by capture (capture.py:350)
     "mqtt.enabled", "mqtt.host", "mqtt.port", "mqtt.username", "mqtt.password", "mqtt.tls",
     "mqtt.tls_ca", "mqtt.node_id", "mqtt.discovery_prefix", "mqtt.base_url",
     "mqtt.publish_interval_seconds",
@@ -456,33 +456,38 @@
   // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
   tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
-              "webapp.login_window_seconds"], {by: ["web"]});
+              "webapp.login_window_seconds", "webapp.attention_offline_intervals",
+              "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
+              "webapp.attention_disk_warn_pct"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:1042", "daily_video.crf": "build_timelapse.py:1042",
-    "daily_video.deflicker_size": "build_timelapse.py:1043",
-    "daily_video.max_height": "build_timelapse.py:1044",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:793",
-    "daily_video.preset": "build_timelapse.py:1046",
-    "daily_video.include_events": "common.py:381",
-    "daily_video.retention_days": "build_timelapse.py:1077",
-    "cameras.*.include_events_in_daily": "common.py:379",
-    "yearly.fps": "build_timelapse.py:1440", "yearly.crf": "build_timelapse.py:1440",
-    "yearly.deflicker_size": "build_timelapse.py:1441", "yearly.preset": "build_timelapse.py:1444",
-    "yearly.min_days_before_render": "build_timelapse.py:1419",
-    "yearly.archive_frames_per_day": "build_timelapse.py:835",
-    "yearly.video_frames_per_day": "build_timelapse.py:873",
-    "yearly.video_window": "build_timelapse.py:872",
-    "yearly.retention_years": "build_timelapse.py:1102",
-    "events_video.tags": "build_timelapse.py:1318",
-    "events_video.min_seconds": "common.py:405",
-    "events_video.gap_minutes": "common.py:436",
-    "events_video.fps": "build_timelapse.py:1350", "events_video.crf": "build_timelapse.py:1350",
-    "events_video.deflicker_size": "build_timelapse.py:1331",
-    "events_video.preset": "build_timelapse.py:1357",
-    "events_video.retention_days": "build_timelapse.py:1125",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:274",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1527",
-    "storage.sprite_detail": "build_timelapse.py:1050",
+    "daily_video.fps": "build_timelapse.py:1157", "daily_video.crf": "build_timelapse.py:1157",
+    "daily_video.deflicker_size": "build_timelapse.py:1158",
+    "daily_video.max_height": "build_timelapse.py:1159",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:904",
+    "daily_video.preset": "build_timelapse.py:1161",
+    "daily_video.include_events": "common.py:387",
+    "daily_video.retention_days": "build_timelapse.py:1192",
+    "cameras.*.include_events_in_daily": "common.py:385",
+    "yearly.fps": "build_timelapse.py:1555", "yearly.crf": "build_timelapse.py:1555",
+    "yearly.deflicker_size": "build_timelapse.py:1556", "yearly.preset": "build_timelapse.py:1559",
+    "yearly.min_days_before_render": "build_timelapse.py:1534",
+    "yearly.archive_frames_per_day": "build_timelapse.py:946",
+    "yearly.video_frames_per_day": "build_timelapse.py:984",
+    "yearly.video_window": "build_timelapse.py:983",
+    "yearly.retention_years": "build_timelapse.py:1217",
+    "events_video.tags": "build_timelapse.py:1433",
+    "events_video.min_seconds": "common.py:411",
+    "events_video.gap_minutes": "common.py:442",
+    "events_video.fps": "build_timelapse.py:1465", "events_video.crf": "build_timelapse.py:1465",
+    "events_video.deflicker_size": "build_timelapse.py:1446",
+    "events_video.preset": "build_timelapse.py:1472",
+    "events_video.retention_days": "build_timelapse.py:1240",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:276",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:1642",
+    "storage.sprite_detail": "build_timelapse.py:1165",
+    "storage.build_history_days": "common.py:860",
+    "daily_video.retry_attempts": "build_timelapse.py:639",
+    "daily_video.retry_per_night": "build_timelapse.py:685",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -685,8 +690,34 @@
 
 
   // ---- Home dashboard (RL-24) ---------------------------------------------
-  // First-slice thresholds; RL-28 promotes them to settings.
-  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90};
+  // The thresholds are settings (RL-28): webapp.attention_* in config.yaml, served
+  // in the `attention` object of /api/availability. ATTENTION holds the defaults
+  // (the same as common.WEBAPP_SETTINGS); ATTENTION_LIMITS the [min, max] each
+  // accepts. diskWarnPct is where the storage tile turns to a warning.
+  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80};
+  const ATTENTION_LIMITS = {offlineIntervals: [1, 100], gapMinutes: [5, 1440],
+                            diskPct: [51, 99], diskWarnPct: [50, 98]};
+  // The payload's key for each (snake_case, as the server writes them).
+  const ATTENTION_KEYS = {offlineIntervals: "offline_intervals", gapMinutes: "gap_minutes",
+                          diskPct: "disk_pct", diskWarnPct: "disk_warn_pct"};
+
+  // The thresholds to use, from the payload's `attention` object. The page never
+  // trusts the payload blindly: a value that is missing, not a finite number or
+  // out of range falls back to its default, per key. A warning level at or above
+  // the disk-full level is an inverted pair, so both fall back together.
+  function attentionSettings(raw) {
+    const src = raw !== null && typeof raw === "object" ? raw : {};
+    const out = {};
+    Object.keys(ATTENTION).forEach(k => {
+      const v = src[ATTENTION_KEYS[k]], [lo, hi] = ATTENTION_LIMITS[k];
+      out[k] = typeof v === "number" && Number.isFinite(v) && v >= lo && v <= hi ? v : ATTENTION[k];
+    });
+    if (out.diskWarnPct >= out.diskPct) {
+      out.diskPct = ATTENTION.diskPct;
+      out.diskWarnPct = ATTENTION.diskWarnPct;
+    }
+    return out;
+  }
   // A camera's badge shows "Gap today" once its longest gap passes this: at
   // least 5 minutes, and at least three of its own intervals.
   const GAP_BADGE_SECONDS = 300;
@@ -695,16 +726,18 @@
   // One camera's state from /api/availability: `latest` is its entry in the
   // payload's `latest` map (frame, age_seconds, in_window, interval_seconds)
   // and `today` its row in days[0] (longest_gap_seconds).
-  //   offline  no frame for more than 3 intervals while it should be capturing
+  //   offline  no frame for more than N intervals (attention.offline_intervals, 3 by
+  //            default) while it should be capturing
   //   idle     outside its capture window (a daylight camera at night is not offline)
   //   none     no frame on disk at all
   //   gap      capturing, but today had a gap worth a badge
   //   online   otherwise
-  function cameraState(latest, today) {
+  function cameraState(latest, today, attention) {
     const l = latest || {};
+    const t = attentionSettings(attention);
     if (l.age_seconds == null) return l.in_window === false ? "idle" : "none";
     const interval = Number(l.interval_seconds) > 0 ? Number(l.interval_seconds) : 60;
-    if (l.in_window !== false && l.age_seconds > ATTENTION.offlineIntervals * interval) return "offline";
+    if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) return "offline";
     if (l.in_window === false) return "idle";
     const longest = Number((today || {}).longest_gap_seconds) || 0;
     if (longest >= Math.max(GAP_BADGE_SECONDS, 3 * interval)) return "gap";
@@ -762,21 +795,22 @@
 
   // Everything on Home that needs a person to look, worst first. `input`:
   //   cameras [{name, latest, today}]   buildStatus (/api/build-status)
-  //   storage (/api/storage)
+  //   storage (/api/storage)            attention (the thresholds, see attentionSettings)
   // Each item: {key, severity "danger"|"warning", text, action} where action is
   // the page that explains it: "cameras", "storage" or "build-failure".
   function attentionItems(input) {
     const items = [];
+    const t = attentionSettings((input || {}).attention);
     const cams = (input && input.cameras) || [];
     cams.forEach(c => {
-      if (cameraState(c.latest, c.today) === "offline") {
+      if (cameraState(c.latest, c.today, (input || {}).attention) === "offline") {
         const l = c.latest || {};
         items.push({key: `offline:${c.name}`, rank: 0, severity: "danger", action: "cameras",
                     text: `${c.name} has sent no frame for ${ageLabel(l.age_seconds).replace(" ago", "")}`});
       }
     });
     const used = Number((((input || {}).storage || {}).system || {}).disk_used_pct);
-    if (Number.isFinite(used) && used >= ATTENTION.diskPct) {
+    if (Number.isFinite(used) && used >= t.diskPct) {
       items.push({key: "disk", rank: 1, severity: "danger", action: "storage",
                   text: `The disk is ${used}% full`});
     }
@@ -789,7 +823,7 @@
     }
     cams.forEach(c => {
       const longest = Number((c.today || {}).longest_gap_seconds) || 0;
-      if (cameraState(c.latest, c.today) !== "offline" && longest >= ATTENTION.gapMinutes * 60) {
+      if (cameraState(c.latest, c.today, (input || {}).attention) !== "offline" && longest >= t.gapMinutes * 60) {
         items.push({key: `gap:${c.name}`, rank: 3, severity: "warning", action: "cameras",
                     text: `${c.name} had a ${Math.round(longest / 60)} min gap today`});
       }
@@ -801,10 +835,11 @@
   // with value "\u2014" and a neutral tone, never a made-up number.
   function homeTiles(d) {
     const cams = (d && d.cameras) || null;           // [{name, latest, today}] or null
+    const th = attentionSettings((d || {}).attention);
     const tiles = [];
 
     if (cams) {
-      const states = cams.map(c => cameraState(c.latest, c.today));
+      const states = cams.map(c => cameraState(c.latest, c.today, d.attention));
       const online = states.filter(s => s !== "offline" && s !== "none").length;
       const ages = cams.map(c => (c.latest || {}).age_seconds).filter(a => a != null);
       tiles.push({key: "cameras", label: "Cameras online", value: `${online} of ${cams.length}`,
@@ -833,7 +868,7 @@
       tiles.push(Number.isFinite(used)
         ? {key: "disk", label: "Disk", value: `${used}%`,
            sub: `${sys.disk_free_gb} GB free of ${sys.disk_total_gb} GB`, pct: used,
-           tone: used >= ATTENTION.diskPct ? "danger" : used >= 80 ? "warning" : "success"}
+           tone: used >= th.diskPct ? "danger" : used >= th.diskWarnPct ? "warning" : "success"}
         : {key: "disk", label: "Disk", value: "\u2014", sub: "No storage stats yet", pct: null, tone: "neutral"});
     } else {
       tiles.push({key: "disk", label: "Disk", value: null});
@@ -1335,7 +1370,7 @@
     CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
     sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView, shouldAutoplay,
-    ATTENTION, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
+    ATTENTION, ATTENTION_LIMITS, attentionSettings, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
     cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
     attentionItems, homeTiles, buildRows, noteworthyDays, nextBuildLabel, storageSegments,
     chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,

@@ -164,6 +164,12 @@ WEBAPP_SETTINGS = {
     "session_hours": (12, 1, 720),            # new logins
     "login_max_failures": (10, 1, 100),       # live
     "login_window_seconds": (300, 30, 86400),  # live
+    # Home "Needs attention" thresholds (RL-28). Served to the page in
+    # /api/availability; cross-checked in config_validation (warn < disk_pct).
+    "attention_offline_intervals": (3, 1, 100),  # live: missed capture intervals
+    "attention_gap_minutes": (30, 5, 1440),      # live: capture gap in minutes
+    "attention_disk_pct": (90, 51, 99),          # live: disk-full banner
+    "attention_disk_warn_pct": (80, 50, 98),     # live: storage tile warning tone (< disk_pct)
 }
 
 
@@ -595,6 +601,91 @@ def sprite_detail(cfg, warn=None):
     return DEFAULT_SPRITE_DETAIL
 
 
+# daily_video.retry_attempts / retry_per_night (RL-30): how often the nightly
+# maintenance retries a camera-day that has frames but no daily video, and how
+# many such retries one maintenance run may start. (default, min, max).
+DAILY_RETRY_ATTEMPTS = (3, 1, 10)
+DAILY_RETRY_PER_NIGHT = (1, 1, 10)
+
+
+def _daily_video_int(cfg, key, spec, warn=None):
+    value_cfg = (cfg or {}).get("daily_video")
+    value = value_cfg.get(key) if isinstance(value_cfg, dict) else None
+    default, lo, hi = spec
+    if value is None:
+        return default
+    if isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi:
+        return value
+    if warn:
+        warn(f"daily_video.{key}={value!r} is not a whole number between {lo} and {hi}; "
+             f"using {default}")
+    return default
+
+
+def daily_retry_attempts_valid(value):
+    _default, lo, hi = DAILY_RETRY_ATTEMPTS
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def daily_retry_per_night_valid(value):
+    _default, lo, hi = DAILY_RETRY_PER_NIGHT
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def daily_retry_attempts(cfg, warn=None):
+    """daily_video.retry_attempts, or its default when absent or invalid."""
+    return _daily_video_int(cfg, "retry_attempts", DAILY_RETRY_ATTEMPTS, warn)
+
+
+def daily_retry_per_night(cfg, warn=None):
+    """daily_video.retry_per_night, or its default when absent or invalid."""
+    return _daily_video_int(cfg, "retry_per_night", DAILY_RETRY_PER_NIGHT, warn)
+
+
+# Written into a snapshot day folder once its yearly frames are archived for a
+# day that is past daily-video retention (RL-30). It lets capture prune a day
+# that will never have a daily video; it leaves with the folder.
+YEARLY_ARCHIVED_MARKER = ".yearly-archived"
+# Written into a snapshot day folder when its daily video is deleted from the
+# Videos page while the frames are still on disk: the nightly retry must not
+# rebuild a video someone deleted, and capture may prune the frames on schedule.
+VIDEO_DELETED_MARKER = ".video-deleted"
+# Either marker means "this day will have no daily video, by design".
+NO_VIDEO_MARKERS = (YEARLY_ARCHIVED_MARKER, VIDEO_DELETED_MARKER)
+DAILY_RETRIES_FILE = "daily_retries.json"
+
+
+def daily_retries_path(cfg) -> Path:
+    return cfg["storage"]["root"] / DAILY_RETRIES_FILE
+
+
+def read_daily_retries(cfg):
+    """{"<cam>/<date>": attempts}. Best-effort: a missing or unreadable file, or a
+    bad entry, reads as no attempts (never raises)."""
+    try:
+        data = json.loads(daily_retries_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {k: v for k, v in data.items()
+            if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v > 0}
+
+
+def write_daily_retries(cfg, counts):
+    """Write the attempts file through a temp file + os.replace, so a reader (or a
+    process killed mid-write) never sees half of it."""
+    path = daily_retries_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(counts, sort_keys=True), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 # A queued "remake every hover preview tonight" request: a small JSON file the
 # web app writes and the nightly maintenance step consumes.
 SPRITE_REDO_REQUEST = "sprite_redo.request"
@@ -670,9 +761,31 @@ def read_build_status(cfg, stale_seconds=3 * 3600) -> dict:
 # --- Build history (RL-24) ---------------------------------------------------
 # One line per finished build, appended by build_timelapse.py (which holds the
 # build lock, so there is one writer) and read by the web app's GET /api/builds.
-# Lines older than BUILD_HISTORY_DAYS are dropped on write. A constant for now;
-# promoting it to a setting is tracked as RL-27.
-BUILD_HISTORY_DAYS = 90
+# Lines older than storage.build_history_days are dropped on write, and reads
+# ignore them at once. (default, min, max), whole days.
+BUILD_HISTORY_DAYS = (90, 7, 3650)
+
+
+def build_history_days_valid(value):
+    _default, lo, hi = BUILD_HISTORY_DAYS
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def build_history_days(cfg, warn=None):
+    """storage.build_history_days, or its default when absent or invalid. Never
+    raises: a hand-edit that validate_config would have rejected must not stop
+    a build. `warn(msg)` is called once for a present-but-bad value."""
+    storage = (cfg or {}).get("storage")
+    value = storage.get("build_history_days") if isinstance(storage, dict) else None
+    if value is None or build_history_days_valid(value):
+        return BUILD_HISTORY_DAYS[0] if value is None else value
+    if warn:
+        warn(f"storage.build_history_days={value!r} is not a whole number of "
+             f"days between {BUILD_HISTORY_DAYS[1]} and {BUILD_HISTORY_DAYS[2]}; "
+             f"using {BUILD_HISTORY_DAYS[0]}")
+    return BUILD_HISTORY_DAYS[0]
+
+
 BUILD_HISTORY_KINDS = ("daily", "yearly", "event")
 # The only reasons a history line can carry. The file is served to anyone who
 # can reach the web app, so exception text never goes in it (it can quote paths
@@ -682,6 +795,7 @@ BUILD_REASONS = {
     "interrupted": "The build stopped before it finished",
     "events_failed": "Event clips failed to build",
     "failed": "The build failed",
+    "retry_failed": "A retry of a missed daily build failed",
 }
 
 
@@ -725,7 +839,7 @@ def read_build_history(cfg, days=None, now=None):
 
 
 def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None):
-    """Append one finished build and prune lines past BUILD_HISTORY_DAYS.
+    """Append one finished build and prune lines past storage.build_history_days.
 
     `reason_key` is a key of BUILD_REASONS (anything else becomes "failed"); a
     successful build carries an empty reason. The file is rewritten through a
@@ -743,7 +857,8 @@ def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None
     }
     path = build_history_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
-    keep = [json.dumps(e) for e in reversed(read_build_history(cfg, BUILD_HISTORY_DAYS, now))]
+    days = build_history_days(cfg, warn=logging.getLogger("timelapse").warning)
+    keep = [json.dumps(e) for e in reversed(read_build_history(cfg, days, now))]
     keep.append(json.dumps(entry))
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:

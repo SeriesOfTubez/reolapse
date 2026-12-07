@@ -7,6 +7,26 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **`storage.build_history_days`** (default 90, 7-3650; a Config field in Storage & retention): how
+  long the build history is kept. It was a fixed 90 days. Older lines are hidden at once (the Home
+  Builds panel, `GET /api/builds` and the gallery's "Build failed" cards read with it) and dropped
+  from the file at the next build.
+- **Home "Needs attention" thresholds are settings**, in Web UI & access under "Home dashboard"
+  (all apply live; an open Home picks a saved change up within a minute): `webapp.attention_offline_intervals`
+  (3, 1-100), `webapp.attention_gap_minutes` (30, 5-1440), `webapp.attention_disk_pct` (90, 50-99) and
+  `webapp.attention_disk_warn_pct` (80, 50-99, must be lower than the banner level), which sets the
+  Disk tile's warning tone. They reach the page in an `attention` object on `GET /api/availability`.
+- **Missed daily videos are retried.** Nothing used to rebuild a camera-day that had frames but no
+  daily video (a nightly build killed for lack of memory, or a full disk), and snapshot pruning kept
+  those frames forever. The nightly maintenance now rebuilds each such day older than yesterday, up
+  to `daily_video.retry_attempts` (3, 1-10) times and `daily_video.retry_per_night` (1, 1-10) per run,
+  oldest first; the attempts are in `daily_retries.json` in the storage root, and a failed retry
+  shows as a "Build failed" card. A day older than `daily_video.retention_days` is not rebuilt: its
+  yearly frames are archived and a `.yearly-archived` marker in the day folder lets snapshot pruning
+  remove it. Capture's "never built" warning says when a day has used its retries.
+  Deleting a daily video from the Videos page while its snapshots are still on disk leaves a
+  `.video-deleted` marker in the day folder, so the retry doesn't rebuild it and the snapshots are
+  pruned on schedule (before, they were kept forever for a video that would never come).
 - **`webapp.autoplay`** (default off): the setting, its validation and its field in
   `GET /api/videos` exist, but the Videos gallery does not use it and the Config page has no
   checkbox for it (a click on a card is what plays a video). Kept for later.
@@ -112,6 +132,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- The nightly maintenance (thumbnail backfill, retries of missed daily videos, preview redo,
+  orphan sweep) now runs after the build time and the storage stats are recorded, so a step that
+  gets the process killed can no longer cost that night's build-time record or stats.
 - **Videos no longer autoplay** when a view opens: the player loads metadata only until you
   press play (or click a card, or use Home's Play link, which plays at once). A refresh after
   a build never closes or restarts the player.

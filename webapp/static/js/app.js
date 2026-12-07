@@ -3254,6 +3254,16 @@ function buildStorageSection() {
   sec.appendChild(fieldRow("Event clip retention (days)", "Deletes an event clip this many days after the date in its "
     + "filename. 0 keeps every event clip forever.",
     numberField("events_video.retention_days", {default: 0})));
+  sec.appendChild(fieldRow("Retry missed daily videos (attempts)",
+    "A day with snapshots but no daily video (a build killed for lack of memory, or a full disk) is rebuilt by "
+    + "the nightly maintenance, at most this many times (1\u201310). After that it is left for you to rebuild from "
+    + "the Cameras tab. A day older than the daily video retention above is not rebuilt: its yearly frames are "
+    + "archived instead, so its snapshots can then be pruned.",
+    numberField("daily_video.retry_attempts", {default: 3, min: 1, max: 10})));
+  sec.appendChild(fieldRow("Retries per night",
+    "How many of those retries one maintenance run may start (1\u201310). With night mode each camera's morning "
+    + "build runs its own maintenance, so the cap applies to each of them.",
+    numberField("daily_video.retry_per_night", {default: 1, min: 1, max: 10})));
   sec.appendChild(fieldRow("Clean up failed builds after (hours)",
     "A build that's killed partway (a reboot, running out of memory, a full disk) leaves its working "
     + "folder behind. That folder is often several GB, and a half-written video is left too. Each build deletes leftovers older "
@@ -3264,6 +3274,11 @@ function buildStorageSection() {
     + "long for a running build to finish before giving up. A build you start by hand from a terminal "
     + "doesn't wait unless you pass --wait.",
     numberField("storage.build_lock_wait_minutes", {default: 360, min: 1, max: 1440})));
+  sec.appendChild(fieldRow("Keep build history (days)",
+    "How long the build history is kept: the Builds panel on Home and the \"Build failed\" cards in Videos "
+    + "read it (7\u20133650). Older lines are hidden as soon as you save and dropped from the file at the "
+    + "next build.",
+    numberField("storage.build_history_days", {default: 90, min: 7, max: 3650})));
   sec.appendChild(spriteDetailRow());
   sec.appendChild(spriteRedoRow());
   return sec;
@@ -3380,6 +3395,22 @@ function buildWebSection() {
   updateSummary();
   signin.appendChild(summary);
   sec.appendChild(signin);
+
+  const home = groupBox("Home dashboard", "When the Home page raises a \"Needs attention\" banner. "
+    + "Applies as soon as you save; an open Home picks it up within a minute.");
+  home.appendChild(fieldRow("Camera offline after (missed intervals)", `A camera that should be capturing counts `
+    + `as offline once it has missed this many capture intervals in a row (${range("attention_offline_intervals")}).`,
+    intField("webapp.attention_offline_intervals", lim("attention_offline_intervals"))));
+  home.appendChild(fieldRow("Capture gap flagged after (minutes)", `A gap in today's captures this long is `
+    + `flagged (${range("attention_gap_minutes")}).`,
+    intField("webapp.attention_gap_minutes", lim("attention_gap_minutes"))));
+  home.appendChild(fieldRow("Disk full banner at (%)", `The disk-full banner appears at this percentage `
+    + `of disk used (${range("attention_disk_pct")}).`,
+    intField("webapp.attention_disk_pct", lim("attention_disk_pct"))));
+  home.appendChild(fieldRow("Disk warning at (%)", `The Disk tile turns to a warning at this percentage; `
+    + `keep it below the banner level (${range("attention_disk_warn_pct")}).`,
+    intField("webapp.attention_disk_warn_pct", lim("attention_disk_warn_pct"))));
+  sec.appendChild(home);
 
   const server = groupBox("Server");
   server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
@@ -3691,6 +3722,12 @@ function homeOpenVideo(type, camera, label) {
   refresh();
 }
 
+// The Home thresholds (webapp.attention_*) from the same answer; model.js
+// validates every value and falls back to its default per key.
+function homeAttention() {
+  return (HOME.data.today || {}).attention;
+}
+
 // Camera + cards data from the "today" answer: [{name, latest, today}].
 function homeCameras() {
   const today = HOME.data.today;
@@ -3706,7 +3743,7 @@ const HOME_RENDER = {
   banner() {
     const box = HOME.panels.banner;
     const items = M.attentionItems({cameras: homeCameras() || [], storage: HOME.data.storage,
-                                    buildStatus: HOME.data.status});
+                                    buildStatus: HOME.data.status, attention: homeAttention()});
     if (!items.length) { box.replaceChildren(); box.hidden = true; return; }
     const worst = items[0];
     const act = h("button", {type: "button", class: "button is-small", text:
@@ -3730,7 +3767,8 @@ const HOME_RENDER = {
   tiles() {
     const grid = HOME.panels.tiles;
     const cams = homeCameras();
-    const tiles = M.homeTiles({cameras: cams, storage: HOME.data.storage, builds: HOME.data.builds});
+    const tiles = M.homeTiles({cameras: cams, storage: HOME.data.storage, builds: HOME.data.builds,
+                                attention: homeAttention()});
     tiles.forEach(t => {
       let tile = HOME.tiles[t.key];
       if (!tile) {
@@ -3934,7 +3972,7 @@ function makeCamCard(name) {
 }
 
 function updateCamCard(card, c) {
-  const state_ = M.cameraState(c.latest, c.today);
+  const state_ = M.cameraState(c.latest, c.today, homeAttention());
   card.badge.textContent = M.CAMERA_STATE_LABELS[state_];
   card.badge.dataset.tone = M.CAMERA_STATE_TONES[state_];
 
