@@ -11,6 +11,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -82,6 +83,17 @@ class LatestFrame(Env):
         self.assertIsNone(common.newest_frame(self.cfg, "back"))
         (self.root / "snapshots/back/2026-01-10").mkdir(parents=True)
         self.assertIsNone(common.newest_frame(self.cfg, "back"))
+
+    def test_a_new_frame_is_seen_and_an_unchanged_folder_is_not_rescanned(self):
+        first = self.snap("back", "2026-01-10", "120000.jpg", self.now - 120)
+        self.assertEqual(common.newest_frame(self.cfg, "back"), first)
+        with mock.patch("common.os.scandir", side_effect=AssertionError("rescanned")):
+            self.assertEqual(common.newest_frame(self.cfg, "back"), first)   # folder unchanged: memo
+        newer = self.snap("back", "2026-01-10", "120100.jpg", self.now - 60)  # lands: folder changes
+        day = self.root / "snapshots/back/2026-01-10"
+        st = day.stat()
+        os.utime(day, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))       # coarse-clock filesystems
+        self.assertEqual(common.newest_frame(self.cfg, "back"), newer)
 
     def test_spans_two_newest_day_folders(self):
         old = self.snap("back", "2026-01-09", "235900.jpg", self.now - 7200)

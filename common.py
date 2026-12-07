@@ -776,6 +776,7 @@ def yearly_frames_dir(cfg) -> Path:
 
 
 _DAY_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_NEWEST_FRAME_CACHE = {}       # (camera dir, ((day, mtime_ns), ...)) -> Path | None
 
 
 def newest_frame(cfg, camera):
@@ -795,21 +796,33 @@ def newest_frame(cfg, camera):
         days = sorted((d for d in cam_dir.iterdir()
                        if d.is_dir() and _DAY_DIR_RE.match(d.name)),
                       key=lambda d: d.name, reverse=True)[:2]
+        # A frame lands by rename and pruning deletes, and both change the day
+        # folder's mtime, so while neither folder has changed the last answer
+        # still holds. Today's folder can hold thousands of frames, and the
+        # Home page asks for every camera's newest frame several times per load.
+        key = (str(cam_dir), tuple((d.name, d.stat().st_mtime_ns) for d in days))
     except OSError:
         return None
+    if key in _NEWEST_FRAME_CACHE:
+        return _NEWEST_FRAME_CACHE[key]
     best, best_mtime = None, None
     for day in days:
         try:
-            frames = list(day.glob("*.jpg"))
+            entries = list(os.scandir(day))
         except OSError:
             continue
-        for f in frames:
+        for entry in entries:
+            if not entry.name.endswith(".jpg"):
+                continue
             try:
-                if not f.is_file():
+                if not entry.is_file():
                     continue
-                mtime = f.stat().st_mtime
-            except OSError:        # pruned or replaced between glob and stat
+                mtime = entry.stat().st_mtime
+            except OSError:        # pruned or replaced between listing and stat
                 continue
             if best_mtime is None or mtime > best_mtime:
-                best, best_mtime = f, mtime
+                best, best_mtime = Path(entry.path), mtime
+    if len(_NEWEST_FRAME_CACHE) > 256:
+        _NEWEST_FRAME_CACHE.clear()
+    _NEWEST_FRAME_CACHE[key] = best
     return best

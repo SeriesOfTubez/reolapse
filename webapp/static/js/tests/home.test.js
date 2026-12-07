@@ -131,6 +131,12 @@ test.describe("stat tiles", () => {
     assert.equal(t.captured.sub, "1,270 of 1,800 frames");
     assert.equal(t.captured.tone, "danger");
   });
+  test("burst frames never push captured past expected in the tile", () => {
+    const t = byKey(M.homeTiles({cameras: [
+      cam("a", 30, {captured: 5833, expected: 1415}), cam("b", 30, {captured: 1400, expected: 1415})]}));
+    assert.equal(t.captured.sub, "2,815 of 2,830 frames");
+    assert.equal(t.captured.value, "99.5%");
+  });
   test("all online is success, none online is danger", () => {
     assert.equal(byKey(M.homeTiles({cameras: [cam("a", 30)]})).cameras.tone, "success");
     assert.equal(byKey(M.homeTiles({cameras: [cam("a", 5000)]})).cameras.tone, "danger");

@@ -807,7 +807,8 @@
       let got = 0, want = 0;
       cams.forEach(c => {
         const t = c.today || {};
-        if (t.captured != null && t.expected > 0) { got += t.captured; want += t.expected; }
+        // Burst frames can push captured past expected: count at most what was due.
+        if (t.captured != null && t.expected > 0) { got += Math.min(t.captured, t.expected); want += t.expected; }
       });
       const pct = want ? Math.min(100, Math.round(1000 * got / want) / 10) : null;
       tiles.push({key: "captured", label: "Captured today", value: pct == null ? "\u2014" : `${pct}%`,
