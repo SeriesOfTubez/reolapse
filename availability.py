@@ -242,7 +242,7 @@ def fingerprint(cfg, cam, date):
         [camera_interval_seconds(cfg, cam), cfg.get("capture"),
          camera_daylight_config(cfg, cam), place], sort_keys=True, default=str)
     return {"dir": _stat_part(day_dir), "video": _stat_part(video),
-            "schedule": hashlib.sha1(schedule.encode("utf-8")).hexdigest()[:12]}
+            "schedule": hashlib.sha256(schedule.encode("utf-8")).hexdigest()[:12]}
 
 
 def _read_cache(cfg):
