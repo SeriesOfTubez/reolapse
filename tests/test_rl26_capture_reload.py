@@ -670,6 +670,19 @@ class SaveFeedback(WebEnv):
         res = client.get("/api/capture-config")
         self.assertEqual(res.status_code, 401)
 
+    def test_a_failed_reload_after_save_logs_the_reason_but_does_not_return_it(self):
+        client = self.client()
+        cfg = client.get("/api/config").get_json()["config"]
+        with mock.patch.object(webapp, "load_config",
+                               side_effect=SystemExit("missing env var SECRET_PATH_/etc/x")) as lc, \
+                self.assertLogs("reolapse.web", "ERROR") as logs:
+            res = client.post("/api/config", json=cfg)
+        lc.assert_called()                                        # the failing reload was reached
+        body = res.get_json()
+        self.assertIn("could not reload", body["warning"])
+        self.assertNotIn("SECRET_PATH", res.get_data(as_text=True))
+        self.assertIn("SECRET_PATH", "\n".join(logs.output))
+
     def test_signature_key_is_a_string_safe_for_javascript(self):
         key = webapp.signature_key((1796608659898634011, 1553, 3264965))
         self.assertEqual(key, "1796608659898634011:1553:3264965")

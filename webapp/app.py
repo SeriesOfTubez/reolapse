@@ -835,9 +835,13 @@ def create_app(cfg, config_path=None):
                          "you installed with) before restarting, so capture may write to "
                          "the new storage location.")
         except SystemExit as exc:
+            # The reason (an unset ${VAR}, a path) goes to the log, not the
+            # response: same rule as /api/forecast's fetch errors.
+            log.error("config saved, but the web app could not reload it: %s", exc)
             return jsonify({"ok": True, "note": note, "restart_needed": restart,
                             "signature_key": sig_key,
-                            "warning": f"saved, but this page failed to reload it: {exc}"})
+                            "warning": "saved, but the web app could not reload it; "
+                                       "see the web service log"})
         return jsonify({"ok": True, "note": note, "restart_needed": restart,
                         "signature_key": sig_key,
                         "warnings": config_warnings(state["cfg"])})
