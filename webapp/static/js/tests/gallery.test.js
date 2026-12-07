@@ -314,6 +314,12 @@ test.describe("page wiring", () => {
     assert.match(close, /if \(pushed && pushed === M\.videosHash\(G\.filters\)\) history\.back\(\);/);
   });
 
+  test("a stuck month heading sits flush with the scroller's edge, not a gutter below it", () => {
+    const rule = APP_CSS.slice(APP_CSS.indexOf(".vg-head {"), APP_CSS.indexOf("}", APP_CSS.indexOf(".vg-head {")));
+    assert.match(rule, /position: sticky; top: calc\(-1 \* var\(--gutter\)\)/);
+    assert.match(APP_CSS, /#player-area \{[^}]*padding: var\(--gutter\)/, "the offset matches the scroller's padding");
+  });
+
   test("the progress bar and the sprite use no accent; the accent stays on primary buttons, focus and selection", () => {
     const css = APP_CSS.slice(APP_CSS.indexOf("videos gallery (RL-25)"), APP_CSS.indexOf("---- home"));
     assert.ok(css.length > 2000);
