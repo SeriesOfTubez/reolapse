@@ -420,6 +420,34 @@
     return null;
   }
 
+  // ---- Save confirmation (RL-26) -------------------------------------------
+  // After a save the page polls /api/capture-config until capture reports
+  // the same file signature it just wrote. Pure, so node tests cover it.
+  const CAPTURE_CONFIRM_TIMEOUT_MS = 20000;
+
+  function captureConfirm(savedKey, status, elapsedMs) {
+    if (savedKey && status && status.signature_key === savedKey) {
+      const at = typeof status.loaded_at === "string" ? status.loaded_at.slice(11, 19) : "";
+      return {done: true, ok: true, at};
+    }
+    if (elapsedMs >= CAPTURE_CONFIRM_TIMEOUT_MS) return {done: true, ok: false};
+    return {done: false};
+  }
+
+  // The footer line for a save: short, with a restart named only if needed.
+  function savedMessage(restartNeeded, confirm) {
+    const restart = (restartNeeded || []).length
+      ? ` · restart needed for: ${restartNeeded.join(", ")}` : "";
+    if (confirm && confirm.done && confirm.ok) {
+      return {cls: "ok", text: `Saved · capture applied it at ${confirm.at}${restart}`};
+    }
+    if (confirm && confirm.done) {
+      return {cls: "error", text: `Saved, but capture hasn't picked it up after `
+        + `${CAPTURE_CONFIRM_TIMEOUT_MS / 1000} s. Is reolapse-capture running?${restart}`};
+    }
+    return {cls: "ok", text: restart ? `Saved${restart}` : "Saved."};
+  }
+
   // ---- Videos --------------------------------------------------------------
   const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
                        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -471,6 +499,7 @@
     STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
     VIDEO_QUALITY_PRESETS,
     effectiveTags, windGustMin, wouldRecord, tagIconName,
+    CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
     presetCurrentValues, matchPresetIndex,
     MONTH_NAMES, groupByYearMonth, parseEventLabel,
   };

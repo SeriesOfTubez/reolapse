@@ -2,7 +2,7 @@
 // lives in model.js so `node --test` can exercise it; this file is the DOM.
 const M = window.ReoModel;
 
-let state = { videos: [], cameras: [], camera: null, type: "daily",
+let state = { videos: [], cameras: [], camera: null, type: "daily", cfgConfirmSeq: 0,
               lastVideoView: "daily", current: null,
               configSection: M.DEFAULT_SECTION, configCameraIndex: 0,
               cfgSnapshot: null };
@@ -1690,11 +1690,23 @@ function renderConfigForm(area) {
         showProblems(data.error, data.problems);
       } else {
         const warns = data.warnings || [];
-        msg.className = warns.length ? "cfg-msg error" : "cfg-msg ok";
-        msg.textContent = (warns.length ? "Saved, but: " + warns.join(" ") + " " : "")
-          + (data.note || "Saved.");
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
+        if (warns.length) {
+          msg.className = "cfg-msg error";
+          msg.textContent = "Saved, but: " + warns.join(" ");
+        } else {
+          const restart = data.restart_needed || [];
+          const show = confirm => {
+            const m = M.savedMessage(restart, confirm);
+            msg.className = "cfg-msg " + m.cls;
+            // The server adds a sentence only for a storage.root change.
+            msg.textContent = m.text + (data.note && data.note !== "Saved." ? " "
+              + data.note.replace(/^Saved\.\s*/, "") : "");
+          };
+          show(null);
+          if (data.signature_key) confirmCaptureApplied(data.signature_key, show);
+        }
       }
     } catch (e) {
       msg.textContent = "";
@@ -1703,6 +1715,25 @@ function renderConfigForm(area) {
     state.cfgSaving = false;
     updateCfgDirty();
   };
+
+  // Poll until capture reports the signature we just wrote (RL-26), or give up.
+  // A newer save cancels an older poll.
+  async function confirmCaptureApplied(key, show) {
+    const seq = ++state.cfgConfirmSeq;
+    const started = Date.now();
+    for (;;) {
+      await new Promise(r => setTimeout(r, 1000));
+      if (seq !== state.cfgConfirmSeq) return;
+      let status = null;
+      try {
+        const res = await fetch("/api/capture-config");
+        if (res.ok) status = await res.json();
+      } catch (e) { /* treat as "not yet" */ }
+      if (seq !== state.cfgConfirmSeq) return;
+      const verdict = M.captureConfirm(key, status, Date.now() - started);
+      if (verdict.done) { show(verdict); return; }
+    }
+  }
 
   const restartBtn = h("button", {type: "button", class: "button is-small", text: "Restart services",
     title: "Restarts reolapse-capture and reolapse-web (systemd deployments only) "
@@ -1767,7 +1798,9 @@ function renderConfigForm(area) {
     restartBtn.textContent = "Restart services";
   };
 
-  footer.append(problems, saveBtn, restartBtn, dirtyEl, msg);
+  const fine = h("span", {class: "cfg-footnote",
+    text: "Saves keep a backup in config.yaml.bak; comments in the file aren't kept."});
+  footer.append(problems, saveBtn, restartBtn, dirtyEl, msg, fine);
   updateCfgDirty();
 }
 

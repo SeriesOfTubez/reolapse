@@ -959,3 +959,6 @@ details.more[open] { flex: 1 0 100%; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* RL-26: one quiet line of fine print in the Config footer. */
+.cfg-footnote { color: var(--text-2); font-size: var(--fs-xs); flex-basis: 100%; }

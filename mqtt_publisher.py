@@ -518,6 +518,7 @@ class Publisher:
         self._videos = None           # baseline set, None until first look
         self._forecast = (None, ("none", {}))   # (fetched_at, (state, attrs))
         self._conn_logged = None      # last connection state we logged
+        self._closing = False         # True while we disconnect on purpose
         self._last_error = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -683,6 +684,15 @@ class Publisher:
         self._publish(topic, payload, retain=True)
         self._cache[topic] = payload
 
+    def _on_disconnect(self, host, port, reason):
+        self._connected.clear()
+        if self._closing:
+            # We hung up on purpose (stop, or new settings): not a fault.
+            log.info("MQTT disconnected from %s:%s (settings changed or stopping)", host, port)
+            return
+        self._log_conn("down", "MQTT disconnected from %s:%s (%s); reconnecting",
+                       host, port, reason)
+
     def _log_conn(self, state, msg, *args):
         """Log a connection transition once, not once per retry."""
         if state != self._conn_logged:
@@ -692,6 +702,7 @@ class Publisher:
     def _open(self, settings, sig):
         import paho.mqtt.client as mqtt
         node = settings["node_id"]
+        self._closing = False
         client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
                              client_id=settings["client_id"])
         if settings["username"]:
@@ -724,9 +735,7 @@ class Publisher:
                 self._log_conn("down", "MQTT cannot reach broker %s:%s; retrying", host, port)
 
         def on_disconnect(_c, _ud, _flags, reason, _props=None):
-            self._connected.clear()
-            self._log_conn("down", "MQTT disconnected from %s:%s (%s); reconnecting",
-                           host, port, reason)
+            self._on_disconnect(host, port, reason)
 
         def on_message(_c, _ud, msg):
             if msg.topic == birth and msg.payload == b"online":
@@ -747,6 +756,7 @@ class Publisher:
         client, settings = self._client, self._settings
         if client is None:
             return
+        self._closing = True
         try:
             if publish_offline and self._connected.is_set() and settings:
                 info = client.publish(status_topic(settings["node_id"]), OFFLINE,

@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_LOCK_WAIT_MINUTES,  # noqa: E402
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
-                    camera_events_enabled, check_storage_writable, load_config,
+                    camera_events_enabled, check_storage_writable, load_config, read_capture_config,
                     local_today, newest_frame, read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_setting, webapp_setting_valid, write_config_text)
@@ -360,6 +360,25 @@ def request_restart(delay=None):
 # One implementation, shared with capture.py (RL-26). Kept under this name so
 # the web app's call sites (and the tests that wrap it) are unchanged.
 _config_signature = config_signature
+
+
+# Settings bound when a process starts, so a save can't apply them live
+# (RL-26): capture keeps the storage root it was sandboxed with, and Gunicorn
+# binds host/port/workers/threads at start. Everything else applies by itself.
+RESTART_ONLY = (("storage", "root"), ("webapp", "host"), ("webapp", "port"),
+                ("webapp", "workers"), ("webapp", "threads"))
+
+
+def restart_needed(old_cfg, new_cfg):
+    """Restart-only settings that differ between two raw configs, as dotted names."""
+    return [f"{sec}.{key}" for sec, key in RESTART_ONLY
+            if (old_cfg.get(sec) or {}).get(key) != (new_cfg.get(sec) or {}).get(key)]
+
+
+def signature_key(sig):
+    """A config signature as a string: mtime_ns is past JavaScript's safe
+    integer range, so the browser compares these, not the numbers."""
+    return ":".join(str(v) for v in sig) if sig else None
 
 
 def recording_view(cfg):
@@ -747,6 +766,16 @@ def create_app(cfg, config_path=None):
                               for k, (d, lo, hi) in WEBAPP_SETTINGS.items()},
         })
 
+    @app.get("/api/capture-config")
+    @require_config_auth
+    def capture_config():
+        """Which config.yaml capture is running on (RL-26), so the Config page
+        can confirm a save was picked up. {} until capture has written one."""
+        data = read_capture_config(state["cfg"]) or {}
+        if data:
+            data["signature_key"] = signature_key(data.get("signature"))
+        return jsonify(data)
+
     @app.post("/api/config")
     @require_config_auth
     def save_config():
@@ -769,6 +798,7 @@ def create_app(cfg, config_path=None):
             existing_hash = (on_disk.get("webapp") or {}).get("config_passcode_hash")
             old_root = (on_disk.get("storage") or {}).get("root")
         except (OSError, yaml.YAMLError):
+            on_disk = None
             existing_hash = None
             old_root = None
         if existing_hash and isinstance(new_cfg.get("webapp"), dict):
@@ -791,28 +821,25 @@ def create_app(cfg, config_path=None):
         except OSError as exc:
             return jsonify({"error": f"failed to write {path}: {exc}"}), 500
 
-        # RL-26: capture reloads config.yaml by itself within a few seconds and
-        # every build reads it fresh, so only the settings bound at process
-        # start need a restart.
-        note = (
-            "Saved. The web app picks this up in every worker straight away and "
-            "capture within a few seconds; video builds use it from the next "
-            "build. Only storage.root and the "
-            "web server's host, port, workers and threads need a restart. "
-            f"Previous version backed up to {backup.name}. Comments and "
-            "formatting in config.yaml are not preserved by this editor."
-        )
+        # RL-26: the web workers and capture pick the file up by themselves and
+        # every build reads it fresh, so the page says only "Saved", then
+        # confirms capture applied it (it polls /api/capture-config for this
+        # signature). A restart is mentioned only when one is really needed.
+        note = "Saved."
+        sig_key = signature_key(config_signature(path))
+        restart = restart_needed(on_disk, new_cfg) if on_disk is not None else []
         try:
             adopt_saved_config()
             if old_root is not None and new_cfg["storage"].get("root") != old_root:
-                note += (" You changed storage.root: on systemd installs, re-run upgrade.sh "
-                         "(with the same REOLAPSE_REF you installed with) before capture "
-                         "can write to the new location — the service sandbox only allows "
-                         "the storage path it was set up with.")
+                note += (" On systemd installs, re-run upgrade.sh (with the same REOLAPSE_REF "
+                         "you installed with) before restarting, so capture may write to "
+                         "the new storage location.")
         except SystemExit as exc:
-            return jsonify({"ok": True, "note": note,
+            return jsonify({"ok": True, "note": note, "restart_needed": restart,
+                            "signature_key": sig_key,
                             "warning": f"saved, but this page failed to reload it: {exc}"})
-        return jsonify({"ok": True, "note": note,
+        return jsonify({"ok": True, "note": note, "restart_needed": restart,
+                        "signature_key": sig_key,
                         "warnings": config_warnings(state["cfg"])})
 
     @app.post("/api/discover")

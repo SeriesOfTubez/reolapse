@@ -621,5 +621,93 @@ class Shared(Env):
             common.load_config(str(self.path), validate=config_validation.validate_config)
 
 
-if __name__ == "__main__":
-    unittest.main()
+# ------------------------------------------------ save feedback on the page
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_rl21_ui import Env as WebEnv  # noqa: E402
+
+
+class SaveFeedback(WebEnv):
+    """The old save note was too wordy and nothing said capture had applied
+    the change. Now: "Saved.", a restart named only when
+    one is needed, and a signature the page polls /api/capture-config for."""
+
+    def save(self, client, edit):
+        cfg = client.get("/api/config").get_json()["config"]
+        edit(cfg)
+        res = client.post("/api/config", json=cfg)
+        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
+        return res.get_json()
+
+    def test_ordinary_save_is_short_and_names_no_restart(self):
+        client = self.client()
+        body = self.save(client, lambda c: c["capture"].__setitem__("interval_seconds", 45))
+        self.assertEqual(body["note"], "Saved.")
+        self.assertEqual(body["restart_needed"], [])
+        self.assertEqual(body["signature_key"],
+                         webapp.signature_key(common.config_signature(self.config_path)))
+
+    def test_restart_only_settings_are_named(self):
+        client = self.client()
+        body = self.save(client, lambda c: c["webapp"].__setitem__("workers", 3))
+        self.assertEqual(body["restart_needed"], ["webapp.workers"])
+        body = self.save(client, lambda c: c["storage"].__setitem__("root", str(self.tmp / "new")))
+        self.assertEqual(body["restart_needed"], ["storage.root"])
+        self.assertIn("upgrade.sh", body["note"])
+
+    def test_capture_config_endpoint_reports_what_capture_loaded(self):
+        client = self.client()
+        self.assertEqual(client.get("/api/capture-config").get_json(), {})   # none written yet
+        cfg = common.load_config(str(self.config_path))
+        sig = common.config_signature(self.config_path)
+        self.assertTrue(common.write_capture_config(cfg, sig, ["events"], event="reload"))
+        data = client.get("/api/capture-config").get_json()
+        self.assertEqual(data["signature_key"], webapp.signature_key(sig))
+        self.assertEqual(data["changed_sections"], ["events"])
+
+    def test_capture_config_needs_the_config_login_when_a_passcode_is_set(self):
+        client = self.client(config_passcode_hash=webapp.hash_passcode("1234"))
+        res = client.get("/api/capture-config")
+        self.assertEqual(res.status_code, 401)
+
+    def test_signature_key_is_a_string_safe_for_javascript(self):
+        key = webapp.signature_key((1796608659898634011, 1553, 3264965))
+        self.assertEqual(key, "1796608659898634011:1553:3264965")
+        self.assertIsNone(webapp.signature_key(None))
+
+
+class MqttDeliberateDisconnect(unittest.TestCase):
+    def pub(self, closing):
+        pub = mqtt_publisher.Publisher.__new__(mqtt_publisher.Publisher)
+        pub._closing = closing
+        pub._connected = threading.Event()
+        pub._connected.set()
+        pub._conn_logged = None
+        return pub
+
+    def test_hanging_up_on_purpose_is_info_not_a_warning(self):
+        pub = self.pub(closing=True)
+        with mock.patch.object(mqtt_publisher.log, "warning") as warn, \
+                mock.patch.object(mqtt_publisher.log, "info") as info:
+            pub._on_disconnect("192.168.1.20", 1883, "Normal disconnection")
+        self.assertFalse(pub._connected.is_set())            # reached
+        warn.assert_not_called()
+        self.assertTrue(any("settings changed or stopping" in str(c) for c in info.call_args_list))
+
+    def test_an_unexpected_drop_still_warns(self):
+        pub = self.pub(closing=False)
+        with mock.patch.object(mqtt_publisher.log, "warning") as warn:
+            pub._on_disconnect("192.168.1.20", 1883, "Connection lost")
+        warn.assert_called_once()
+
+    def test_the_client_callback_goes_through_on_disconnect(self):
+        src = Path(mqtt_publisher.__file__).read_text(encoding="utf-8")
+        self.assertIn("self._on_disconnect(host, port, reason)", src)
+
+    def test_disconnect_marks_the_hang_up_as_deliberate(self):
+        pub = self.pub(closing=False)
+        pub._client = mock.MagicMock()
+        pub._settings = None
+        pub._sig = "x"
+        pub._disconnect(publish_offline=False)
+        self.assertTrue(pub._closing)
