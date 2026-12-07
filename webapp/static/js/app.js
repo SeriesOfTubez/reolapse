@@ -3605,7 +3605,7 @@ const HOME_SOURCES = {
 // Which panels repaint when a source changes.
 const HOME_PANELS = {
   today: ["banner", "tiles", "cams"], history: ["cams"], storage: ["banner", "tiles", "storage"],
-  status: ["banner", "tiles"], builds: ["tiles", "builds"], forecast: ["coming"],
+  status: ["banner", "tiles"], builds: ["tiles", "builds", "nights"], forecast: ["coming"],
   videos: ["builds", "cams"],
 };
 const HOME_TILE_SOURCES = {cameras: ["today"], captured: ["today"], disk: ["storage"], builds: ["builds"]};
@@ -3918,6 +3918,42 @@ const HOME_RENDER = {
     body.replaceChildren(...kids);
   },
 
+  nights() {
+    const body = HOME.panels.nights;
+    const status = homeStatus(["builds"]);
+    if (status === "loading") { body.replaceChildren(skel("skel-line"), skel("skel-line"), skel("skel-line")); return; }
+    if (status === "error") { body.replaceChildren(homeError(["builds"], "the build nights")); return; }
+    const rows = M.nightRows(HOME.data.builds.nights);
+    if (!rows.length) {
+      body.replaceChildren(h("div", {class: "home-empty", text: "No nightly builds recorded yet."}));
+      return;
+    }
+    const items = rows.map(r => {
+      const fill = h("span", {class: `night-fill is-${r.status}`});
+      fill.style.width = r.pct + "%";           // the CSSOM, as the storage bar does: allowed under style-src 'self'
+      let badge;
+      if (r.status === "failed") {
+        badge = h("button", {type: "button", class: "type-chip is-danger night-chip", text: r.statusLabel});
+        badge.onclick = () => showBuildFailure(
+          {kind: "daily", label: r.date, ok: false, reason: r.reason, seconds: r.seconds},
+          {readOnly: true, dated: true, trigger: badge});
+      } else {
+        badge = h("span", {class: `type-chip night-status is-${r.status}`, text: r.statusLabel,
+                           title: r.status === "ok" ? "Built" : "No outcome recorded for this night"});
+      }
+      const notes = [r.reason ? h("div", {class: "night-note is-failed", text: r.reason}) : null]
+        .concat(r.retries.map(t => h("div", {class: `night-note${t.ok ? "" : " is-failed"}`, text: t.text})))
+        .filter(Boolean);
+      return h("li", {class: "night-row"},
+        h("span", {class: "night-date", text: r.dateLabel}),
+        h("span", {class: "night-bar", "aria-hidden": "true"}, fill),
+        h("span", {class: "night-dur", text: r.duration}),
+        badge,
+        notes.length ? h("div", {class: "night-notes"}, notes) : null);
+    });
+    body.replaceChildren(h("ol", {class: "night-list"}, items));
+  },
+
   storage() {
     const body = HOME.panels.storage;
     const status = homeStatus(["storage"]);
@@ -4050,15 +4086,16 @@ function renderHome() {
   const tiles = h("div", {class: "home-tiles", id: "home-tiles"});
   const cams = h("div", {id: "home-cams"});
   const builds = homePanel("home-builds", "Latest builds", "daily", "All videos");
+  const nights = homePanel("home-nights", "Build nights", "storage", "Storage");
   const coming = homePanel("home-coming", "Coming up", "forecast", "Forecast");
   const storage = homePanel("home-storage", "Storage", "storage", "Storage");
-  HOME.panels = {banner, tiles, cams, builds: builds.body, coming: coming.body, storage: storage.body};
+  HOME.panels = {banner, tiles, cams, builds: builds.body, nights: nights.body, coming: coming.body, storage: storage.body};
   HOME.root = h("div", {id: "home-view"},
     h("div", {class: "page-head"}, h("div", null,
       h("h2", {class: "page-title", text: "Home"}),
       h("div", {class: "page-sub", text: "How the cameras and builds are doing right now."}))),
     banner, tiles, cams,
-    h("div", {class: "home-columns"}, builds.el, h("div", {class: "home-side"}, coming.el, storage.el)));
+    h("div", {class: "home-columns"}, h("div", {class: "home-side"}, builds.el, nights.el), h("div", {class: "home-side"}, coming.el, storage.el)));
   area.replaceChildren(HOME.root);
 
   // Paint every panel once (placeholders), then ask for the data. The cheap
@@ -4091,7 +4128,10 @@ async function showBuildFailure(entry, opts) {
     last.finished_at ? `Finished: ${last.finished_at}` : null,
     last.seconds != null ? `Ran for: ${fmtDuration(last.seconds)}` : null,
   ].filter(Boolean).map(t => h("li", {text: t})));
-  const logs = "Check the service logs for the reason: `journalctl -u reolapse-web`";
+  // Nightly builds run under reolapse-daily, night-mode builds are started by
+  // capture, and Rebuild / Redo previews by the web app: name all three.
+  const logs = "Check the service logs for the reason: "
+    + "`journalctl -u reolapse-daily -u reolapse-web -u reolapse-capture`";
   const rebuildable = !readOnly && (kind === "daily" || kind === "yearly") && last.label;
   const trigger = (opts && opts.trigger) || document.getElementById("build-indicator");
   const again = await confirmDialog({

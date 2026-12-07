@@ -1290,6 +1290,21 @@ details.more[open] { flex: 1 0 100%; }
 }
 .type-chip.is-danger { border-color: var(--danger); color: var(--danger); background: rgba(229, 83, 75, 0.12); }
 
+/* Build nights: date, a duration bar scaled to the longest night, duration, outcome. Neutral
+   colours only (no accent); the fill width is set from JS through the CSSOM. */
+.night-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.night-row { display: grid; grid-template-columns: 4.5rem minmax(0, 1fr) 6.5rem 3.5rem; align-items: center; column-gap: var(--space-3); font-size: var(--fs-sm); }
+.night-date { color: var(--text-2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.night-bar { display: block; height: 8px; border-radius: var(--radius-xs); overflow: hidden; background: var(--surface-2); }
+.night-fill { display: block; height: 100%; background: var(--text-3); }
+.night-fill.is-failed { background: var(--danger); }
+.night-dur { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.night-row .type-chip { justify-self: end; }
+button.night-chip { font: inherit; font-size: var(--fs-xs); line-height: 18px; cursor: pointer; }
+.night-notes { grid-column: 1 / -1; padding-left: calc(4.5rem + var(--space-3)); }
+.night-note { color: var(--text-3); font-size: var(--fs-xs); }
+.night-note.is-failed { color: var(--text-2); }
+
 .home-days { list-style: none; margin: 0 0 var(--space-3); padding: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 .home-day-head { display: flex; align-items: baseline; gap: var(--space-2); margin-bottom: var(--space-1); font-size: var(--fs-sm); }
 .home-fact { display: flex; justify-content: space-between; gap: var(--space-3); padding: var(--space-2) 0; border-top: 1px solid var(--border); font-size: var(--fs-sm); }
@@ -1325,6 +1340,13 @@ details.more[open] { flex: 1 0 100%; }
 .skel-strip { flex: 1; height: 24px; }
 .skel-frame { aspect-ratio: 16 / 9; border-radius: var(--radius-sm); }
 @keyframes skel-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+
+/* Two columns: both end on the same line; the last panel in each column takes the spare height
+   (its content stays at the top). Single column (below 1024px) is left as it was. */
+@media (min-width: 1024px) {
+  .home-columns { align-items: stretch; }
+  .home-columns > .home-side > .home-panel:last-child { flex: 1; }
+}
 
 @media (max-width: 1023px) {
   .home-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
