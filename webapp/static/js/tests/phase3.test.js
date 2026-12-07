@@ -315,3 +315,36 @@ test.describe("event labels", () => {
   });
 });
 
+// Section-level tag: one "Next build" on the heading when most fields share it,
+// per-field tags only where a field differs.
+test("sectionTagPlan hoists Next build when most of a section is build-only", () => {
+  const paths = ["daily_video.fps", "daily_video.crf", "daily_video.preset", "storage.keep_snapshots_days"];
+  for (const p of paths.slice(0, 3)) assert.equal(M.appliesTag(p).kind, "build");   // precondition
+  assert.equal(M.appliesTag("storage.keep_snapshots_days"), null);                  // live: no tag of its own today
+  const plan = M.sectionTagPlan(paths);
+  assert.equal(plan.heading.text, "Next build");
+  assert.equal(plan.fieldTag("daily_video.fps"), null);                 // said once, on the heading
+  assert.equal(plan.fieldTag("storage.keep_snapshots_days").text, "Applies now");
+});
+
+test("sectionTagPlan keeps a restart tag under a hoisted heading", () => {
+  const plan = M.sectionTagPlan(["daily_video.fps", "daily_video.crf", "yearly.fps", "storage.root"]);
+  assert.ok(plan.heading);
+  assert.equal(plan.fieldTag("storage.root").kind, "restart");
+});
+
+test("sectionTagPlan leaves mixed and small sections on per-field tags", () => {
+  const mixed = M.sectionTagPlan(["daily_video.fps", "webapp.host", "webapp.port", "webapp.accent_color"]);
+  assert.equal(mixed.heading, null);
+  assert.equal(mixed.fieldTag("daily_video.fps").text, "Next build");
+  assert.equal(mixed.fieldTag("webapp.accent_color"), null);
+  const small = M.sectionTagPlan(["daily_video.fps", "daily_video.crf"]);
+  assert.equal(small.heading, null);
+  assert.equal(small.fieldTag("daily_video.fps").text, "Next build");
+  assert.equal(M.sectionTagPlan([]).heading, null);
+});
+
+test("app.js applies the section plan after building a Config section", () => {
+  assert.match(APP_JS, /replaceChildren\(CONFIG_BUILDERS\[state\.configSection\]\(\)\);\s*applySectionTags\(body\);/);
+  assert.match(APP_JS, /M\.sectionTagPlan\(/);
+});

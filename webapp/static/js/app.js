@@ -2005,6 +2005,7 @@ window.addEventListener("beforeunload", e => {
 function renderConfigSection() {
   const body = document.getElementById("cfg-section-body");
   body.replaceChildren(CONFIG_BUILDERS[state.configSection]());
+  applySectionTags(body);
   document.querySelectorAll("#sidebar [data-section]").forEach(a => {
     const on = a.dataset.section === state.configSection;
     a.classList.toggle("is-active", on);
@@ -2014,6 +2015,28 @@ function renderConfigSection() {
   if (select) select.value = state.configSection;
   applyDeps();
   updateCfgDirty();
+}
+
+// One "Next build" tag on the section heading when most fields share it, and
+// per-field tags only where a field differs (M.sectionTagPlan). Runs after the
+// builder, so fieldRow and sensitivityGroup keep tagging on their own.
+function applySectionTags(body) {
+  const rows = [...body.querySelectorAll(".cfg-field")];
+  const pathOf = row => { const el = row.querySelector("[data-path]"); return el ? el.dataset.path : null; };
+  const plan = M.sectionTagPlan(rows.map(pathOf).filter(Boolean));
+  if (!plan.heading) return;
+  const tagEl = t => h("span", {class: `apply-tag is-${t.kind}`, title: t.title, text: t.text});
+  const title = body.querySelector(".cfg-section-title");
+  if (title) title.append(tagEl(plan.heading));
+  rows.forEach(row => {
+    const label = row.querySelector(".field-label");
+    if (!label) return;
+    label.querySelectorAll(".apply-tag").forEach(el => el.remove());
+    const path = pathOf(row);
+    const t = path ? plan.fieldTag(path) : null;
+    if (t) label.append(tagEl(t));
+  });
+  body.querySelectorAll(".cfg-subsection h3 .apply-tag.is-build").forEach(el => el.remove());
 }
 
 function showConfigSection(id) {

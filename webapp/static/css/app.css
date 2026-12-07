@@ -1027,6 +1027,7 @@ details.more[open] { flex: 1 0 100%; }
   color: var(--text-2); font-size: var(--fs-xs); font-weight: var(--fw-regular);
   white-space: nowrap; vertical-align: baseline;
 }
+.cfg-section-title .apply-tag { display: inline-block; margin: 0 0 0 var(--space-2); font-weight: var(--fw-regular); vertical-align: middle; }
 .cfg-subsection h3 .apply-tag { display: inline-block; margin: 0 0 0 var(--space-2); font-weight: var(--fw-regular); vertical-align: middle; }
 
 /* One native <dialog>. It grows from the button that opened it (app.js sets the

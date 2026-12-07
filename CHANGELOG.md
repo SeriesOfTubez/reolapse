@@ -71,6 +71,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Config: one "Next build" tag per section** where most settings apply at the
+  next build (Video, Yearly video, Event clips, Storage & retention), instead of
+  the same tag on every field. Fields that differ keep their own tag: "Applies
+  now" for a live setting, the restart tag as before.
 - **Past days in the capture availability report are cached** on disk
   (`availability_cache.json` in the storage root, keyed by the day's snapshot
   folder, its daily video and the capture schedule), so a 14-day report no

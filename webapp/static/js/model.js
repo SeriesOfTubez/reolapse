@@ -515,6 +515,32 @@
     return null;
   }
 
+  // Section-level tag: when most of a section's settings apply at the next
+  // build (Video, in practice), one "Next build" tag on the section heading
+  // replaces the same tag on every field, and only the fields that differ keep
+  // one of their own: "Applies now" for a live setting, the restart tag as
+  // before. Elsewhere the per-field tags are unchanged. `paths` are the
+  // section's field paths; returns {heading: tag|null, fieldTag(path): tag|null}.
+  const NOW_TAG = {kind: "now", text: "Applies now", title: "Takes effect as soon as you save."};
+  const SECTION_TAG_MIN_FIELDS = 3;
+  function sectionTagPlan(paths) {
+    const list = paths || [];
+    const build = list.filter(p => { const t = appliesTag(p); return t && t.kind === "build"; }).length;
+    const hoist = list.length >= SECTION_TAG_MIN_FIELDS && build * 2 > list.length;
+    const heading = hoist ? appliesTag(list.find(p => { const t = appliesTag(p); return t && t.kind === "build"; })) : null;
+    return {
+      heading,
+      fieldTag(path) {
+        const own = appliesTag(path);
+        if (!heading) return own;
+        if (own && own.kind === "build") return null;           // said once, on the heading
+        if (own) return own;                                    // a restart
+        const e = appliesFor(path);
+        return e && e.when === "now" ? NOW_TAG : null;          // live: say so, or it reads as build
+      },
+    };
+  }
+
   // Leaf paths that differ between a snapshot (JSON string) and a config, like
   // changedPaths, but cameras are walked per index (as cameras.<i>.<key>) so the
   // applies-map can tell a renamed camera from a changed capture interval. A
@@ -986,6 +1012,7 @@
     APPLIES, normalizePath, appliesFor, appliesTag, changedFields, classifyChanges,
     restartServices, restartCue, needsCaptureConfirm,
     CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
+    sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView,
     ATTENTION, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
     cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
