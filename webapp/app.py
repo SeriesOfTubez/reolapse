@@ -44,7 +44,7 @@ from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_DAYS,  # noqa: E402
                     local_today, mp4_duration_seconds, newest_frame, read_build_history,
                     read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
-                    webapp_setting, webapp_setting_valid, write_config_text)
+                    webapp_autoplay, webapp_setting, webapp_setting_valid, write_config_text)
 from config_validation import (ACCENT_COLORS, CAMERA_NAME_RE, ENV_VAR_RE,  # noqa: E402,F401
                                LEGACY_ACCENTS, MAX_FORECAST_DAYS, MIN_INTERVAL_SECONDS,
                                MQTT_SLUG_RE, REQUIRED_SECTIONS, validate_config,
@@ -684,6 +684,8 @@ def create_app(cfg, config_path=None):
             "videos": videos,
             "warnings": config_warnings(cfg),
             "version": APP_VERSION,
+            # Public (the video pages have no login); a plain boolean.
+            "autoplay": webapp_autoplay(cfg),
         })
 
     @app.get("/api/build-status")

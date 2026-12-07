@@ -7,6 +7,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **`webapp.autoplay`** (default off): a Config checkbox under Web UI & access. On, the
+  newest video starts as soon as you open Daily, Yearly or Events. Applies as soon as you save.
 - **A Home page** is now the landing view (the first item in the header). A
   "needs attention" banner appears only when something does (a camera with no
   frame for more than three intervals while it should be capturing, a gap of 30
@@ -71,6 +73,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Videos no longer autoplay** when you open Daily, Yearly or Events: the newest loads
+  paused (first frame and length only) instead of streaming at once. Clicking a video, or Play
+  on the Home page, still plays it. A refresh after a build no longer restarts the video you are
+  watching. Turn the old behaviour back on with `webapp.autoplay`.
 - **Config: one "Next build" tag per section** where most settings apply at the
   next build (Video, Yearly video, Event clips, Storage & retention), instead of
   the same tag on every field. Fields that differ keep their own tag: "Applies

@@ -182,6 +182,15 @@ def webapp_setting(cfg, key):
     return value if webapp_setting_valid(key, value) else WEBAPP_SETTINGS[key][0]
 
 
+def webapp_autoplay(cfg):
+    """`webapp.autoplay`: start the newest video as soon as a video view opens.
+    A boolean, default False; anything else (absent, a string, a number) reads as
+    False and never raises. Kept apart from WEBAPP_SETTINGS, which is whole
+    numbers with ranges."""
+    web = (cfg or {}).get("webapp")
+    return web.get("autoplay") is True if isinstance(web, dict) else False
+
+
 class ConfigInvalid(Exception):
     """config.yaml parsed but failed the `validate` callback given to load_config."""
 

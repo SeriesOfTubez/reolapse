@@ -348,3 +348,68 @@ test("app.js applies the section plan after building a Config section", () => {
   assert.match(APP_JS, /replaceChildren\(CONFIG_BUILDERS\[state\.configSection\]\(\)\);\s*applySectionTags\(body\);/);
   assert.match(APP_JS, /M\.sectionTagPlan\(/);
 });
+
+// ---- RL-31: no autoplay when a video view opens --------------------------
+test("RL-31: shouldAutoplay truth table", () => {
+  const f = (explicit, setting) => M.shouldAutoplay({explicit, setting});
+  assert.equal(f(false, false), false);   // opening a view, setting off: paused
+  assert.equal(f(false, true), true);     // opening a view, setting on: plays
+  assert.equal(f(true, false), true);     // a deliberate choice always plays
+  assert.equal(f(true, true), true);
+  assert.equal(f(undefined, undefined), false);
+  assert.equal(M.shouldAutoplay(), false);
+  assert.equal(M.shouldAutoplay({}), false);
+  // Only a real boolean counts: a truthy string from a hand-edit does not.
+  assert.equal(f(false, "true"), false);
+  assert.equal(f(false, 1), false);
+  assert.equal(f("yes", false), false);
+});
+
+test("RL-31: webapp.autoplay applies now, and has a Config control", () => {
+  assert.equal((M.appliesFor("webapp.autoplay") || {}).when, "now");
+  assert.equal(M.appliesTag("webapp.autoplay"), null);
+  assert.ok(renderedPaths().has("webapp.autoplay"), "no control renders webapp.autoplay");
+});
+
+test("RL-31: play() decides by shouldAutoplay and sets preload by it", () => {
+  const body = APP_JS.slice(APP_JS.indexOf("function play(v, itemEl, opts)"));
+  const fn = body.slice(0, body.indexOf("\n}\n"));
+  assert.ok(fn.length > 200, "play() not found");
+  assert.ok(!/autoplay:\s*true/.test(fn), "play() still hard-codes autoplay: true");
+  assert.match(fn, /M\.shouldAutoplay\(\{explicit: !!\(opts && opts\.explicit\), setting: state\.autoplay\}\)/);
+  assert.match(fn, /autoplay: playNow/);
+  assert.match(fn, /preload: playNow \? "auto" : "metadata"/);
+  assert.match(fn, /if \(playNow\) \{\s*const started = video\.play\(\)/);
+});
+
+test("RL-31: list clicks and Home's Play/card links are explicit; opening a view is not", () => {
+  assert.match(APP_JS, /div\.onclick = \(\) => play\(v, div, \{explicit: true\}\)/);
+  assert.match(APP_JS, /homeOpenVideo\(v\.type, v\.camera, v\.label, true\)/);               // Play button
+  assert.match(APP_JS, /homeOpenVideo\("daily", c\.name, yesterday, true\)/);
+  assert.match(APP_JS, /homeOpenVideo\("yearly", c\.name, null, true\)/);
+  assert.doesNotMatch(APP_JS, /homeOpenVideo\("events", c\.name[^)]*true/);   // Events card just opens
+  // The only other play() call is renderList's, passing the flag from Home's request.
+  const calls = [...APP_JS.matchAll(/\bplay\(([^)]*)\)/g)].map(m => m[1]).filter(a => /^\w+, \w+/.test(a) && a !== "v, itemEl, opts");   // not the definition
+  assert.deepEqual(calls.sort(), ["pick, pickEl, {explicit}", "v, div, {explicit: true}"].sort());
+});
+
+test("RL-31: load() re-reads the setting and a refresh keeps the playing video", () => {
+  assert.match(APP_JS, /state\.autoplay = data\.autoplay === true/);
+  assert.match(APP_JS, /else refresh\(\{keep: true\}\)/);
+  const fn = APP_JS.slice(APP_JS.indexOf("function renderList(opts)"));
+  const body = fn.slice(0, fn.indexOf("\n}\n"));
+  const keepAt = body.indexOf("if (keepEl)");
+  const playAt = body.indexOf("play(pick, pickEl");
+  assert.ok(keepAt > 0 && playAt > keepAt, "the keep-current return must come before play()");
+  assert.match(body.slice(keepAt, playAt), /return;/);
+  // Only a refresh asks to keep; navigation and delete call refresh()/renderList() bare.
+  assert.equal([...APP_JS.matchAll(/keep: true/g)].length, 1);
+});
+
+test("a refresh keeps the player only while the watched file is unchanged, and reopens a rebuilt one", () => {
+  const body = APP_JS.slice(APP_JS.indexOf("function renderList(opts)"), APP_JS.indexOf("function play(v, itemEl, opts)"));
+  assert.ok(body.length > 0);
+  assert.match(body, /same\.built_at === cur\.built_at && same\.size_mb === cur\.size_mb/);
+  assert.match(body, /const rebuiltEl = opts && opts\.keep && !want && same/);
+  assert.match(body, /pick = same;/);
+});

@@ -455,7 +455,7 @@
   ], {by: ["capture"]});
   // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
   tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
-  tag("now", ["webapp.accent_color", "webapp.session_hours", "webapp.login_max_failures",
+  tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds"], {by: ["web"]});
   const BUILD_CONSUMERS = {
     "daily_video.fps": "build_timelapse.py:709", "daily_video.crf": "build_timelapse.py:709",
@@ -463,9 +463,9 @@
     "daily_video.max_height": "build_timelapse.py:711",
     "daily_video.max_bitrate_mbps": "build_timelapse.py:463",
     "daily_video.preset": "build_timelapse.py:713",
-    "daily_video.include_events": "common.py:372",
+    "daily_video.include_events": "common.py:381",
     "daily_video.retention_days": "build_timelapse.py:742",
-    "cameras.*.include_events_in_daily": "common.py:370",
+    "cameras.*.include_events_in_daily": "common.py:379",
     "yearly.fps": "build_timelapse.py:1103", "yearly.crf": "build_timelapse.py:1103",
     "yearly.deflicker_size": "build_timelapse.py:1104", "yearly.preset": "build_timelapse.py:1107",
     "yearly.min_days_before_render": "build_timelapse.py:1082",
@@ -474,8 +474,8 @@
     "yearly.video_window": "build_timelapse.py:542",
     "yearly.retention_years": "build_timelapse.py:767",
     "events_video.tags": "build_timelapse.py:983",
-    "events_video.min_seconds": "common.py:396",
-    "events_video.gap_minutes": "common.py:427",
+    "events_video.min_seconds": "common.py:405",
+    "events_video.gap_minutes": "common.py:436",
     "events_video.fps": "build_timelapse.py:1015", "events_video.crf": "build_timelapse.py:1015",
     "events_video.deflicker_size": "build_timelapse.py:996",
     "events_video.preset": "build_timelapse.py:1022",
@@ -674,6 +674,15 @@
   ];
   const VIDEO_VIEWS = ["daily", "yearly", "events"];
   function isVideoView(type) { return VIDEO_VIEWS.includes(type); }
+
+  // RL-31: does a video start playing by itself? Only a deliberate choice (a
+  // list click, Home's Play, a Home card link) always does; merely opening a
+  // video view does so only when the autoplay setting is on. The setting must be
+  // exactly true: anything else counts as off.
+  function shouldAutoplay(opts) {
+    const o = opts || {};
+    return o.explicit === true || o.setting === true;
+  }
 
 
   // ---- Home dashboard (RL-24) ---------------------------------------------
@@ -1014,7 +1023,7 @@
     restartServices, restartCue, needsCaptureConfirm,
     CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
     sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
-    TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView,
+    TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView, shouldAutoplay,
     ATTENTION, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
     cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
     attentionItems, homeTiles, buildRows, noteworthyDays, nextBuildLabel, storageSegments,
