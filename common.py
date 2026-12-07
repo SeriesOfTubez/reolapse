@@ -120,6 +120,18 @@ def locked_config_file(path, mode="r"):
                 fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
+def config_signature(path):
+    """(mtime_ns, size, inode) of config.yaml, or None if it can't be stat'd.
+    Cheap enough to take on every request; an in-place rewrite always changes
+    mtime_ns, and an editor's rename-over changes the inode. Shared by the web
+    app's reload and capture's (RL-26) so the two agree on what "changed" means."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+
 def read_config_text(path):
     """config.yaml's text, read under a shared lock (see locked_config_file)."""
     with locked_config_file(path) as f:
@@ -170,7 +182,21 @@ def webapp_setting(cfg, key):
     return value if webapp_setting_valid(key, value) else WEBAPP_SETTINGS[key][0]
 
 
-def load_config(config_path=None):
+class ConfigInvalid(Exception):
+    """config.yaml parsed but failed the `validate` callback given to load_config."""
+
+    def __init__(self, problems):
+        self.problems = list(problems)
+        super().__init__("; ".join(self.problems))
+
+
+def load_config(config_path=None, validate=None):
+    """Load config.yaml under the shared lock, interpolate ${VAR}s, resolve the
+    storage root. `validate`, when given, is called with the RAW parsed YAML
+    (before ${VAR} interpolation, which is what validate_config expects: a
+    camera password must still read as a reference, not as the secret) and
+    returns a list of problems; any problem raises ConfigInvalid. Capture's
+    live reload uses it; every other caller leaves it None."""
     load_dotenv(APP_ROOT / ".env", override=False)
 
     config_path = Path(config_path or DEFAULT_CONFIG).resolve()
@@ -182,6 +208,11 @@ def load_config(config_path=None):
     with locked_config_file(config_path) as f:
         cfg = yaml.safe_load(f)
 
+    if validate is not None:
+        problems = validate(cfg)
+        if problems:
+            raise ConfigInvalid(problems)
+
     cfg = _interpolate(cfg)
 
     root = Path(cfg["storage"]["root"])
@@ -189,6 +220,57 @@ def load_config(config_path=None):
         root = (config_path.parent / root).resolve()
     cfg["storage"]["root"] = root
     return cfg
+
+
+CAPTURE_CONFIG_NAME = "capture_config.json"
+
+
+def capture_config_path(cfg) -> Path:
+    return Path(cfg["storage"]["root"]) / CAPTURE_CONFIG_NAME
+
+
+def write_capture_config(cfg, signature, changed_sections, event="reload",
+                         storage_root_pending_restart=False, when=None):
+    """Record which config.yaml capture is running on (RL-26), so the web app
+    can say when a save was picked up instead of guessing. Written atomically
+    (temp file + rename in the same directory) so a reader never sees half a
+    file. `cfg` is capture's RUNNING config, so the file lives under the root
+    capture is actually using. Never raises: a status file must not stop
+    capture; returns whether it was written."""
+    path = capture_config_path(cfg)
+    when = when or datetime.now().astimezone()
+    payload = {
+        "event": event,                       # "startup" or "reload"
+        "signature": list(signature) if signature else None,
+        "loaded_at": when.isoformat(timespec="seconds"),
+        "changed_sections": sorted(changed_sections),
+        "storage_root_pending_restart": bool(storage_root_pending_restart),
+    }
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        logging.getLogger("reolapse.storage").warning(
+            "could not write %s: %s", path, exc)
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return False
+
+
+def read_capture_config(cfg):
+    """The dict write_capture_config last wrote under cfg's storage root, or
+    None when capture has not written one (older capture, not started yet) or
+    the file is unreadable. The web app's reader for RL-21 Phase 3."""
+    try:
+        data = json.loads(capture_config_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def check_storage_writable(root, log=None):

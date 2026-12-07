@@ -584,3 +584,35 @@ test.describe("tagIconName", () => {
     assert.equal(M.tagIconName("rain"), null);
   });
 });
+
+test.describe("save confirmation (RL-26)", () => {
+  const key = "1796608659898634011:1553:3264965";
+  const status = {signature_key: key, loaded_at: "2026-12-06T19:57:42-06:00"};
+
+  test("matching signature confirms with the server's clock time", () => {
+    assert.deepEqual(M.captureConfirm(key, status, 3000), {done: true, ok: true, at: "19:57:42"});
+  });
+
+  test("an older signature or no status keeps waiting, then times out", () => {
+    const old = {signature_key: "1:2:3", loaded_at: "2026-12-06T19:50:00-06:00"};
+    assert.deepEqual(M.captureConfirm(key, old, 3000), {done: false});
+    assert.deepEqual(M.captureConfirm(key, null, 3000), {done: false});
+    assert.deepEqual(M.captureConfirm(key, {}, M.CAPTURE_CONFIRM_TIMEOUT_MS), {done: true, ok: false});
+    assert.equal(M.captureConfirm(key, old, M.CAPTURE_CONFIRM_TIMEOUT_MS - 1).done, false);
+  });
+
+  test("no saved key never confirms", () => {
+    assert.equal(M.captureConfirm(null, {signature_key: null}, 1000).done, false);
+  });
+
+  test("messages: short, restart only when named, a warning on timeout", () => {
+    assert.deepEqual(M.savedMessage([], null), {cls: "ok", text: "Saved."});
+    assert.deepEqual(M.savedMessage([], {done: true, ok: true, at: "19:57:42"}),
+                     {cls: "ok", text: "Saved · capture applied it at 19:57:42"});
+    assert.equal(M.savedMessage(["webapp.workers"], null).text,
+                 "Saved · restart needed for: webapp.workers");
+    const late = M.savedMessage([], {done: true, ok: false});
+    assert.equal(late.cls, "error");
+    assert.match(late.text, /hasn't picked it up after 20 s\. Is reolapse-capture running\?/);
+  });
+});

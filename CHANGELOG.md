@@ -44,6 +44,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Capture applies config changes without a restart.** It checks `config.yaml` every few seconds and switches to a saved change by itself, keeping pending night builds and any active burst; new weather thresholds apply at once. A config it can't load or validate is logged once and the previous one stays in force (startup warns about the same problems). MQTT reconnects only when its settings, the camera list or the time zone change. Capture records what it loaded in `capture_config.json` under the storage root. Still restart-only: `storage.root`, and the web server's host, port, workers and threads.
 - **Wind is its own event (`wind`), no longer a kind of `storm`.** Gusts at or
   above `events.wind_gust_kmh` (default 60 km/h) now tag `wind`, live and in
   the forecast; `storm` means a thunder code, CAPE with rain, or an NWS

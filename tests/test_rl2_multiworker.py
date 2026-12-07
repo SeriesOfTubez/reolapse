@@ -370,7 +370,8 @@ class ConfigReload(Env):
         with mock.patch.object(webapp, "load_config", wraps=webapp.load_config) as loads:
             res = ca.post("/api/config", json=body)
             self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-            self.assertIn("every worker", res.get_json()["note"])
+            # RL-26 shortened the note to "Saved."; the cross-worker reach is
+            # what this test proves, by serving from B below.
             self.assertEqual(self.accent(ca), "blue")
             # The writer adopted its own save directly and recorded the
             # signature, so serving a request did not reload a second time.

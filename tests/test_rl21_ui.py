@@ -429,7 +429,7 @@ class LegacyAccents(Env):
                          {k: v for k, v in old.items() if k != "blue"})
 
     def test_each_old_name_maps_to_the_current_accent_nearest_in_hue(self):
-        """Jason, 2026-12-06: remap old values "to the closest match". The old
+        """Old accent names remap to the closest match. The old
         hexes are the pre-0.7.0 palette; the nearest current accent by OKLCH
         hue must be the one LEGACY_ACCENTS names (graphite has no hue and is
         never a target)."""

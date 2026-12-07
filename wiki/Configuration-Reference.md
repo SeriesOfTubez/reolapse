@@ -40,7 +40,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `events_video.gap_minutes` / `gap_minutes_by_tag` | Minutes of quiet that still count as one event (default `20`); optional per-tag override. Shared with the daily video's event-frame exclusion filter, so both agree on where one event ends and the next begins |
 | `events_video.deflicker_size` / `deflicker_by_tag` | Deflicker for event clips — off by default (protects lightning in storm clips), overridable per tag (e.g. enable for `snow`) |
 | `events_video.retention_days` | Delete an event clip this many days after its date; `0` = forever |
-| `mqtt.*` | Optional, off by default: publish status to Home Assistant over MQTT (`enabled`, `host`, `port`, `username`, `password` as a `${VAR}`, `tls`, `tls_ca`, `node_id`, `discovery_prefix`, `base_url`, `publish_interval_seconds`). Read-only; runs in the capture service, so changes need a capture restart — see [Home Assistant (MQTT)](Home-Assistant) |
+| `mqtt.*` | Optional, off by default: publish status to Home Assistant over MQTT (`enabled`, `host`, `port`, `username`, `password` as a `${VAR}`, `tls`, `tls_ca`, `node_id`, `discovery_prefix`, `base_url`, `publish_interval_seconds`). Read-only; runs in the capture service, which applies changes within a few seconds (reconnecting to the broker) — see [Home Assistant (MQTT)](Home-Assistant) |
 | `webapp.accent_color` | UI accent color: `indigo` (default), `rose`, `tangerine`, `lime`, `teal`, `blue`, `violet`, `orchid`, `graphite` (neutral grey). Old names are still accepted and shown as the nearest new colour: `amber`/`red` → `tangerine`, `yellow` → `lime`, `green` → `teal`, `purple` → `violet` |
 | `webapp.workers` / `webapp.threads` | Gunicorn worker processes (default `2`, 1-16) and threads per worker (default `8`, 1-64). Restart the web service to apply. On the Config page (Web UI section) |
 | `webapp.session_hours` | How long a login lasts (default `12`, 1-720). Applies to new logins. On the Config page (Web UI section) |
@@ -71,10 +71,17 @@ dropdown, radio, or text field.
   scratch, so things like a camera's `ptz_home` block or
   `events_video.deflicker_by_tag` survive a save untouched even though
   there's no form control for them yet.
-- **Saving does not restart anything by itself.** The web UI picks up most
-  changes on next page load (accent color is immediate), but `capture.py` and
-  `build_timelapse.py` are separate processes — they only pick up a saved
-  change after a restart.
+- **Most changes apply without a restart.** The web app re-reads
+  `config.yaml` as soon as it changes, and the Config page switches the
+  accent color the moment you save. Capture checks the file every few seconds and switches to a saved
+  change by itself, keeping pending night builds and any active burst; a
+  config it can't load or validate is logged and the previous one stays in
+  force. Every video build reads the config when it starts, so encode,
+  yearly, event-clip and retention settings apply from the next build. Only
+  two kinds of setting still need a restart: `storage.root` (capture keeps the
+  old location until `upgrade.sh` has been re-run and capture restarted) and
+  `webapp.host`, `port`, `workers` and `threads` (the web server binds them at
+  start).
 - **Restart services button.** On a systemd deployment, the Config page's
   footer has a **Restart services** button that runs
   `systemctl restart reolapse-capture.service` and

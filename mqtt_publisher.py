@@ -493,8 +493,8 @@ def build_states(cfg, settings, tz):
 # --------------------------------------------------------------------------
 
 class Publisher:
-    """Background publisher. `get_cfg()` returns the config (capture passes the
-    dict it loaded at startup, so setting changes need a capture restart),
+    """Background publisher. `get_cfg()` returns the config (capture passes a getter
+    that follows its live config reload, RL-26),
     `tz_fn()` the resolved capture tzinfo, and `update_fn()` the cached
     update_check.check_for_update() dict. All three are injected so this module
     stays independent of its caller."""
@@ -518,6 +518,7 @@ class Publisher:
         self._videos = None           # baseline set, None until first look
         self._forecast = (None, ("none", {}))   # (fetched_at, (state, attrs))
         self._conn_logged = None      # last connection state we logged
+        self._closing = False         # True while we disconnect on purpose
         self._last_error = None
 
     # -- lifecycle -----------------------------------------------------------
@@ -683,6 +684,15 @@ class Publisher:
         self._publish(topic, payload, retain=True)
         self._cache[topic] = payload
 
+    def _on_disconnect(self, host, port, reason):
+        self._connected.clear()
+        if self._closing:
+            # We hung up on purpose (stop, or new settings): not a fault.
+            log.info("MQTT disconnected from %s:%s (settings changed or stopping)", host, port)
+            return
+        self._log_conn("down", "MQTT disconnected from %s:%s (%s); reconnecting",
+                       host, port, reason)
+
     def _log_conn(self, state, msg, *args):
         """Log a connection transition once, not once per retry."""
         if state != self._conn_logged:
@@ -692,6 +702,7 @@ class Publisher:
     def _open(self, settings, sig):
         import paho.mqtt.client as mqtt
         node = settings["node_id"]
+        self._closing = False
         client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
                              client_id=settings["client_id"])
         if settings["username"]:
@@ -724,9 +735,7 @@ class Publisher:
                 self._log_conn("down", "MQTT cannot reach broker %s:%s; retrying", host, port)
 
         def on_disconnect(_c, _ud, _flags, reason, _props=None):
-            self._connected.clear()
-            self._log_conn("down", "MQTT disconnected from %s:%s (%s); reconnecting",
-                           host, port, reason)
+            self._on_disconnect(host, port, reason)
 
         def on_message(_c, _ud, msg):
             if msg.topic == birth and msg.payload == b"online":
@@ -747,6 +756,7 @@ class Publisher:
         client, settings = self._client, self._settings
         if client is None:
             return
+        self._closing = True
         try:
             if publish_offline and self._connected.is_set() and settings:
                 info = client.publish(status_topic(settings["node_id"]), OFFLINE,
@@ -780,3 +790,21 @@ def ensure_started(get_cfg, tz_fn=None, update_fn=None):
             atexit.register(_instance.stop)
         _instance.start()
         return _instance
+
+
+def stop_instance():
+    """Stop the process-wide publisher (clean disconnect, publishes offline) and
+    forget it, so a later ensure_started builds a fresh one. Used by capture's
+    live config reload when the mqtt section changes (RL-26). A no-op when none
+    is running."""
+    global _instance
+    with _instance_lock:
+        inst, _instance = _instance, None
+    if inst is None:
+        return False
+    try:
+        atexit.unregister(inst.stop)
+    except Exception:
+        pass
+    inst.stop()
+    return True
