@@ -18,18 +18,20 @@ import subprocess
 import sys
 import time
 import uuid
+from pathlib import Path
 
 import requests
 import urllib3
 
 import events
 import update_check
-from common import (APP_ROOT, APP_VERSION, camera_daylight_config,
+from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
                     check_storage_writable, classify_capture_failure,
-                    load_config, local_now,
+                    config_signature, load_config, local_now,
                     local_today, probe_frame_count, record_capture_miss,
-                    snapshots_dir, tzinfo_for, videos_dir)
+                    snapshots_dir, tzinfo_for, videos_dir, write_capture_config)
+from config_validation import validate_config
 
 # A "night" spans midnight, so night frames are bucketed by a noon-to-noon
 # logical day (shift the timestamp back 12h). That makes one evening + the
@@ -49,6 +51,12 @@ JPEG_MAGIC = b"\xff\xd8"
 # also the storm-burst interval, so it's a sane, tested minimum. Enforced here
 # and rejected by the web config validator.
 MIN_INTERVAL_SECONDS = 10
+
+# The sleep between capture ticks is taken in slices of at most this long, and
+# config.yaml's signature is checked after each, so a saved change is picked up
+# within about this many seconds whatever the capture interval (RL-26). A fixed
+# constant, not a setting: promote it only if someone needs it tuned.
+CONFIG_POLL_SECONDS = 5
 
 
 class Conditions:
@@ -72,6 +80,18 @@ class Conditions:
         # Last successful result per source, so a failed poll can carry the
         # previous answer forward instead of reading as all-clear.
         self._last_good = {}
+
+    def adopt(self, previous):
+        """Carry live state over from the Conditions this one replaces on a
+        config reload (RL-26), so an active burst continues and an unchanged tag
+        set is not logged again as a change. _last_poll stays unset on purpose:
+        the first refresh() polls straight away, so new thresholds apply now
+        rather than a poll_minutes later. When weather/lunar/season tagging has
+        been turned off, nothing is carried: refresh() would never clear them."""
+        if self.enabled:
+            self.tags = dict(previous.tags)
+            self._known = None if previous._known is None else set(previous._known)
+            self._last_good = dict(previous._last_good)
 
     def _stale_grace(self):
         """How long a failed source keeps reporting its last known tags.
@@ -461,22 +481,53 @@ def trigger_night_build(config_path, date, camera=None):
         log.exception("failed to launch night build for %s", date)
 
 
-def start_mqtt(cfg, tz):
-    """Start the Home Assistant publisher thread if mqtt.enabled. Config is read
-    once, so MQTT setting changes need a capture restart. Never raises: the HA
-    integration must not take capture down. paho-mqtt is only imported (inside
-    mqtt_publisher) when this is enabled."""
+def start_mqtt(cfg, tz, get_cfg=None, get_tz=None):
+    """Start the Home Assistant publisher thread if mqtt.enabled. `get_cfg` and
+    `get_tz` let the loop hand the publisher the CURRENT config after a live
+    reload (RL-26); without them it keeps the dict it was given. Never raises:
+    the HA integration must not take capture down. paho-mqtt is only imported
+    (inside mqtt_publisher) when this is enabled."""
     if not (cfg.get("mqtt") or {}).get("enabled"):
         return
     try:
         import mqtt_publisher
-        mqtt_publisher.ensure_started(lambda: cfg, lambda: tz,
+        mqtt_publisher.ensure_started(get_cfg or (lambda: cfg), get_tz or (lambda: tz),
                                       update_check.check_for_update)
     except Exception:
         log.exception("could not start the MQTT publisher")
 
 
-def loop(cfg, config_path=None):
+def stop_mqtt():
+    """Stop the publisher if one is running (publishes offline first). Never
+    raises, and never imports mqtt_publisher when MQTT was never started."""
+    if "mqtt_publisher" not in sys.modules:
+        return
+    try:
+        sys.modules["mqtt_publisher"].stop_instance()
+    except Exception:
+        log.exception("could not stop the MQTT publisher")
+
+
+class Runtime:
+    """Everything capture derives from one loaded config: the timezone, the
+    weather/astronomy tracker, and per-camera window, interval and event
+    opt-out. Startup and every live reload build one through build_runtime(),
+    so there is a single code path for "config in, working state out"."""
+
+    def __init__(self, cfg, tz, conditions, windows, intervals, events_on):
+        self.cfg = cfg
+        self.tz = tz
+        self.conditions = conditions
+        self.windows = windows
+        self.intervals = intervals
+        self.events_on = events_on
+
+    @property
+    def tz_key(self):
+        return getattr(self.tz, "key", None)
+
+
+def build_runtime(cfg):
     configured_interval = cfg["capture"]["interval_seconds"]
     if configured_interval < MIN_INTERVAL_SECONDS:
         log.warning("capture.interval_seconds=%s is below the %ds minimum — using %ds "
@@ -486,7 +537,7 @@ def loop(cfg, config_path=None):
     log.info("capture timezone: %s", tz.key if tz is not None else "host system default")
     conditions = Conditions(cfg)
 
-    # One window and one interval per camera, resolved once at startup.
+    # One window and one interval per camera, resolved once per (re)load.
     windows = {cam["name"]: DaylightWindow(cfg, tz, cam) for cam in cfg["cameras"]}
     intervals = {cam["name"]: camera_interval_seconds(cfg, cam, MIN_INTERVAL_SECONDS)
                  for cam in cfg["cameras"]}
@@ -503,73 +554,252 @@ def loop(cfg, config_path=None):
     if any(w.night for w in windows.values()):
         log.info("night mode active; each night's video is built ~%d min after "
                  "that camera's window closes at dawn", NIGHT_BUILD_DELAY.seconds // 60)
+    return Runtime(cfg, tz, conditions, windows, intervals, events_on)
 
-    start_mqtt(cfg, tz)
 
-    last_prune_day = None
-    # Per-camera night-build bookkeeping, keyed by camera name.
-    was_in_window = {}
-    pending_build = {}
-    # Which clock-aligned slot each camera last fired in, so cameras on
-    # different intervals stay aligned to the wall clock instead of drifting.
-    last_slot = {}
-    while True:
+class LoopState:
+    """What the loop carries between ticks, and across a config reload."""
+
+    def __init__(self, rt):
+        self.rt = rt
+        self.last_prune_day = None
+        # Per-camera night-build bookkeeping, keyed by camera name.
+        self.was_in_window = {}
+        self.pending_build = {}
+        # Which clock-aligned slot each camera last fired in, so cameras on
+        # different intervals stay aligned to the wall clock instead of drifting.
+        self.last_slot = {}
+
+
+class ConfigWatcher:
+    """Notices config.yaml changing on disk, the same way the web app does:
+    by (mtime_ns, size, inode) signature. A file that fails to load or to
+    validate is logged once and not retried until the file changes again."""
+
+    def __init__(self, path, signature):
+        self.path = Path(path).resolve()
+        self.sig = signature
+        self.bad_sig = None
+
+    def poll(self):
+        """(new_cfg, signature) when the file changed and loaded cleanly, else
+        None. Does not adopt the signature: reload_config calls accept() or
+        reject() once it knows whether the new config could be built."""
+        sig = config_signature(self.path)
+        if sig is None or sig in (self.sig, self.bad_sig):
+            return None
         try:
-            conditions.refresh()
-        except Exception:
-            # Weather/ephemeris lookups and the conditions-log write all
-            # happen in here, and none are worth losing frames over. Left
-            # unguarded, an ENOSPC on that write propagated out of the loop
-            # and killed capture outright; systemd restarted it 30s later,
-            # it re-detected the same change and crashed again -- a restart
-            # loop for as long as the disk stayed full. Frames matter more
-            # than tags.
-            log.exception("conditions refresh failed; continuing with %s",
-                          sorted(conditions.tags) or "no tags")
+            # load_config takes the shared flock, so a save in progress is waited
+            # for rather than read half-written. SystemExit is how it reports a
+            # missing file or an unset ${VAR}.
+            new_cfg = load_config(str(self.path), validate=validate_config)
+        except (Exception, SystemExit) as exc:
+            self.reject(sig, exc)
+            return None
+        return new_cfg, sig
+
+    def accept(self, sig):
+        self.sig, self.bad_sig = sig, None
+
+    def reject(self, sig, exc):
+        self.bad_sig = sig
+        log.error("config.yaml changed on disk but could not be used; keeping the "
+                  "previous config until it is fixed: %s", exc)
+
+
+def changed_sections(old_cfg, new_cfg):
+    """Top-level config sections whose contents differ."""
+    return sorted(k for k in set(old_cfg) | set(new_cfg)
+                  if old_cfg.get(k) != new_cfg.get(k))
+
+
+def mqtt_needs_restart(old_rt, new_rt):
+    """The publisher is restarted only when something it is built from changed:
+    the mqtt section, the camera list, or the timezone. A threshold or interval
+    change leaves the connection alone."""
+    names = lambda rt: [c.get("name") for c in rt.cfg["cameras"]]  # noqa: E731
+    return (old_rt.cfg.get("mqtt") != new_rt.cfg.get("mqtt")
+            or names(old_rt) != names(new_rt)
+            or old_rt.tz_key != new_rt.tz_key)
+
+
+def refresh_conditions(conditions):
+    try:
+        conditions.refresh()
+    except Exception:
+        # Weather/ephemeris lookups and the conditions-log write all
+        # happen in here, and none are worth losing frames over. Left
+        # unguarded, an ENOSPC on that write propagated out of the loop
+        # and killed capture outright; systemd restarted it 30s later,
+        # it re-detected the same change and crashed again -- a restart
+        # loop for as long as the disk stayed full. Frames matter more
+        # than tags.
+        log.exception("conditions refresh failed; continuing with %s",
+                      sorted(conditions.tags) or "no tags")
+
+
+def reload_config(state, watcher):
+    """If config.yaml changed and is usable, switch the loop to it. Returns True
+    when the runtime was replaced. Never raises: a bad edit must not stop
+    capture, so the previous runtime stays in force."""
+    loaded = watcher.poll()
+    if loaded is None:
+        return False
+    new_cfg, sig = loaded
+    old = state.rt
+
+    # storage.root is the one thing that cannot change under a running capture:
+    # the systemd sandbox only allows writes to the root installed with, and
+    # changing it needs upgrade.sh. Keep the old root, say so, and record it.
+    root_pending = new_cfg["storage"]["root"] != old.cfg["storage"]["root"]
+    if root_pending:
+        log.warning("storage.root changed to %s, but capture keeps using %s until "
+                    "upgrade.sh is run and capture is restarted",
+                    new_cfg["storage"]["root"], old.cfg["storage"]["root"])
+        new_cfg["storage"]["root"] = old.cfg["storage"]["root"]
+    changed = changed_sections(old.cfg, new_cfg)
+
+    try:
+        new_rt = build_runtime(new_cfg)
+    except Exception as exc:
+        watcher.reject(sig, exc)
+        return False
+    watcher.accept(sig)
+
+    new_rt.conditions.adopt(old.conditions)
+    state.rt = new_rt
+
+    # Per-camera state survives for cameras that still exist (by name).
+    names = set(new_rt.windows)
+    for name in sorted(set(state.pending_build) - names):
+        log.warning("%s: camera removed from config; its pending night build for %s "
+                    "is dropped", name, state.pending_build[name][0])
+    for table in (state.last_slot, state.was_in_window, state.pending_build):
+        for name in set(table) - names:
+            del table[name]
+    # A camera that left night mode must not carry a stale "was in window" flag
+    # into a later switch back, or it would schedule a build for a night that
+    # never closed. (Its pending build, if any, still fires: see the loop.)
+    for name, win in new_rt.windows.items():
+        if not win.night:
+            state.was_in_window.pop(name, None)
+
+    log.info("config reloaded: %s", ", ".join(changed) or "no section changed")
+
+    if mqtt_needs_restart(old, new_rt):
+        if (old.cfg.get("mqtt") or {}).get("enabled"):
+            stop_mqtt()
+        start_mqtt(new_rt.cfg, new_rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
+
+    write_capture_config(new_rt.cfg, sig, changed, event="reload",
+                         storage_root_pending_restart=root_pending)
+    # Apply new thresholds now, not at the next poll.
+    refresh_conditions(new_rt.conditions)
+    return True
+
+
+def try_reload(state, watcher):
+    """reload_config as the loop's wait callback: True if the runtime changed.
+    Anything unexpected is logged and swallowed; capture must keep running."""
+    before = state.rt
+    try:
+        return reload_config(state, watcher)
+    except Exception:
+        log.exception("config reload failed unexpectedly; carrying on")
+        return state.rt is not before
+
+
+def wait_for_next_tick(tick, check):
+    """Sleep to the next wall-clock multiple of `tick`, in slices of at most
+    CONFIG_POLL_SECONDS, calling check() before each slice. Returns True if
+    check() asked to stop early (a reload happened), False on reaching the
+    tick. The target is fixed up front, so slicing never shifts when frames are
+    taken. There is no check once the tick is due: a capture must not be lost
+    to a reload. A change landing in that last slice is picked up at the start
+    of the next wait, straight after the capture."""
+    now = time.time()
+    target = now + (tick - now % tick)
+    while True:
+        remaining = target - time.time()
+        if remaining <= 0:
+            return False
+        if check():
+            return True
+        time.sleep(min(CONFIG_POLL_SECONDS, remaining))
+
+
+def loop(cfg, config_path=None, signature=None):
+    rt = build_runtime(cfg)
+    state = LoopState(rt)
+    # `signature` is the file's signature from BEFORE main() loaded it, so an
+    # edit landing between that load and here is still noticed.
+    watcher = ConfigWatcher(config_path or DEFAULT_CONFIG,
+                            signature if signature is not None
+                            else config_signature(Path(config_path or DEFAULT_CONFIG).resolve()))
+    start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
+    write_capture_config(rt.cfg, watcher.sig, [], event="startup")
+
+    while True:
+        rt = state.rt
+        refresh_conditions(rt.conditions)
         # Burst tags (storm/wind/snow) shorten the interval; pick a burst interval
         # that divides the base one so burst frames stay clock-aligned too.
         # Resolved per camera, so a camera that ignores events keeps its own
         # interval while the rest burst.
-        effective = {name: conditions.interval(secs, events_on.get(name, True))
-                     for name, secs in intervals.items()}
+        effective = {name: rt.conditions.interval(secs, rt.events_on.get(name, True))
+                     for name, secs in rt.intervals.items()}
         # Tick at the fastest camera's rate; slower ones simply aren't due yet.
-        tick = min(effective.values()) if effective else conditions.interval(MIN_INTERVAL_SECONDS)
-        now = time.time()
-        time.sleep(tick - (now % tick))
+        tick = min(effective.values()) if effective else rt.conditions.interval(MIN_INTERVAL_SECONDS)
+        if wait_for_next_tick(tick, lambda: try_reload(state, watcher)):
+            continue  # new config: recompute intervals and tick from it
 
         now = time.time()
         due = set()
         for name, secs in effective.items():
             slot = int(now // secs)
-            if last_slot.get(name) != slot:
-                last_slot[name] = slot
+            if state.last_slot.get(name) != slot:
+                state.last_slot[name] = slot
                 due.add(name)
         if due:
-            run_once(cfg, conditions, windows, tz, due)
+            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due)
 
-        now_local = local_now(tz)
-        for name, win in windows.items():
-            if not win.night:
-                continue
-            # When a camera crosses from its night window into daylight at
-            # dawn, that night just finished — schedule its build shortly after.
-            in_window = within_window(now_local, cfg["capture"], win)
-            if was_in_window.get(name) and not in_window:
-                build_date = (now_local - NIGHT_DAY_SHIFT).date()
-                build_at = now_local + NIGHT_BUILD_DELAY
-                pending_build[name] = (build_date, build_at)
-                log.info("%s: night window closed; build for %s scheduled ~%s",
-                         name, build_date, build_at.strftime("%H:%M"))
-            pending = pending_build.get(name)
+        now_local = local_now(rt.tz)
+        for name, win in rt.windows.items():
+            if win.night:
+                # When a camera crosses from its night window into daylight at
+                # dawn, that night just finished — schedule its build shortly after.
+                in_window = within_window(now_local, rt.cfg["capture"], win)
+                if state.was_in_window.get(name) and not in_window:
+                    build_date = (now_local - NIGHT_DAY_SHIFT).date()
+                    build_at = now_local + NIGHT_BUILD_DELAY
+                    state.pending_build[name] = (build_date, build_at)
+                    log.info("%s: night window closed; build for %s scheduled ~%s",
+                             name, build_date, build_at.strftime("%H:%M"))
+            pending = state.pending_build.get(name)
             if pending and now_local >= pending[1]:
                 trigger_night_build(config_path, pending[0], camera=name)
-                pending_build.pop(name, None)
-            was_in_window[name] = in_window
+                state.pending_build.pop(name, None)
+            if win.night:
+                state.was_in_window[name] = in_window
 
-        today = local_today(tz)
-        if today != last_prune_day:
-            prune_old_snapshots(cfg, tz)
-            last_prune_day = today
+        today = local_today(rt.tz)
+        if today != state.last_prune_day:
+            prune_old_snapshots(rt.cfg, rt.tz)
+            state.last_prune_day = today
+
+
+def load_startup_config(config_path=None):
+    """Load the config capture starts on. Startup never refuses a config (that
+    would stop capture after an upgrade), but it runs the same validate_config
+    the live reload uses and warns about every problem now: otherwise a config
+    that fails validation would start fine and then silently refuse every
+    later edit (RL-26)."""
+    problems = []
+    cfg = load_config(config_path, validate=lambda raw: problems.extend(validate_config(raw)) or [])
+    if problems:
+        log.warning("config.yaml has %d problem(s). Capture runs on it, but live reloads "
+                    "are refused until they are fixed: %s", len(problems), "; ".join(problems))
+    return cfg
 
 
 def main():
@@ -584,7 +814,10 @@ def main():
         format="%(asctime)s %(levelname)s %(message)s",
     )
     log.info("ReoLapse capture v%s", APP_VERSION)
-    cfg = load_config(args.config)
+    # Taken before the load: an edit landing in between is then noticed as a
+    # change by the loop rather than lost.
+    signature = config_signature(Path(args.config or DEFAULT_CONFIG).resolve())
+    cfg = load_startup_config(args.config)
 
     # Fail fast and loudly if the sandboxed service can't write to storage
     # (typically: storage.root was changed without re-running upgrade.sh).
@@ -592,7 +825,7 @@ def main():
         sys.exit(1)
 
     if args.loop:
-        loop(cfg, args.config)
+        loop(cfg, args.config, signature)
     else:
         tz = tzinfo_for(events.resolve_timezone(cfg))
         conditions = Conditions(cfg)

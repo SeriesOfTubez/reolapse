@@ -493,8 +493,8 @@ def build_states(cfg, settings, tz):
 # --------------------------------------------------------------------------
 
 class Publisher:
-    """Background publisher. `get_cfg()` returns the config (capture passes the
-    dict it loaded at startup, so setting changes need a capture restart),
+    """Background publisher. `get_cfg()` returns the config (capture passes a getter
+    that follows its live config reload, RL-26),
     `tz_fn()` the resolved capture tzinfo, and `update_fn()` the cached
     update_check.check_for_update() dict. All three are injected so this module
     stays independent of its caller."""
@@ -780,3 +780,21 @@ def ensure_started(get_cfg, tz_fn=None, update_fn=None):
             atexit.register(_instance.stop)
         _instance.start()
         return _instance
+
+
+def stop_instance():
+    """Stop the process-wide publisher (clean disconnect, publishes offline) and
+    forget it, so a later ensure_started builds a fresh one. Used by capture's
+    live config reload when the mqtt section changes (RL-26). A no-op when none
+    is running."""
+    global _instance
+    with _instance_lock:
+        inst, _instance = _instance, None
+    if inst is None:
+        return False
+    try:
+        atexit.unregister(inst.stop)
+    except Exception:
+        pass
+    inst.stop()
+    return True

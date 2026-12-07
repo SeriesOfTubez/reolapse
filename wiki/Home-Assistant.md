@@ -63,10 +63,12 @@ If your broker needs no login, leave `password` out entirely. Referencing a
 `${MQTT_PASSWORD}` that isn't set stops the app from starting, exactly like an
 unset camera password.
 
-MQTT settings are read when capture starts, so after changing them (on the
-Config page or in `config.yaml`) restart capture. The Config page's Restart
-button restarts capture and web on systemd installs; on Docker, restart the
-`capture` container.
+Capture picks up changed MQTT settings (on the Config page or in
+`config.yaml`) within a few seconds: it disconnects cleanly, publishing
+`offline`, and reconnects with the new settings. A change elsewhere, such as
+a weather threshold or the capture interval, leaves the connection alone.
+Adding, removing or renaming a camera, or changing the time zone, also
+reconnects, so Home Assistant sees the new entity list.
 
 | Key | Meaning |
 |---|---|
