@@ -162,6 +162,114 @@
     return snapshot != null && snapshotConfig(cfg) !== snapshot;
   }
 
+  // ---- Config page: sections, routing, dependent fields --------------------
+  // Config shows one section at a time (D5/D6). The URL hash records which, so
+  // Back and links work: #config/capture, #config/video, ... Order is the menu's.
+  const DOCS_BASE = "https://github.com/SeriesOfTubez/reolapse/wiki/";
+  const CONFIG_SECTIONS = [
+    {id: "capture", title: "Capture", docs: "Configuration-Reference"},
+    {id: "weather", title: "Location & weather", docs: "Weather-and-Storm-Detection"},
+    {id: "video", title: "Video", docs: "Storage-and-Performance"},
+    {id: "yearly", title: "Yearly video", docs: "Storage-and-Performance"},
+    {id: "events", title: "Event clips", docs: "Storage-and-Performance"},
+    {id: "storage", title: "Storage & retention", docs: "Storage-and-Performance"},
+    {id: "cameras", title: "Cameras", docs: "PTZ-and-Night-Capture"},
+    {id: "homeassistant", title: "Home Assistant", docs: "Home-Assistant"},
+    {id: "web", title: "Web UI & access", docs: "Security"},
+  ];
+  const DEFAULT_SECTION = CONFIG_SECTIONS[0].id;
+
+  function isSectionId(id) {
+    return typeof id === "string" && CONFIG_SECTIONS.some(s => s.id === id);
+  }
+
+  // null when the hash is not a Config hash at all; otherwise a valid section id.
+  // "#config", "#config/" and "#config/<unknown>" all land on the first section.
+  function sectionFromHash(hash) {
+    const m = /^#config(?:\/([^/?#]*))?\/?$/.exec(typeof hash === "string" ? hash : "");
+    if (!m) return null;
+    return isSectionId(m[1]) ? m[1] : DEFAULT_SECTION;
+  }
+
+  function hashForSection(id) {
+    return "#config/" + (isSectionId(id) ? id : DEFAULT_SECTION);
+  }
+
+  function docsUrl(id) {
+    const s = CONFIG_SECTIONS.find(x => x.id === id);
+    return s ? DOCS_BASE + s.docs : null;
+  }
+
+  // A field that only means something while another setting is on is HIDDEN
+  // (not explained away) when it is off. Rules are named so app.js can tag a
+  // row with one; `cam:<i>:window` / `cam:<i>:events` are the per-camera ones.
+  // Hidden fields keep their values: a save writes exactly what is in the config.
+  const VISIBILITY = {
+    daylight: c => !!cfgGet(c, "capture.daylight_window.enabled", false),
+    fixedWindow: c => !cfgGet(c, "capture.daylight_window.enabled", false),
+    weather: c => !!cfgGet(c, "events.weather_enabled", false),
+    mqtt: c => !!cfgGet(c, "mqtt.enabled", false),
+    mqttTls: c => !!cfgGet(c, "mqtt.enabled", false) && !!cfgGet(c, "mqtt.tls", false),
+  };
+  const CAMERA_RULE = /^cam:(\d+):(window|events)$/;
+
+  function knownRule(rule) {
+    return Object.prototype.hasOwnProperty.call(VISIBILITY, rule) || CAMERA_RULE.test(rule);
+  }
+
+  function ruleVisible(cfg, rule) {
+    if (Object.prototype.hasOwnProperty.call(VISIBILITY, rule)) return VISIBILITY[rule](cfg);
+    const m = CAMERA_RULE.exec(rule);
+    if (!m) return true;   // an unknown rule never hides anything (a test checks the names)
+    const i = m[1];
+    if (m[2] === "window") {
+      // A camera follows the global daylight window until it pins its own.
+      return !!cfgGet(cfg, `cameras.${i}.daylight_window.enabled`,
+                      cfgGet(cfg, "capture.daylight_window.enabled", false));
+    }
+    return !!cfgGet(cfg, `cameras.${i}.events_enabled`, true);
+  }
+
+  // ---- Hints: a one-sentence summary and the rest -----------------------------
+  // The summary is shown; the rest goes in a "More" fold. Nothing is dropped:
+  // summary + " " + more is the original text. A full stop only ends a
+  // sentence when whitespace and then a capital, digit, quote or bracket follow,
+  // and not after an abbreviation ("e.g. 10s", "i.e. ..."), so a decimal like
+  // 0.1 mm or a path never splits.
+  // A first sentence longer than SUMMARY_MAX characters ends instead at its first
+  // spaced em dash between SUMMARY_MIN and SUMMARY_MAX characters in; the dash
+  // opens the fold.
+  const SUMMARY_MIN = 40, SUMMARY_MAX = 140;
+  const ABBREVIATION = /(?:^|[\s(])(?:e\.g|i\.e|vs|etc|approx)$/i;
+  function splitHint(text) {
+    const s = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    const boundary = /[.!?](?=\s+[A-Z0-9"“`(*])/g;
+    let m;
+    let cut = s.length;
+    while ((m = boundary.exec(s)) !== null) {
+      if (s[m.index] === "." && ABBREVIATION.test(s.slice(0, m.index))) continue;
+      cut = m.index + 1;
+      break;
+    }
+    if (cut > SUMMARY_MAX) {
+      const dash = s.indexOf(" — ", SUMMARY_MIN);
+      if (dash >= 0 && dash <= SUMMARY_MAX) cut = dash;
+    }
+    return {summary: s.slice(0, cut), more: s.slice(cut).trim()};
+  }
+
+  // ---- Unsaved-change count (footer) -----------------------------------------
+  // Never 0 while the config differs from the snapshot at all (a key deleted and
+  // put back with the same value changes the JSON text but no leaf path).
+  function dirtyCount(snapshot, cfg) {
+    if (!isDirty(snapshot, cfg)) return 0;
+    return Math.max(1, changedPaths(snapshot, cfg).length);
+  }
+
+  function dirtyLabel(n) {
+    return n > 0 ? `${n} unsaved ${n === 1 ? "change" : "changes"}` : "";
+  }
+
   // ---- Slider presets ------------------------------------------------------
   // The slider's position is derived by matching the config's raw numbers
   // against a preset table; nothing about the choice itself is stored.
@@ -357,7 +465,9 @@
   return {
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
-    migrateConfig, snapshotConfig, changedPaths, isDirty,
+    migrateConfig, snapshotConfig, changedPaths, isDirty, dirtyCount, dirtyLabel,
+    DOCS_BASE, CONFIG_SECTIONS, DEFAULT_SECTION, isSectionId, sectionFromHash, hashForSection, docsUrl,
+    knownRule, ruleVisible, splitHint,
     STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
     VIDEO_QUALITY_PRESETS,
     effectiveTags, windGustMin, wouldRecord, tagIconName,

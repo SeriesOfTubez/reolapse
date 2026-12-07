@@ -348,9 +348,10 @@ header {
 .pill.button { background: var(--surface-1); color: var(--text-2); font-weight: var(--fw-regular); }
 .pill.button:hover { color: var(--text-1); }
 .pill.button.active {
-  background: var(--accent);
-  border-color: var(--accent);
-  color: var(--accent-on);
+  /* Quiet "selected": the filled accent is for the page's one primary button. */
+  background: var(--accent-quiet);
+  border-color: var(--border-strong);
+  color: var(--text-1);
   font-weight: var(--fw-medium);
 }
 
@@ -374,6 +375,7 @@ main { flex: 1; display: flex; min-height: 0; }
 #cfg-footer {
   display: none;
   flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
   padding: var(--space-3) var(--gutter);
@@ -383,6 +385,12 @@ main { flex: 1; display: flex; min-height: 0; }
 #cfg-footer.visible { display: flex; }
 .cfg-dirty { color: var(--text-1); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
 .cfg-dirty[hidden] { display: none; }
+/* Validation problems from a refused save, above the buttons. */
+#cfg-problems {
+  flex: 1 0 100%; margin: 0; padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-sm); font-size: var(--fs-sm);
+}
+#cfg-problems ul { margin: var(--space-1) 0 0 var(--space-4); list-style: disc; }
 
 /* Only shown on the video views (app.js sets [hidden] elsewhere); every other
    view used to get an empty 260px column. */
@@ -756,81 +764,124 @@ a.dl:hover { color: var(--accent); }
 .fc-footnote { margin-top: var(--space-4); color: var(--text-3); font-size: var(--fs-xs); }
 
 /* ---------------------------------------------------------------- config */
-#cfg-view { width: 100%; max-width: 720px; }
-.cfg-section {
+/* A dependent field is hidden with the attribute; Bulma's .field.is-horizontal
+   sets display:flex, which would otherwise win. */
+[hidden] { display: none !important; }
+
+#cfg-view { width: 100%; max-width: 880px; }
+
+/* Section menu (desktop): quiet "selected" style, not the filled accent. */
+#sidebar.is-config { padding: var(--space-4) var(--space-3); }
+.cfg-menu .menu-label {
+  color: var(--text-3); font-size: var(--fs-xs); font-weight: var(--fw-medium);
+  letter-spacing: 0.04em; margin: 0 0 var(--space-2) 0; padding: 0 var(--space-3);
+}
+.cfg-menu .menu-list { margin: 0; padding: 0; }
+.cfg-menu .menu-list a {
+  display: block; padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
+  font-size: var(--fs-sm); color: var(--text-2); background: transparent;
+}
+.cfg-menu .menu-list a:hover { background: var(--surface-1); color: var(--text-1); text-decoration: none; }
+.cfg-menu .menu-list a.is-active {
+  background: var(--accent-quiet); color: var(--text-1); font-weight: var(--fw-medium);
+}
+
+/* Section menu (phone): a <select> above the form instead. */
+.cfg-phone-nav { display: none; margin-bottom: var(--space-4); }
+
+.cfg-section.box {
   background: var(--surface-1);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
+  box-shadow: none;
   padding: var(--space-4);
   margin-bottom: var(--space-4);
 }
-.cfg-section h3 {
-  margin: 0 0 var(--space-3) 0;
-  font-size: var(--fs-base);
-  font-weight: var(--fw-semibold);
+.cfg-section-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: var(--space-3); margin-bottom: var(--space-3);
 }
-.cfg-section .cfg-hint-block {
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  margin-bottom: var(--space-3);
-  line-height: 1.5;
+.cfg-section-title { margin: 0; font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.cfg-docs { font-size: var(--fs-xs); }
+
+/* One explanation: a visible one-line summary and, when there is more, a fold.
+   The "More" toggle sits on the summary's line; an open fold takes its own line. */
+.cfg-explain {
+  display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 0 var(--space-2); margin-top: var(--space-1);
 }
-/* Nested group inside a camera card (e.g. its capture schedule). */
+.cfg-explain .help {
+  margin: 0; color: var(--text-3);
+  font-size: var(--fs-xs); line-height: 1.5;
+}
+.cfg-explain .help code { font-size: var(--fs-xs); }
+details.more > summary {
+  cursor: pointer; color: var(--text-2); list-style: none;
+  font-size: var(--fs-xs); border-radius: var(--radius-xs); white-space: nowrap;
+}
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: "\25B8\00A0"; }
+details.more[open] > summary::before { content: "\25BE\00A0"; }
+details.more > summary:hover { color: var(--text-1); }
+details.more[open] { flex: 1 0 100%; }
+.more-body {
+  margin: var(--space-1) 0 0 0; color: var(--text-3);
+  font-size: var(--fs-xs); line-height: 1.5;
+}
+.more-body code { font-size: var(--fs-xs); }
+.cfg-section > .cfg-explain { margin-bottom: var(--space-3); }
+.cfg-subsection > .cfg-explain { margin-bottom: var(--space-2); }
+
+/* Nested group inside a section (a slider's tuning, Sign-in, a camera's schedule). */
 .cfg-subsection {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: var(--space-3);
   margin-top: var(--space-3);
 }
-.cfg-subsection h4 {
-  margin: 0 0 var(--space-2) 0;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-semibold);
+.cfg-camera-card .cfg-subsection, .cfg-advanced .cfg-subsection { border-radius: var(--radius-xs); }
+.cfg-subsection h3 {
+  margin: 0; font-size: var(--fs-sm); font-weight: var(--fw-semibold);
 }
-.cfg-subsection .cfg-hint-block {
-  color: var(--text-2);
-  font-size: var(--fs-xs);
-  margin-bottom: var(--space-2);
-  line-height: 1.5;
+.cfg-advanced {
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: var(--space-3); margin-top: var(--space-4);
 }
+.cfg-advanced > summary { cursor: pointer; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
 .cfg-gap { margin-top: var(--space-2); }
-.sensitivity-slider { width: 100%; accent-color: var(--accent); margin-bottom: var(--space-1); }
+
+.sensitivity-slider { width: 100%; accent-color: var(--accent); margin: var(--space-2) 0 var(--space-1) 0; }
 .sensitivity-caption { font-size: var(--fs-xs); color: var(--text-2); margin-bottom: var(--space-1); }
 .is-custom .sensitivity-caption { color: var(--text-3); }
 .sensitivity-blurb { font-size: var(--fs-xs); color: var(--text-3); margin-bottom: var(--space-3); }
 .sensitivity-blurb:empty { margin-bottom: var(--space-3); }
-.cfg-row {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding: var(--space-2) 0;
-  border-bottom: 1px solid var(--border);
+
+/* A field: label left, control right (Bulma field is-horizontal; stacked on a phone). */
+.cfg-section .cfg-field.field {
+  margin-bottom: 0; padding: var(--space-3) 0; border-bottom: 1px solid var(--border);
 }
-.cfg-row:last-child { border-bottom: none; }
-.cfg-row.cfg-row-col { flex-direction: column; align-items: stretch; gap: var(--space-1); }
-.cfg-label { font-size: var(--fs-sm); color: var(--text-1); flex: 1 1 auto; min-width: 0; }
-.cfg-hint { display: block; color: var(--text-3); font-size: var(--fs-xs); margin-top: var(--space-1); }
-.cfg-hint code, .cfg-hint-block code { font-size: var(--fs-xs); }
-.cfg-row .input, .cfg-row .select {
-  width: 200px;
-  max-width: 50%;
-  flex-shrink: 0;
+.cfg-section .cfg-field.field:last-child { border-bottom: none; }
+.cfg-field .field-label { text-align: left; }
+.cfg-field .label {
+  display: block; margin: 0; color: var(--text-1);
+  font-size: var(--fs-sm); font-weight: var(--fw-medium);
 }
-.cfg-row .select select { width: 100%; }
-.cfg-row > .checkbox { flex-shrink: 0; margin-top: var(--space-1); }
-.cfg-row.cfg-row-col .input,
-.cfg-row.cfg-row-col .select { width: 100%; max-width: 100%; }
-.cfg-row .pw-field { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; }
-.cfg-row .pw-field .input, .cfg-row .pw-field .select { width: 100%; max-width: 100%; }
-.cfg-row .pw-field .input[hidden] { display: none; }
+.cfg-field .field-body .field { margin-bottom: 0; }
+.cfg-field .input, .cfg-field .select { width: 100%; max-width: 320px; }
+.cfg-field .select select { width: 100%; }
+.cfg-field .checkbox { padding-top: var(--space-1); }
+.input.is-mono, .is-mono select { font-family: var(--font-mono); }
+@media screen and (min-width: 769px) {
+  .cfg-field > .field-label { flex: 0 0 220px; margin-inline-end: var(--space-4); }
+  .cfg-field > .field-body { flex: 1 1 0; min-width: 0; }
+}
+.cfg-field .pw-field { display: flex; flex-direction: column; gap: var(--space-1); }
+.cfg-field .pw-field .input[hidden] { display: none; }
 .tz-field { display: flex; flex-direction: column; gap: var(--space-2); }
 .tz-manual-toggle { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); cursor: pointer; }
-.tz-field .select, .tz-field .input { width: 100%; max-width: 340px; }
-.tz-field .select select { width: 100%; }
-.cfg-radio-group { display: flex; gap: var(--space-3); flex-wrap: wrap; }
-.cfg-radio-group label { display: flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); cursor: pointer; }
-.cfg-check-group { display: flex; gap: var(--space-3); flex-wrap: wrap; }
+.cfg-radio-group { display: flex; gap: var(--space-3); flex-wrap: wrap; padding-top: var(--space-1); }
+.cfg-radio-group .radio { display: flex; align-items: center; gap: var(--space-1); margin: 0; font-size: var(--fs-sm); cursor: pointer; }
+.cfg-check-group { display: flex; gap: var(--space-3); flex-wrap: wrap; padding-top: var(--space-1); }
 .cfg-check-group label { display: flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); cursor: pointer; }
 .swatch-radio { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 .swatch-radio label {
@@ -839,8 +890,6 @@ a.dl:hover { color: var(--accent); }
   border: 1px solid var(--border); font-size: var(--fs-sm);
 }
 .swatch-dot { width: 14px; height: 14px; border-radius: 50%; display: inline-block; }
-
-.cfg-tabs { margin-bottom: var(--space-4); }
 
 .cfg-camera-picker-row { display: flex; gap: var(--space-2); align-items: center; margin-bottom: var(--space-3); }
 
@@ -889,6 +938,10 @@ a.dl:hover { color: var(--accent); }
     order: 2;
   }
   #content-col { order: 1; }
+
+  /* Config: the section <select> above the form replaces the sidebar menu. */
+  #sidebar.is-config { display: none; }
+  .cfg-phone-nav { display: block; }
 
   /* The forecast summary row is date + relative day + chips, which needs
      more than a phone's width. Let it wrap onto a second line and drop the

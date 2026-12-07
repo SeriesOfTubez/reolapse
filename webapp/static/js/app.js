@@ -4,7 +4,7 @@ const M = window.ReoModel;
 
 let state = { videos: [], cameras: [], camera: null, type: "daily",
               lastVideoView: "daily", current: null,
-              configTab: "app", configCameraIndex: 0,
+              configSection: M.DEFAULT_SECTION, configCameraIndex: 0,
               cfgSnapshot: null };
 
 // Builds an element without ever parsing markup: props.class / props.text set
@@ -219,14 +219,62 @@ function confirmDiscardConfig(what) {
     || confirm(`You have unsaved Config changes. ${what} and discard them?`);
 }
 
+// The URL records which Config section is open (#config/capture), so Back and
+// links work. Every in-page navigation goes through refresh(), which keeps the
+// hash in step; a hash typed or followed by the user comes back through the
+// hashchange listener below.
+function syncHash() {
+  const inConfigHash = M.sectionFromHash(location.hash) != null;
+  if (state.type === "config") {
+    if (location.hash !== M.hashForSection(state.configSection)) {
+      const url = M.hashForSection(state.configSection);
+      if (inConfigHash) history.replaceState(null, "", url);   // e.g. #config/typo
+      else history.pushState(null, "", url);
+    }
+  } else if (inConfigHash) {
+    history.pushState(null, "", location.pathname + location.search);
+  }
+}
+
+window.addEventListener("hashchange", () => {
+  const section = M.sectionFromHash(location.hash);
+  if (section) {
+    state.configSection = section;
+    // #config and #config/typo are rewritten to the section they opened.
+    if (location.hash !== M.hashForSection(section)) history.replaceState(null, "", M.hashForSection(section));
+    if (state.type !== "config") {
+      state.type = "config";
+      syncNav();
+      refresh();
+    } else if (document.getElementById("cfg-section-body")) {
+      showConfigSection(section);   // the form is up: switch sections, keep every edit
+    }
+    return;
+  }
+  // Back past the Config entry, or the hash was cleared.
+  if (state.type === "config") {
+    if (!confirmDiscardConfig("Leave Config")) {
+      history.pushState(null, "", M.hashForSection(state.configSection));
+      return;
+    }
+    state.type = state.lastVideoView;
+    syncNav();
+    refresh();
+  }
+});
+
 function refresh() {
+  syncHash();
+  const sidebar = document.getElementById("sidebar");
   if (state.type !== "config") {
     document.getElementById("cfg-footer").classList.remove("visible");
     state.cfgSnapshot = null;   // no Config page, no unsaved edits to guard
   }
-  // The sidebar only means something on the video views; elsewhere it was an
-  // empty 260px column. (Config gets it back in the next phase.)
-  document.getElementById("sidebar").hidden = !VIDEO_VIEWS.includes(state.type);
+  // The sidebar holds the video list on the video views and the section menu on
+  // Config (renderConfigForm unhides it once the form exists); elsewhere it was
+  // an empty 260px column.
+  sidebar.hidden = !VIDEO_VIEWS.includes(state.type);
+  sidebar.classList.toggle("is-config", state.type === "config");
   if (state.type === "storage") renderStorage();
   else if (state.type === "cameras") renderAvailability();
   else if (state.type === "forecast") renderForecast();
@@ -1120,7 +1168,9 @@ const {STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRE
 
 async function renderConfig() {
   state.cfgSnapshot = null;   // set again once the form has rendered
-  document.getElementById("sidebar").innerHTML = "";
+  const sidebar = document.getElementById("sidebar");
+  sidebar.innerHTML = "";
+  sidebar.hidden = true;      // no form yet (or the passcode gate), so no section menu
   const area = document.getElementById("player-area");
   area.innerHTML = `<div id="empty">Loading configuration&hellip;</div>`;
   document.getElementById("cfg-footer").classList.remove("visible");
@@ -1161,11 +1211,10 @@ function renderLogin(area) {
   const wrap = document.createElement("div");
   wrap.id = "cfg-view";
   const card = document.createElement("div");
-  card.className = "cfg-section cfg-login";
-  card.innerHTML = `<h3>Config page locked</h3>
-    <div class="cfg-hint-block">This page can edit <code>config.yaml</code> and
-    scan your network, so it's protected by a passcode. Video browsing stays
-    open — only the Config tab is gated.</div>`;
+  card.className = "box cfg-section cfg-login";
+  card.appendChild(h("h2", {class: "cfg-section-title", text: "Config page locked"}));
+  card.appendChild(explain("This page can edit `config.yaml` and scan your network, so it's protected by "
+    + "a passcode. Video browsing stays open — only the Config tab is gated."));
 
   const row = document.createElement("div");
   row.className = "cfg-login-row";
@@ -1220,16 +1269,59 @@ function cfgGet(path, dflt) { return M.cfgGet(state.configData, path, dflt); }
 function cfgSet(path, value) { M.cfgSet(state.configData, path, value); }
 function cfgDelete(path) { M.cfgDelete(state.configData, path); }
 
-function fieldRow(labelText, hintText, inputEl, colLayout) {
-  const row = document.createElement("div");
-  row.className = "cfg-row" + (colLayout ? " cfg-row-col" : "");
-  const label = document.createElement("div");
-  label.className = "cfg-label";
-  label.append(labelText);
-  if (hintText) label.append(richText(h("span", {class: "cfg-hint"}), hintText));
-  row.appendChild(label);
-  row.appendChild(inputEl);
-  return row;
+// One explanation: a one-sentence summary that is always visible and, when
+// there is more to say, the rest in a native <details> fold ("More"). Text is
+// split by M.splitHint and written with textContent, never parsed as markup.
+// `about` names the field or group, so each fold's accessible name is
+// "More about <field>" rather than 83 identical "More"s.
+function explain(text, extraClass, about) {
+  const {summary, more} = M.splitHint(text);
+  const box = h("div", {class: "cfg-explain" + (extraClass ? " " + extraClass : "")});
+  box.append(richText(h("p", {class: "help"}), summary));
+  if (more) {
+    box.append(h("details", {class: "more"},
+      h("summary", about ? {text: "More", "aria-label": `More about ${about}`} : {text: "More"}),
+      richText(h("p", {class: "more-body"}), more)));
+  }
+  return box;
+}
+
+// Marks a row/group as shown only while a rule holds (see M.ruleVisible). The
+// element stays in the page, with `hidden`, so its value and explanation are
+// still there when the switch it depends on is turned on.
+function dep(rule, el) {
+  el.dataset.dep = rule;
+  return el;
+}
+function applyDeps() {
+  document.querySelectorAll("#cfg-view [data-dep]").forEach(el => {
+    el.hidden = !M.ruleVisible(state.configData, el.dataset.dep);
+  });
+}
+
+// A horizontal Bulma field: label left, control right (stacked on a phone),
+// the one-line hint under the control with the rest in a fold. `wide` lets the
+// control take the full width (check groups, password picker, time zone).
+let _fieldSeq = 0;
+function fieldRow(labelText, hintText, controlEl, wide) {
+  const id = "cfg-f" + (++_fieldSeq);
+  const inputs = controlEl.matches("input, select")
+    ? [controlEl] : [...controlEl.querySelectorAll("input, select")];
+  let label;
+  if (inputs.length === 1) {
+    inputs[0].id = id;
+    label = h("label", {class: "label", for: id, text: labelText});
+  } else {
+    // Several controls (radio group, password picker): a labelled group.
+    label = h("span", {class: "label", id: id + "-label", text: labelText});
+    controlEl.setAttribute("role", "group");
+    controlEl.setAttribute("aria-labelledby", id + "-label");
+  }
+  const field = h("div", {class: "field"}, h("div", {class: "control"}, controlEl));
+  if (hintText) field.append(explain(hintText, "", labelText));
+  return h("div", {class: "field is-horizontal cfg-field" + (wide ? " is-wide" : "")},
+    h("div", {class: "field-label is-normal"}, label),
+    h("div", {class: "field-body"}, field));
 }
 
 function textField(path, opts) {
@@ -1237,6 +1329,7 @@ function textField(path, opts) {
   const input = document.createElement("input");
   input.className = "input is-small";
   input.type = "text";
+  if (opts.mono) input.classList.add("is-mono");   // hosts, paths, ids: Geist Mono
   input.value = cfgGet(path, opts.default != null ? opts.default : "");
   if (opts.readonly) input.readOnly = true;
   if (opts.placeholder) input.placeholder = opts.placeholder;
@@ -1464,12 +1557,22 @@ function tagCheckGroup(path, allTags) {
   return group;
 }
 
-// App Settings / Cameras split. The tab bar and #cfg-tab-body shell are built
-// once per Config page load; renderConfigTab() rebuilds just the body every
-// time the active tab changes (or the underlying data does), so it's the one
-// that gets called by tab clicks — never renderConfig(), which refetches
-// GET /api/config and would silently discard unsaved edits.
-const CONFIG_TABS = [["app", "App Settings"], ["cameras", "Cameras"]];
+// Config is one section at a time, picked from the section menu (the sidebar on
+// a desktop, a <select> above the form on a phone) and recorded in the URL hash.
+// The section body is rebuilt on every switch from state.configData, which is
+// the only source of truth, so switching sections can never lose an edit.
+// Never call renderConfig() for that: it refetches GET /api/config.
+const CONFIG_BUILDERS = {
+  capture: () => buildCaptureSection(),
+  weather: () => buildWeatherSection(),
+  video: () => buildVideoSection(),
+  yearly: () => buildYearlySection(),
+  events: () => buildEventsSection(),
+  storage: () => buildStorageSection(),
+  cameras: () => buildCamerasSection(),
+  homeassistant: () => buildHomeAssistantSection(),
+  web: () => buildWebSection(),
+};
 
 // Restart-reconnect timings. The web service defers writing the restart trigger
 // by ~1.5s (RESTART_DELAY in app.py) so the HTTP response can reach us first,
@@ -1508,44 +1611,46 @@ async function waitForServerBack() {
   return false;
 }
 
+function buildSectionMenu() {
+  const nav = h("nav", {class: "menu cfg-menu", "aria-label": "Config sections"});
+  nav.append(h("p", {class: "menu-label", text: "Settings"}));
+  const list = h("ul", {class: "menu-list"});
+  M.CONFIG_SECTIONS.forEach(sec => list.append(h("li", null,
+    h("a", {href: M.hashForSection(sec.id), "data-section": sec.id, text: sec.title}))));
+  nav.append(list);
+  return nav;
+}
+
 function renderConfigForm(area) {
-  const wrap = document.createElement("div");
-  wrap.id = "cfg-view";
+  if (!M.isSectionId(state.configSection)) state.configSection = M.DEFAULT_SECTION;
+  const wrap = h("div", {id: "cfg-view"});
 
-  const tabBar = document.createElement("div");
-  tabBar.className = "pills cfg-tabs";
-  CONFIG_TABS.forEach(([key, label]) => {
-    const btn = document.createElement("button");
-    btn.className = "button is-small is-rounded pill" + (state.configTab === key ? " active" : "");
-    btn.dataset.tab = key;
-    btn.textContent = label;
-    btn.onclick = () => {
-      state.configTab = key;
-      tabBar.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
-      btn.classList.add("active");
-      renderConfigTab();
-    };
-    tabBar.appendChild(btn);
-  });
-  wrap.appendChild(tabBar);
-
-  const tabBody = document.createElement("div");
-  tabBody.id = "cfg-tab-body";
-  wrap.appendChild(tabBody);
+  // On a phone the sidebar menu is hidden and this <select> takes its place.
+  const phoneSelect = h("select", {id: "cfg-section-select", "aria-label": "Config section"});
+  M.CONFIG_SECTIONS.forEach(sec => phoneSelect.append(h("option", {value: sec.id, text: sec.title})));
+  phoneSelect.onchange = () => { location.hash = M.hashForSection(phoneSelect.value); };
+  wrap.append(h("div", {class: "cfg-phone-nav"},
+    h("div", {class: "select is-small is-fullwidth"}, phoneSelect)));
+  wrap.append(h("div", {id: "cfg-section-body"}));
 
   area.innerHTML = "";
   area.appendChild(wrap);
 
-  renderConfigTab();
+  const sidebar = document.getElementById("sidebar");
+  sidebar.replaceChildren(buildSectionMenu());
+  sidebar.hidden = false;
+
+  renderConfigSection();
   // Dirty = the config now differs from this snapshot. Taken AFTER the first
   // render (and after migrateConfig ran at load), so what the screen shows,
   // not what the file held, is the baseline: opening the page is never a change.
   state.cfgSnapshot = M.snapshotConfig(state.configData);
   // Edits arrive as input/change events bubbling up from the fields; buttons
-  // that reshape the config (add/remove camera) call renderConfigTab(), which
-  // refreshes the indicator itself.
-  wrap.addEventListener("input", updateCfgDirty);
-  wrap.addEventListener("change", updateCfgDirty);
+  // that reshape the config (add/remove camera) call renderConfigSection(),
+  // which refreshes the dependents and the indicator itself.
+  const onEdit = () => { applyDeps(); updateCfgDirty(); };
+  wrap.addEventListener("input", onEdit);
+  wrap.addEventListener("change", onEdit);
 
   // The save/restart bar lives in #cfg-footer, a flex sibling of #player-area
   // (not inside the scrolling content) so it's always visible at the bottom
@@ -1554,17 +1659,25 @@ function renderConfigForm(area) {
   footer.innerHTML = "";
   footer.classList.add("visible");
 
-  const msg = document.createElement("span");
-  msg.className = "cfg-msg";
+  // Validation problems from a refused save, above the buttons.
+  const problems = h("div", {id: "cfg-problems", class: "notification is-danger", role: "alert", hidden: true});
+  const showProblems = (error, list) => {
+    problems.replaceChildren(h("strong", {text: String(error)}),
+      list && list.length ? h("ul", null, ...list.map(x => h("li", {text: String(x)}))) : null);
+    problems.hidden = false;
+  };
 
-  const dirtyEl = h("span", {id: "cfg-dirty", class: "cfg-dirty", text: "Unsaved changes", hidden: true});
+  const msg = h("span", {class: "cfg-msg"});
+  const dirtyEl = h("span", {id: "cfg-dirty", class: "cfg-dirty", hidden: true});
 
-  const saveBtn = document.createElement("button");
-  saveBtn.className = "button is-small is-primary";
-  saveBtn.textContent = "Save config";
+  // The one primary button on the page. Disabled until something changed.
+  const saveBtn = h("button", {id: "cfg-save", type: "button", class: "button is-small is-primary", text: "Save", disabled: true});
   saveBtn.onclick = async () => {
     msg.className = "cfg-msg";
     msg.textContent = "Saving…";
+    problems.hidden = true;
+    state.cfgSaving = true;
+    saveBtn.disabled = true;
     try {
       const res = await fetch("/api/config", {
         method: "POST",
@@ -1573,8 +1686,8 @@ function renderConfigForm(area) {
       });
       const data = await res.json();
       if (data.error) {
-        msg.className = "cfg-msg error";
-        msg.textContent = data.error + (data.problems ? ": " + data.problems.join("; ") : "");
+        msg.textContent = "";
+        showProblems(data.error, data.problems);
       } else {
         const warns = data.warnings || [];
         msg.className = warns.length ? "cfg-msg error" : "cfg-msg ok";
@@ -1582,19 +1695,18 @@ function renderConfigForm(area) {
           + (data.note || "Saved.");
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
-        updateCfgDirty();
       }
     } catch (e) {
-      msg.className = "cfg-msg error";
-      msg.textContent = "Save failed: " + e;
+      msg.textContent = "";
+      showProblems("Save failed", [String(e)]);
     }
+    state.cfgSaving = false;
+    updateCfgDirty();
   };
 
-  const restartBtn = document.createElement("button");
-  restartBtn.className = "button is-small";
-  restartBtn.textContent = "Restart services";
-  restartBtn.title = "Restarts reolapse-capture and reolapse-web (systemd deployments only) "
-    + "so saved changes take effect without a manual restart";
+  const restartBtn = h("button", {type: "button", class: "button is-small", text: "Restart services",
+    title: "Restarts reolapse-capture and reolapse-web (systemd deployments only) "
+      + "so saved changes take effect without a manual restart"});
   restartBtn.onclick = async () => {
     // A restart reloads the page, so unsaved edits would go with it.
     if (configDirty() && !confirm("You have unsaved Config changes. A restart will not include them "
@@ -1655,15 +1767,17 @@ function renderConfigForm(area) {
     restartBtn.textContent = "Restart services";
   };
 
-  footer.appendChild(saveBtn);
-  footer.appendChild(restartBtn);
-  footer.appendChild(dirtyEl);
-  footer.appendChild(msg);
+  footer.append(problems, saveBtn, restartBtn, dirtyEl, msg);
+  updateCfgDirty();
 }
 
+// "N unsaved changes" in the footer, and Save enabled only while there are some.
 function updateCfgDirty() {
+  const n = M.dirtyCount(state.cfgSnapshot, state.configData);
   const el = document.getElementById("cfg-dirty");
-  if (el) el.hidden = !M.isDirty(state.cfgSnapshot, state.configData);
+  if (el) { el.textContent = M.dirtyLabel(n); el.hidden = n === 0; }
+  const save = document.getElementById("cfg-save");
+  if (save) save.disabled = n === 0 || !!state.cfgSaving;
 }
 
 // A page reload or tab close would lose unsaved Config edits too.
@@ -1671,41 +1785,58 @@ window.addEventListener("beforeunload", e => {
   if (configDirty()) { e.preventDefault(); e.returnValue = ""; }
 });
 
-// Rebuilds #cfg-tab-body for the active tab. Always a full rebuild rather
-// than caching sections and toggling display — several sections (the
-// per-camera hint text in particular) are computed from *global* config
-// values at build time, so a card built before you edited, say, the global
-// capture interval would keep showing the stale number until this runs
-// again. Cheap: nine sections, no network. Safe: every field writes through
-// to state.configData on input/change via cfgSet, so the DOM is never the
-// source of truth and a rebuild can't lose an edit — only transient,
-// non-field state (an in-progress network scan, a typed-but-unsubmitted
-// passcode) resets, which is the correct tradeoff for both.
-function renderConfigTab() {
-  const body = document.getElementById("cfg-tab-body");
-  body.innerHTML = "";
-  if (state.configTab === "cameras") {
-    body.appendChild(buildCamerasTab());
-  } else {
-    body.appendChild(buildCaptureSection());
-    body.appendChild(buildStorageSection());
-    body.appendChild(buildDailyVideoSection());
-    body.appendChild(buildYearlySection());
-    body.appendChild(buildEventsSection());
-    body.appendChild(buildEventsVideoSection());
-    body.appendChild(buildWebappSection());
-    body.appendChild(buildMqttSection());
-    body.appendChild(buildSecuritySection());
-  }
+// Rebuilds #cfg-section-body for the active section. Always a full rebuild
+// rather than caching sections and toggling display: several hints (the
+// per-camera ones in particular) are computed from *global* config values at
+// build time, so a card built before you edited, say, the global capture
+// interval would keep showing the stale number until this runs again. Cheap:
+// one section, no network. Safe: every field writes through to
+// state.configData on input/change via cfgSet, so the DOM is never the source
+// of truth and a rebuild can't lose an edit; only transient, non-field state
+// (an in-progress network scan, a typed-but-unsubmitted passcode) resets.
+function renderConfigSection() {
+  const body = document.getElementById("cfg-section-body");
+  body.replaceChildren(CONFIG_BUILDERS[state.configSection]());
+  document.querySelectorAll("#sidebar [data-section]").forEach(a => {
+    const on = a.dataset.section === state.configSection;
+    a.classList.toggle("is-active", on);
+    if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
+  });
+  const select = document.getElementById("cfg-section-select");
+  if (select) select.value = state.configSection;
+  applyDeps();
   updateCfgDirty();
 }
 
-function buildSecuritySection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
+function showConfigSection(id) {
+  state.configSection = M.isSectionId(id) ? id : M.DEFAULT_SECTION;
+  renderConfigSection();
+  document.getElementById("player-area").scrollTop = 0;
+}
+
+// The box every section sits in: its title, and a link to the wiki page that
+// covers it (an extra, never a replacement for the hints on the page).
+function sectionBox(id) {
+  const meta = M.CONFIG_SECTIONS.find(x => x.id === id);
+  return h("section", {class: "box cfg-section", "aria-labelledby": "cfg-title"},
+    h("div", {class: "cfg-section-head"},
+      h("h2", {id: "cfg-title", class: "cfg-section-title", text: meta.title}),
+      h("a", {class: "cfg-docs", href: M.docsUrl(id), target: "_blank", rel: "noopener noreferrer",
+              text: "Docs", title: "Open the wiki page for " + meta.title})));
+}
+
+// A bordered group inside a section: heading, optional one-sentence intro.
+function groupBox(title, intro) {
+  const box = h("div", {class: "cfg-subsection"}, h("h3", {text: title}));
+  if (intro) box.append(explain(intro, "", title));
+  return box;
+}
+
+// Passcode controls: a group, not a section of its own (it opens "Web UI & access").
+function buildAccessGroup() {
   const enabled = state.authEnabled;
-  sec.innerHTML = `<h3>Config page access</h3>`;
-  sec.appendChild(richText(h("div", {class: "cfg-hint-block"}),
+  const box = groupBox("Config page access");
+  box.append(explain(
     (enabled
       ? "A passcode is protecting this page and its network-scan / config-write "
         + "endpoints. Video browsing stays open to anyone on the LAN."
@@ -1715,13 +1846,11 @@ function buildSecuritySection() {
     + " The passcode is stored only as a salted hash in `config.yaml` — "
     + "the value you type is never saved anywhere in the clear."));
 
-  const msg = document.createElement("div");
-  msg.className = "cfg-msg";
+  const msg = h("div", {class: "cfg-msg"});
 
-  const pwInput = document.createElement("input");
-  pwInput.className = "input is-small";
-  pwInput.type = "password";
-  pwInput.placeholder = enabled ? "New passcode" : "Passcode (min 4 chars)";
+  const pwInput = h("input", {class: "input is-small", type: "password",
+    "aria-label": enabled ? "New passcode" : "Passcode",
+    placeholder: enabled ? "New passcode" : "Passcode (min 4 chars)"});
 
   const post = async (payload, confirmText) => {
     if (confirmText && !confirm(confirmText)) return;
@@ -1749,9 +1878,9 @@ function buildSecuritySection() {
     }
   };
 
-  const setBtn = document.createElement("button");
-  setBtn.className = "button is-small is-primary";
-  setBtn.textContent = enabled ? "Change passcode" : "Set passcode";
+  // Not primary: Save in the footer is the page's one primary button.
+  const setBtn = h("button", {type: "button", class: "button is-small",
+    text: enabled ? "Change passcode" : "Set passcode"});
   setBtn.onclick = () => {
     if (!pwInput.value || pwInput.value.length < 4) {
       msg.className = "cfg-msg error";
@@ -1762,48 +1891,39 @@ function buildSecuritySection() {
          enabled ? "Change the passcode? All current sessions will be logged out." : null);
   };
 
-  const row = document.createElement("div");
-  row.className = "cfg-login-row";
-  row.appendChild(pwInput);
-  row.appendChild(setBtn);
+  const row = h("div", {class: "cfg-login-row"}, pwInput, setBtn);
 
   if (enabled) {
-    const lockBtn = document.createElement("button");
-    lockBtn.className = "button is-small";
-    lockBtn.textContent = "Lock now";
-    lockBtn.title = "Log out this browser; you'll need the passcode again to reopen Config.";
+    const lockBtn = h("button", {type: "button", class: "button is-small", text: "Lock now",
+      title: "Log out this browser; you'll need the passcode again to reopen Config."});
     lockBtn.onclick = async () => {
       if (!confirmDiscardConfig("Lock the page")) return;
       try { await fetch("/api/auth/logout", {method: "POST"}); } catch (e) {}
       renderConfig();
     };
-    const removeBtn = document.createElement("button");
-    removeBtn.className = "button is-small is-danger is-outlined";
-    removeBtn.textContent = "Remove passcode";
-    removeBtn.title = "Disable the gate — the Config page becomes open to anyone on the LAN.";
+    const removeBtn = h("button", {type: "button", class: "button is-small is-danger is-outlined",
+      text: "Remove passcode",
+      title: "Disable the gate — the Config page becomes open to anyone on the LAN."});
     removeBtn.onclick = () => post({clear: true},
       "Remove the passcode? The Config page will be open to anyone on the LAN.");
-    row.appendChild(lockBtn);
-    row.appendChild(removeBtn);
+    row.append(lockBtn, removeBtn);
   }
 
-  sec.appendChild(row);
-  sec.appendChild(msg);
-  return sec;
+  box.append(row, msg);
+  return box;
 }
 
-// The Cameras tab: intro hint, a picker + "+ Add" side by side, the selected
+
+// The Cameras section: intro hint, a picker + "+ Add" side by side, the selected
 // camera's card, then network discovery. Camera selection is by index, not
 // name — config field paths are index-based (cameras.${i}.name) and names
 // are user-editable and transiently non-unique (every "+ Add" starts a
 // camera out named "new-camera"; validate_config only catches duplicates at
 // save) — so state.configCameraIndex, not the camera's name, is the source
 // of truth for which card is showing.
-function buildCamerasTab() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Cameras</h3>`;
-  sec.appendChild(richText(h("div", {class: "cfg-hint-block"}),
+function buildCamerasSection() {
+  const sec = sectionBox("cameras");
+  sec.appendChild(explain(
     "Every camera's password is a reference to a variable in `.env`, never a literal "
     + "value here. Use one `REOLINK_PASSWORD` for everything, or add more variables named "
     + "`REOLINK_PASSWORD_<anything>` (e.g. `REOLINK_PASSWORD_NVR`, `REOLINK_PASSWORD_BACKYARD`) "
@@ -1822,10 +1942,11 @@ function buildCamerasTab() {
     cameras: cams.map((cam, i) => ({value: String(i), label: cam.name || `Camera ${i + 1}`})),
     selected: String(state.configCameraIndex),
     emptyLabel: "No cameras configured",
-    onSelect: value => { state.configCameraIndex = parseInt(value, 10); renderConfigTab(); },
+    onSelect: value => { state.configCameraIndex = parseInt(value, 10); renderConfigSection(); },
   }));
 
   const addBtn = document.createElement("button");
+  addBtn.type = "button";
   addBtn.className = "button is-small";
   addBtn.textContent = "+ Add camera manually";
   addBtn.onclick = () => {
@@ -1835,7 +1956,7 @@ function buildCamerasTab() {
       password: "${REOLINK_PASSWORD}", https: true, verify_ssl: false,
     });
     state.configCameraIndex = state.configData.cameras.length - 1;
-    renderConfigTab();
+    renderConfigSection();
   };
   pickerRow.appendChild(addBtn);
   sec.appendChild(pickerRow);
@@ -1869,7 +1990,7 @@ function renderCameraCard(i) {
   rm.onclick = () => {
     cams.splice(i, 1);
     state.configCameraIndex = Math.max(0, Math.min(state.configCameraIndex, cams.length - 1));
-    renderConfigTab();
+    renderConfigSection();
   };
   head.appendChild(title);
   head.appendChild(rm);
@@ -1877,15 +1998,15 @@ function renderCameraCard(i) {
 
   card.appendChild(fieldRow("Name", "Used in folder and file names for this camera's snapshots and "
     + "videos (data/snapshots/<name>/...) — letters, digits, and dashes only, no spaces.",
-    textField(`cameras.${i}.name`)));
+    textField(`cameras.${i}.name`, {mono: true})));
   card.appendChild(fieldRow("Host", "The device ReoLapse talks to for this camera: either the camera's "
     + "own IP (full resolution, no NVR dependency), or your NVR's IP if you'd rather pull every camera "
-    + "through one device and credential.", textField(`cameras.${i}.host`)));
+    + "through one device and credential.", textField(`cameras.${i}.host`, {mono: true})));
   card.appendChild(fieldRow("Channel", "0 when Host above is the camera itself. When Host is an NVR, "
     + "this is that camera's channel number on it (check the NVR's own UI, or use Discover below).",
     numberField(`cameras.${i}.channel`, {default: 0})));
   card.appendChild(fieldRow("Username", "The login name for this camera/NVR account. A dedicated, "
-    + "least-privilege account is safer than reusing your admin login.", textField(`cameras.${i}.username`)));
+    + "least-privilege account is safer than reusing your admin login.", textField(`cameras.${i}.username`, {mono: true})));
   card.appendChild(fieldRow("Password", "Which .env variable holds this camera's password. Add the real "
     + "value there — never here. Different cameras can use different variables if they don't share an "
     + "account.", passwordField(`cameras.${i}.password`), true));
@@ -1900,12 +2021,9 @@ function renderCameraCard(i) {
   card.appendChild(buildCameraEventsSection(i));
 
   if (cam.ptz_home) {
-    const hint = document.createElement("div");
-    hint.className = "cfg-hint cfg-gap";
-    hint.textContent = "This camera has a PTZ home-position quarantine configured "
+    card.appendChild(explain("This camera has a PTZ home-position quarantine configured "
       + "— not editable here yet; edit config.yaml directly to change it "
-      + "(it will be preserved as-is when you save from this page).";
-    card.appendChild(hint);
+      + "(it will be preserved as-is when you save from this page).", "cfg-gap"));
   }
 
   return card;
@@ -1920,34 +2038,27 @@ function buildCameraScheduleSection(i) {
   const gBuffer = cfgGet("capture.daylight_window.buffer_minutes", 0);
   const gInterval = cfgGet("capture.interval_seconds", 60);
 
-  const box = document.createElement("div");
-  box.className = "cfg-subsection";
-  const heading = document.createElement("h4");
-  heading.textContent = "Capture schedule";
-  box.appendChild(heading);
-  const intro = document.createElement("div");
-  intro.className = "cfg-hint-block";
-  intro.textContent = "These start out following the global capture settings. Change one and it "
+  const box = groupBox("Capture schedule",
+    "These start out following the global capture settings. Change one and it "
     + "applies to this camera only — useful for pointing a single camera at the dark hours "
-    + "(overnight wildlife, a moonrise) while the rest keep shooting daylight.";
-  box.appendChild(intro);
+    + "(overnight wildlife, a moonrise) while the rest keep shooting daylight.");
 
   box.appendChild(fieldRow("Auto daylight window",
     "Capture around real sunrise/sunset for this camera instead of a fixed clock window. "
     + `Global setting is currently ${gEnabled ? "on" : "off"}.`,
     checkboxField(`cameras.${i}.daylight_window.enabled`, {default: gEnabled})));
 
-  const modeRow = fieldRow("Window mode",
+  const modeRow = dep(`cam:${i}:window`, fieldRow("Window mode",
     "\"day\" captures during daylight; \"night\" captures the opposite — the dark hours only. "
     + "A night spans midnight and is saved as one continuous video (built automatically ~5 min "
     + "after this camera's dawn window closes), so night videos aren't cut off at midnight.",
-    selectField(`cameras.${i}.daylight_window.mode`, ["day", "night"], {default: gMode}));
+    selectField(`cameras.${i}.daylight_window.mode`, ["day", "night"], {default: gMode})));
   box.appendChild(modeRow);
 
-  const bufferRow = fieldRow("Daylight buffer (minutes)",
+  const bufferRow = dep(`cam:${i}:window`, fieldRow("Daylight buffer (minutes)",
     "In day mode, widens the window by this many minutes each side (start before sunrise, stop "
     + "after sunset). In night mode it's the inverse — trims that much twilight off each end.",
-    numberField(`cameras.${i}.daylight_window.buffer_minutes`, {default: gBuffer, min: 0}));
+    numberField(`cameras.${i}.daylight_window.buffer_minutes`, {default: gBuffer, min: 0})));
   box.appendChild(bufferRow);
 
   box.appendChild(fieldRow("Capture interval (seconds)",
@@ -1956,15 +2067,8 @@ function buildCameraScheduleSection(i) {
     + `way to keep disk growth flat. Global setting is ${gInterval}s; minimum is 10s.`,
     numberField(`cameras.${i}.interval_seconds`, {default: gInterval, min: 10})));
 
-  // Mode and buffer only mean anything while the daylight window is on.
-  const syncVisibility = (on) => {
-    modeRow.style.display = on ? "" : "none";
-    bufferRow.style.display = on ? "" : "none";
-  };
-  syncVisibility(cfgGet(`cameras.${i}.daylight_window.enabled`, gEnabled));
-  const toggle = box.querySelector('input[type="checkbox"]');
-  if (toggle) toggle.addEventListener("change", () => syncVisibility(toggle.checked));
-
+  // Mode and buffer only mean anything while the daylight window is on
+  // (rule cam:<i>:window; applyDeps shows and hides them).
   return box;
 }
 
@@ -1979,18 +2083,11 @@ function buildCameraEventsSection(i) {
   const tagList = burstTags.length ? burstTags.join(" or ") : "a burst";
   const gInclude = cfgGet("daily_video.include_events", false);
 
-  const box = document.createElement("div");
-  box.className = "cfg-subsection";
-  const heading = document.createElement("h4");
-  heading.textContent = "Weather events";
-  box.appendChild(heading);
+  const box = groupBox("Weather events");
 
   if (!anyEvents) {
-    const off = document.createElement("div");
-    off.className = "cfg-hint-block";
-    off.textContent = "No event tagging is switched on for this setup yet — see the Events "
-      + "section further down this page. This setting takes effect once it is.";
-    box.appendChild(off);
+    box.appendChild(explain("No event tagging is switched on for this setup yet — see Location & "
+      + "weather. This setting takes effect once it is."));
   }
 
   box.appendChild(fieldRow("Follow weather events",
@@ -2002,21 +2099,15 @@ function buildCameraEventsSection(i) {
     + "happening. Frames still get tagged either way, so the metadata stays complete.",
     checkboxField(`cameras.${i}.events_enabled`, {default: true})));
 
-  const inclRow = fieldRow("Include event frames in daily video",
+  const inclRow = dep(`cam:${i}:events`, fieldRow("Include event frames in daily video",
     "Overrides the global Daily video setting for this camera only. Off leaves this camera's "
     + `burst frames out of its daily video; on weaves them in. The global setting is currently `
     + `${gInclude ? "on" : "off"}, and this follows it until you touch this checkbox. Only `
     + "applies while Follow weather events above is on — a camera that ignores events never "
     + "captured anything extra to leave out.",
-    checkboxField(`cameras.${i}.include_events_in_daily`, {default: gInclude}));
+    checkboxField(`cameras.${i}.include_events_in_daily`, {default: gInclude})));
   box.appendChild(inclRow);
-
-  // Meaningless while this camera ignores events — same pattern as the mode /
-  // buffer rows in the Capture schedule section above.
-  const eventsToggle = box.querySelector('input[type="checkbox"]');
-  const syncVisibility = (on) => { inclRow.style.display = on ? "" : "none"; };
-  syncVisibility(cfgGet(`cameras.${i}.events_enabled`, true));
-  if (eventsToggle) eventsToggle.addEventListener("change", () => syncVisibility(eventsToggle.checked));
+  // Meaningless while this camera ignores events: rule cam:<i>:events.
 
   return box;
 }
@@ -2024,11 +2115,11 @@ function buildCameraEventsSection(i) {
 function buildDiscoverySection() {
   const box = document.createElement("div");
   box.className = "cfg-discover";
-  box.innerHTML = `<div class="cfg-hint-block">Scan the local network for
-    Reolink cameras/NVRs. This only probes devices — nothing is added to
-    your config until you identify one with credentials and click Add.</div>`;
+  box.appendChild(explain("Scan the local network for Reolink cameras/NVRs. This only probes devices "
+    + "— nothing is added to your config until you identify one with credentials and click Add."));
 
   const scanBtn = document.createElement("button");
+  scanBtn.type = "button";
   scanBtn.className = "button is-small";
   scanBtn.textContent = "Scan network";
   const results = document.createElement("div");
@@ -2044,12 +2135,12 @@ function buildDiscoverySection() {
       });
       const data = await res.json();
       if (!data.found || !data.found.length) {
-        results.appendChild(h("div", {class: "cfg-hint", text: `No Reolink devices found on ${data.subnet}.0/24.`}));
+        results.appendChild(h("div", {class: "help", text: `No Reolink devices found on ${data.subnet}.0/24.`}));
       } else {
         data.found.forEach(dev => results.appendChild(buildDiscoveredDeviceItem(dev)));
       }
     } catch (e) {
-      results.appendChild(h("div", {class: "cfg-hint", text: `Scan failed: ${e}`}));
+      results.appendChild(h("div", {class: "help", text: `Scan failed: ${e}`}));
     }
     scanBtn.disabled = false;
     scanBtn.textContent = "Scan network";
@@ -2097,7 +2188,7 @@ function buildDiscoveredDeviceItem(dev) {
   idBtn.onclick = async () => {
     const username = userInput.value, password = passInput.value;
     if (!username || !password) {
-      idResult.replaceChildren(h("div", {class: "cfg-hint", text: "Enter username and password first."}));
+      idResult.replaceChildren(h("div", {class: "help", text: "Enter username and password first."}));
       return;
     }
     idBtn.disabled = true;
@@ -2110,17 +2201,18 @@ function buildDiscoveredDeviceItem(dev) {
       });
       const data = await res.json();
       if (data.error) {
-        idResult.replaceChildren(h("div", {class: "cfg-hint", text: String(data.error)}));
+        idResult.replaceChildren(h("div", {class: "help", text: String(data.error)}));
       } else {
         const infoLine = document.createElement("div");
-        infoLine.className = "cfg-hint";
+        infoLine.className = "help";
         infoLine.textContent = `${data.model || "Unknown model"} — ${data.name || dev.ip}`;
         idResult.appendChild(infoLine);
         const channels = (data.channels && data.channels.length)
           ? data.channels : [{channel: 0, name: data.name || dev.ip}];
         channels.forEach(ch => {
           const addBtn = document.createElement("button");
-          addBtn.className = "button is-small is-primary";
+          addBtn.type = "button";
+          addBtn.className = "button is-small";   // Save is the page's one primary button
           addBtn.textContent = `Add ch.${ch.channel}${ch.name ? " (" + ch.name + ")" : ""}`;
           addBtn.onclick = () => {
             const slug = (ch.name || `cam-${dev.ip.split(".").pop()}`)
@@ -2134,13 +2226,13 @@ function buildDiscoveredDeviceItem(dev) {
               https: dev.https, verify_ssl: false,
             });
             state.configCameraIndex = state.configData.cameras.length - 1;
-            renderConfigTab();
+            renderConfigSection();
           };
           idResult.appendChild(addBtn);
         });
       }
     } catch (e) {
-      idResult.replaceChildren(h("div", {class: "cfg-hint", text: `Identify failed: ${e}`}));
+      idResult.replaceChildren(h("div", {class: "help", text: `Identify failed: ${e}`}));
     }
     idBtn.disabled = false;
     idBtn.textContent = "Identify";
@@ -2154,11 +2246,9 @@ function buildDiscoveredDeviceItem(dev) {
 }
 
 function buildCaptureSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Capture</h3>`;
+  const sec = sectionBox("capture");
   sec.appendChild(fieldRow("Time zone", "Used for capture timing and day boundaries. Auto-detected from your "
-    + "location (ZIP or latitude/longitude in Weather & astronomy below) by default. Tick \"Set manually\" to pick "
+    + "location (ZIP or latitude/longitude in Location & weather) by default. Tick \"Set manually\" to pick "
     + "a zone yourself — handy if auto-detection is wrong or you haven't set a location.",
     timezoneField(), true));
   sec.appendChild(fieldRow("Interval (seconds)", "How often each camera grabs a snapshot. This is the biggest "
@@ -2170,84 +2260,187 @@ function buildCaptureSection() {
     "Instead of a fixed clock window, computes actual sunrise/sunset for your location each day and captures "
     + "only within it (plus the buffer below). Useful for cameras that switch to IR/black-and-white at night — "
     + "this keeps those frames out of the timelapse. Overrides Start/End time below when on; needs a location "
-    + "(ZIP or lat/lon) set in Weather & astronomy tagging.",
+    + "(ZIP or lat/lon) set in Location & weather.",
     checkboxField("capture.daylight_window.enabled", {default: false})));
-  sec.appendChild(fieldRow("Window mode",
+  sec.appendChild(dep("daylight", fieldRow("Window mode",
     "With Auto daylight window on: \"day\" captures during daylight (the default); \"night\" captures the "
     + "opposite — the dark hours only. A night spans midnight and is saved as one continuous video (built "
     + "automatically ~5 min after the dawn window closes), so you get night-only timelapses that aren't cut off "
     + "at midnight.",
-    selectField("capture.daylight_window.mode", ["day", "night"], {default: "day"})));
-  sec.appendChild(fieldRow("Daylight buffer (minutes)",
+    selectField("capture.daylight_window.mode", ["day", "night"], {default: "day"}))));
+  sec.appendChild(dep("daylight", fieldRow("Daylight buffer (minutes)",
     "In day mode, widens the window by this many minutes each side (start before sunrise, stop after sunset). "
     + "In night mode it's the inverse — trims that much twilight off each end of the night. Only matters when "
     + "Auto daylight window above is on.",
-    numberField("capture.daylight_window.buffer_minutes", {default: 0})));
-  sec.appendChild(fieldRow("Start time (HH:MM)", "Fixed daily start time for capture, e.g. \"05:30\". Empty "
+    numberField("capture.daylight_window.buffer_minutes", {default: 0}))));
+  sec.appendChild(dep("fixedWindow", fieldRow("Start time (HH:MM)", "Fixed daily start time for capture, e.g. \"05:30\". Empty "
     + "means capture all day. Ignored whenever Auto daylight window above is on.",
-    textField("capture.start_time", {placeholder: "05:30"})));
-  sec.appendChild(fieldRow("End time (HH:MM)", "Fixed daily stop time for capture, e.g. \"21:30\". Ignored "
+    textField("capture.start_time", {placeholder: "05:30"}))));
+  sec.appendChild(dep("fixedWindow", fieldRow("End time (HH:MM)", "Fixed daily stop time for capture, e.g. \"21:30\". Ignored "
     + "whenever Auto daylight window above is on.",
-    textField("capture.end_time", {placeholder: "21:30"})));
+    textField("capture.end_time", {placeholder: "21:30"}))));
   return sec;
 }
 
-function buildStorageSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Storage</h3>`;
-  sec.appendChild(fieldRow("Keep snapshots (days)",
-    "How long to keep a day's raw snapshot images after its daily video has been built. Once a day's video "
-    + "exists, its source frames are just disk space — this prunes them after the given number of days so "
-    + "storage doesn't grow forever. 0 keeps every snapshot indefinitely.",
-    numberField("storage.keep_snapshots_days", {default: 4})));
-  sec.appendChild(fieldRow("Clean up failed builds after (hours)",
-    "A build that's killed partway (a reboot, running out of memory, a full disk) leaves its working "
-    + "folder, often several GB, and a half-written video behind. Each build deletes leftovers older "
-    + "than this, and never while another build is running. 0 turns the cleanup off.",
-    numberField("storage.stale_build_cleanup_hours", {default: 24, min: 0})));
-  sec.appendChild(fieldRow("Wait for a running build (minutes)",
-    "Only one build runs at a time. Automatic builds (the nightly timers and night-mode builds) wait this "
-    + "long for a running build to finish before giving up. A build you start by hand from a terminal "
-    + "doesn't wait unless you pass --wait.",
-    numberField("storage.build_lock_wait_minutes", {default: 360, min: 1, max: 1440})));
+function buildWeatherSection() {
+  const sec = sectionBox("weather");
+
+  const hasLatLon = cfgGet("events.latitude", null) != null;
+  const zipRadio = h("input", {type: "radio", name: "locmode", value: "zip"});
+  const latRadio = h("input", {type: "radio", name: "locmode", value: "latlon"});
+  zipRadio.checked = !hasLatLon;
+  latRadio.checked = hasLatLon;
+  sec.appendChild(fieldRow("Location", null, h("div", {class: "cfg-radio-group"},
+    h("label", {class: "radio"}, zipRadio, " US ZIP code"),
+    h("label", {class: "radio"}, latRadio, " Latitude/longitude")), true));
+
+  const zipRow = fieldRow("ZIP code", "US ZIP code, resolved to latitude/longitude via zippopotam.us (free, "
+    + "no API key). Used by Storm/snow/rain tagging (required), and optionally by Moon event and Season "
+    + "tagging below and Auto daylight window in Capture.",
+    textField("events.zip", {mono: true, placeholder: "12345"}));
+  const latRow = fieldRow("Latitude", "Decimal degrees (e.g. 38.7906). Use this instead of ZIP code if you're "
+    + "outside the US, or want to skip the ZIP lookup.", numberField("events.latitude", {step: "0.0001"}));
+  const lonRow = fieldRow("Longitude", "Decimal degrees (e.g. -89.8339). Paired with Latitude above.",
+    numberField("events.longitude", {step: "0.0001"}));
+  zipRow.hidden = hasLatLon;
+  latRow.hidden = !hasLatLon;
+  lonRow.hidden = !hasLatLon;
+  sec.appendChild(zipRow);
+  sec.appendChild(latRow);
+  sec.appendChild(lonRow);
+
+  zipRadio.onchange = () => {
+    if (!zipRadio.checked) return;
+    zipRow.hidden = false; latRow.hidden = true; lonRow.hidden = true;
+    cfgSet("events.latitude", null);
+    cfgSet("events.longitude", null);
+  };
+  latRadio.onchange = () => {
+    if (!latRadio.checked) return;
+    zipRow.hidden = true; latRow.hidden = false; lonRow.hidden = false;
+    cfgSet("events.zip", null);
+  };
+
+  sec.appendChild(fieldRow("Storm/snow/rain tagging", "Polls NWS alerts (US only) and Open-Meteo for active "
+    + "storm/snow/rain conditions, tags matching frames, and can switch capture to the faster Burst interval "
+    + "below while a Burst tag is active. Requires a location (ZIP or lat/lon, set above) — if left on without "
+    + "one, this tagging is silently skipped and a warning is logged.",
+    checkboxField("events.weather_enabled", {default: false})));
+  sec.appendChild(fieldRow("Moon event tagging", "Computes real moon events locally (via Skyfield): full, "
+    + "blue, and harvest moon, plus blood moon (total lunar eclipse) and partial lunar eclipse. No location "
+    + "required — moon phase is the same instant everywhere on Earth; a location is only used to skip tagging "
+    + "an eclipse when the Moon isn't actually above your horizon. First use downloads a ~17 MB ephemeris file.",
+    checkboxField("events.lunar_enabled", {default: false})));
+  sec.appendChild(fieldRow("Season tagging", "Tags every frame and video with the current astronomical season "
+    + "(spring/summer/fall/winter). No location required — defaults to Northern Hemisphere; set a location "
+    + "above to get correct seasons south of the equator.",
+    checkboxField("events.season_enabled", {default: false})));
+  sec.appendChild(dep("weather", fieldRow("Poll interval (minutes)", "How often to check NWS alerts and Open-Meteo for "
+    + "current weather conditions. Only relevant when Storm/snow/rain tagging above is on.",
+    numberField("events.poll_minutes", {default: 5}))));
+  sec.appendChild(dep("weather", fieldRow("Burst interval (seconds)", "Capture interval used instead of the normal "
+    + "Capture > Interval (seconds) while any tag below is active — pick a value that evenly divides the "
+    + "normal interval so timing stays predictable, e.g. 10s bursts within a 60s normal interval.",
+    numberField("events.burst_interval_seconds", {default: 10, min: 10}))));
+  sec.appendChild(dep("weather", fieldRow("Burst tags", "Which active tags switch capture to the faster Burst interval above "
+    + "— e.g. capture more frequently during an actual storm so the event clip (see Event clips) "
+    + "has enough footage.",
+    tagCheckGroup("events.burst_tags", ["storm", "wind", "snow", "rain"]), true)));
+
+  // Shared limitation for both sliders below, stated once rather than in
+  sec.appendChild(dep("weather", explain("The sliders below tune the Open-Meteo signal only. NWS alerts and station "
+    + "observations are keyword matches, not thresholds — a Thunderstorm or Winter Storm Warning still tags "
+    + "storm/snow no matter where these are set.")));
+
+  const capeRow = fieldRow("Convective energy (CAPE, J/kg)",
+    "How much instability in the atmosphere counts as storm-like, when rain is ALSO falling. CAPE on its own "
+    + "is only potential — it can sit above 2000 under a completely clear sky — so it never tags a storm by "
+    + "itself. Around 800 is ordinary thunderstorm territory; 2500+ is a severe setup.",
+    numberField("events.storm_cape_min", {default: 800, min: 0}));
+  const precipRow = fieldRow("Minimum rainfall (mm)",
+    "How much precipitation counts as \"actually raining\" for the check above. The default is deliberately "
+    + "tiny — it exists to rule out a dry but unstable sky, not to measure how hard it's raining. It's a "
+    + "presence test, not an intensity dial, which is why it only moves between tiers at Conservative below "
+    + "— the other two tiers agree it just needs to be nonzero.",
+    numberField("events.storm_precip_mm", {default: 0.1, min: 0, step: "0.1"}));
+  const gustRow = fieldRow("Wind gusts (km/h)",
+    "Gusts this strong tag `wind`, rain or no rain. Wind is its own event, separate from storms: windy days "
+    + "make fun cloud timelapses. 60 km/h is roughly 37 mph. Pick `wind` under Burst tags and Event "
+    + "clips to record it.",
+    numberField("events.wind_gust_kmh", {default: 60, min: 0}));
+
+  const tuning = sensitivityGroup({
+    title: "Storm detection tuning",
+    intro: "Weather services report \"thunderstorm\" far less often than thunderstorms actually happen — a "
+      + "storm downpour usually comes back labelled as rain showers. So a storm is also inferred from the "
+      + "physical measurements below. Pick a tier, or edit the raw numbers directly for a custom setup.",
+    presets: STORM_SENSITIVITY_PRESETS,
+    describe: v => `CAPE ${v["events.storm_cape_min"]} J/kg · rain ${v["events.storm_precip_mm"]} mm`,
+    rows: [
+      {path: "events.storm_cape_min", row: capeRow},
+      {path: "events.storm_precip_mm", row: precipRow},
+    ],
+  });
+  tuning.appendChild(fieldRow("Outage grace (minutes)",
+    "If a weather service stops responding — these free APIs hand out timeouts and 503s fairly regularly — "
+    + "keep its last known tags for this long instead of treating the outage as \"all clear\". Without it, a "
+    + "single failed check ends a storm burst early. Set 0 to disable. Not part of the tiers above — this is "
+    + "an outage policy, not a sensitivity.",
+    numberField("events.stale_grace_minutes", {default: 15, min: 0})));
+  sec.appendChild(dep("weather", tuning));
+
+  sec.appendChild(dep("weather", sensitivityGroup({
+    title: "Wind detection tuning",
+    intro: "Gusty days tag \"wind\", separately from storms. Windy days can make good cloud timelapses; pick "
+      + "wind under Burst tags and Event clips to record them.",
+    presets: WIND_SENSITIVITY_PRESETS,
+    describe: v => `gusts ${v["events.wind_gust_kmh"]} km/h`,
+    rows: [
+      {path: "events.wind_gust_kmh", row: gustRow},
+    ],
+  })));
+
+  const snowRow = fieldRow("Minimum snowfall (cm)",
+    "cm in the reporting interval before live snow tagging fires — deliberately the same \"in the reporting "
+    + "interval\" phrasing as Minimum rainfall above, and NOT the same unit as the Forecast tab's Minimum "
+    + "snow (cm) below, which accumulates across a whole day. At 0 (the default), any Open-Meteo snow code or "
+    + "any measurable snowfall at all tags snow — the same behavior as today, plus catching measurable "
+    + "snowfall reported with no snow code.",
+    numberField("events.snow_cm_min", {default: 0.0, min: 0, step: "0.1"}));
+
+  const snowGroup = sensitivityGroup({
+    title: "Snow detection tuning",
+    intro: "Same idea as storm detection above, for live snow tagging. Raise it to require an actual "
+      + "snowfall rate instead of a bare snow code or trace amount.",
+    presets: SNOW_SENSITIVITY_PRESETS,
+    describe: v => `snow ${v["events.snow_cm_min"]} cm`,
+    rows: [
+      {path: "events.snow_cm_min", row: snowRow},
+    ],
+  });
+  sec.appendChild(dep("weather", snowGroup));
+
+  const fc = groupBox("Forecast tab",
+    "The Forecast tab shows storms, wind, snow, and moon events coming up. It only reads "
+    + "forecasts — it never changes what gets captured. The thresholds above decide what counts as a "
+    + "forecast storm too, so what it predicts matches what actually gets tagged.");
+  fc.appendChild(fieldRow("Days ahead",
+    "How far ahead to look, up to 10. Open-Meteo forecasts 10 days out; the US National Weather "
+    + "Service forecast used to double-check it only reaches about 7, so days 8-10 rest on a single "
+    + "model — the tab marks those days rather than pretending they're as solid as tomorrow.",
+    numberField("events.forecast_days", {default: 10, min: 1, max: 10})));
+  fc.appendChild(fieldRow("Minimum snow (cm)",
+    "How much snow has to be expected across a day before it's worth showing. A dusting that melts "
+    + "on contact makes a dull timelapse; the default is roughly \"you can see it settling\".",
+    numberField("events.forecast_snow_cm_min", {default: 0.5, min: 0, step: "0.1"})));
+  sec.appendChild(fc);
+
   return sec;
 }
 
-function buildDailyVideoSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Daily video</h3>`;
-  sec.appendChild(fieldRow("Include event frames",
-    "While a storm or snow burst is active, capture speeds up to the burst interval, so those "
-    + "minutes end up far denser than the rest of the day and the daily video crawls through them. "
-    + "Off (the default) leaves frames captured inside an active burst out of the daily video — "
-    + "they still get their own clip on the Events tab, still count toward the yearly video's "
-    + "frame archive, and are still on disk. On weaves them into the daily video as before. "
-    + "Individual cameras can override this under their Weather events section.",
-    checkboxField("daily_video.include_events", {default: false})));
-  sec.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered video, in frames per second. "
-    + "Doesn't change how many snapshots are captured — just how quickly they play back. Higher fps means a "
-    + "shorter, faster-paced video from the same day's frames.",
-    numberField("daily_video.fps", {default: 30})));
-  sec.appendChild(fieldRow("Quality (CRF)", "x264's Constant Rate Factor — the main video quality/file-size "
-    + "knob, roughly logarithmic: lower numbers mean higher quality and bigger files, higher numbers mean more "
-    + "compression artifacts and smaller files. There's no fixed unit; each step up or down roughly halves or "
-    + "doubles the file size. 18-23 is the commonly recommended \"visually lossless to very good\" range for "
-    + "x264 — 18 looks close to the source but costs more disk, 23 is noticeably more compressed but much "
-    + "smaller. This project defaults to 20 as a middle ground.",
-    numberField("daily_video.crf", {default: 20})));
-  sec.appendChild(fieldRow("Encode preset", "x264's speed-vs-compression tradeoff during encoding. Slower "
-    + "presets (toward veryslow) spend more CPU time finding a smaller file at the same Quality (CRF) above; "
-    + "faster presets (toward ultrafast) encode quicker but produce a larger file for the same quality. This "
-    + "only affects encode time and file size — not the frame rate or resolution of the result. \"medium\" is "
-    + "ffmpeg's own default and a reasonable starting point.",
-    selectField("daily_video.preset", X264_PRESETS, {default: "medium"})));
-  sec.appendChild(fieldRow("Deflicker window", "Number of neighboring frames averaged together to smooth out "
-    + "brightness flicker between snapshots (common with auto-exposure cameras, especially at dawn/dusk or in "
-    + "changing cloud cover). Larger windows smooth more but can blur fast lighting changes; 0 disables "
-    + "deflickering entirely.",
-    numberField("daily_video.deflicker_size", {default: 10})));
+function buildVideoSection() {
+  const sec = sectionBox("video");
+
   sec.appendChild(sensitivityGroup({
     title: "Video quality",
     intro: "Resolution and streaming bitrate for every video ReoLapse renders — daily, yearly and event "
@@ -2263,24 +2456,85 @@ function buildDailyVideoSection() {
     },
     rows: [],
   }));
-  sec.appendChild(fieldRow("Retention (days)", "Deletes a camera's daily video this many days after its date. "
-    + "Unlike snapshots, a pruned daily video can't be rebuilt later — by the time it's pruned, its source "
-    + "frames are normally already gone too (see Keep snapshots above). 0 keeps every daily video forever.",
-    numberField("daily_video.retention_days", {default: 0})));
+
+  const daily = groupBox("Daily video");
+  daily.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered video, in frames per second. "
+    + "Doesn't change how many snapshots are captured — just how quickly they play back. Higher fps means a "
+    + "shorter, faster-paced video from the same day's frames.",
+    numberField("daily_video.fps", {default: 30})));
+  daily.appendChild(fieldRow("Quality (CRF)", "x264's Constant Rate Factor — the main video quality/file-size "
+    + "knob, roughly logarithmic: lower numbers mean higher quality and bigger files, higher numbers mean more "
+    + "compression artifacts and smaller files. There's no fixed unit; each step up or down roughly halves or "
+    + "doubles the file size. 18-23 is the commonly recommended \"visually lossless to very good\" range for "
+    + "x264 — 18 looks close to the source but costs more disk, 23 is noticeably more compressed but much "
+    + "smaller. This project defaults to 20 as a middle ground.",
+    numberField("daily_video.crf", {default: 20})));
+  daily.appendChild(fieldRow("Encode preset", "x264's speed-vs-compression tradeoff during encoding. Slower "
+    + "presets (toward veryslow) spend more CPU time finding a smaller file at the same Quality (CRF) above; "
+    + "faster presets (toward ultrafast) encode quicker but produce a larger file for the same quality. This "
+    + "only affects encode time and file size — not the frame rate or resolution of the result. \"medium\" is "
+    + "ffmpeg's own default and a reasonable starting point.",
+    selectField("daily_video.preset", X264_PRESETS, {default: "medium"})));
+  daily.appendChild(fieldRow("Deflicker window", "Number of neighboring frames averaged together to smooth out "
+    + "brightness flicker between snapshots (common with auto-exposure cameras, especially at dawn/dusk or in "
+    + "changing cloud cover). Larger windows smooth more but can blur fast lighting changes; 0 disables "
+    + "deflickering entirely.",
+    numberField("daily_video.deflicker_size", {default: 10})));
+  daily.appendChild(fieldRow("Include event frames",
+    "While a storm or snow burst is active, capture speeds up to the burst interval, so those "
+    + "minutes end up far denser than the rest of the day and the daily video crawls through them. "
+    + "Off (the default) leaves frames captured inside an active burst out of the daily video — "
+    + "they still get their own clip on the Events tab, still count toward the yearly video's "
+    + "frame archive, and are still on disk. On weaves them into the daily video as before. "
+    + "Individual cameras can override this under their Weather events section.",
+    checkboxField("daily_video.include_events", {default: false})));
+  sec.appendChild(daily);
+
+  // Yearly and event-clip encoding: their own keys and defaults, behind a fold.
+  const adv = h("details", {class: "cfg-advanced"},
+    h("summary", {text: "Advanced: yearly and event-clip encoding"}));
+  const yearly = groupBox("Yearly video");
+  yearly.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered yearly video, in frames per "
+    + "second — same idea as Daily video's Frame rate above.", numberField("yearly.fps", {default: 30})));
+  yearly.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video — same scale as Daily video's "
+    + "Quality (CRF) above: lower is higher quality and bigger file, higher is more compressed and smaller.",
+    numberField("yearly.crf", {default: 20})));
+  yearly.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for the yearly video — same "
+    + "tradeoff as Daily video's Encode preset above.",
+    selectField("yearly.preset", X264_PRESETS, {default: "medium"})));
+  yearly.appendChild(fieldRow("Deflicker window", "Frames averaged to smooth exposure flicker in the yearly "
+    + "video — same idea as Daily video's Deflicker window above, just wider by default since exposure varies "
+    + "more day-to-day than minute-to-minute.", numberField("yearly.deflicker_size", {default: 15})));
+  const clips = groupBox("Event clips");
+  clips.appendChild(fieldRow("Frame rate (fps)", "Playback speed of event clips, in frames per second — same "
+    + "idea as Daily video's Frame rate.", numberField("events_video.fps", {default: 30})));
+  clips.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips — same scale as Daily video's "
+    + "Quality (CRF): lower is higher quality and bigger file, higher is more compressed and smaller.",
+    numberField("events_video.crf", {default: 20})));
+  clips.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for event clips — same "
+    + "tradeoff as Daily video's Encode preset.",
+    selectField("events_video.preset", X264_PRESETS, {default: "medium"})));
+  clips.appendChild(fieldRow("Deflicker window",
+    "Frames averaged to smooth exposure flicker in event clips. Defaults to 0 (off) here specifically because "
+    + "deflickering would smooth away lightning flashes in storm clips — turning it on for a tag without that "
+    + "concern (e.g. snow) can look better. Per-tag overrides aren't editable in this UI — set "
+    + "events_video.deflicker_by_tag directly in config.yaml.",
+    numberField("events_video.deflicker_size", {default: 0})));
+  adv.append(yearly, clips);
+  sec.appendChild(adv);
+
   return sec;
 }
 
 function buildYearlySection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Yearly video</h3>`;
+  const sec = sectionBox("yearly");
   sec.appendChild(fieldRow("Start after (days)", "Hold off rendering the yearly video until this many distinct "
     + "days have been archived. A couple of days makes a pointless ~2-second clip, so the default waits until "
     + "there's enough footage to be worth watching. 0 renders as soon as any frames exist. (Building is otherwise "
     + "a weekly job; this just gates it early on.)",
     numberField("yearly.min_days_before_render", {default: 30})));
   sec.appendChild(fieldRow("Archive frames/day", "How many frames per day get pulled aside into a permanent "
-    + "archive (separate from the daily snapshots, which get pruned per Storage above). This archive is the "
+    + "archive (separate from the daily snapshots, which get pruned per Storage & retention). This archive is the "
     + "pool the yearly video is selected from, and is never automatically deleted — archive more than you plan "
     + "to render so you can re-tune Video frames/day below later without losing options.",
     numberField("yearly.archive_frames_per_day", {default: 24})));
@@ -2292,22 +2546,186 @@ function buildYearlySection() {
     + "video, as \"HH:MM-HH:MM\" (e.g. \"08:00-16:30\"), so it doesn't pull dark or IR night frames year-round. "
     + "Empty uses the whole day.",
     textField("yearly.video_window", {placeholder: "08:00-16:30"})));
-  sec.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered yearly video, in frames per "
-    + "second — same idea as Daily video's Frame rate above.", numberField("yearly.fps", {default: 30})));
-  sec.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video — same scale as Daily video's "
-    + "Quality (CRF) above: lower is higher quality and bigger file, higher is more compressed and smaller.",
-    numberField("yearly.crf", {default: 20})));
-  sec.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for the yearly video — same "
-    + "tradeoff as Daily video's Encode preset above.",
-    selectField("yearly.preset", X264_PRESETS, {default: "medium"})));
-  sec.appendChild(fieldRow("Deflicker window", "Frames averaged to smooth exposure flicker in the yearly "
-    + "video — same idea as Daily video's Deflicker window above, just wider by default since exposure varies "
-    + "more day-to-day than minute-to-minute.", numberField("yearly.deflicker_size", {default: 15})));
-  sec.appendChild(fieldRow("Retention (years)",
+  return sec;
+}
+
+function buildEventsSection() {
+  const sec = sectionBox("events");
+  sec.appendChild(fieldRow("Tags that get their own clip", "Each night, any contiguous span of frames sharing "
+    + "one of these active tags gets rendered into its own short clip (separate from the daily/yearly videos) "
+    + "— e.g. a dedicated video for each storm. Any tag works here, including moon phases and seasons, not "
+    + "just weather.",
+    tagCheckGroup("events_video.tags", EVENT_TAGS), true));
+  // (events_video.min_frames -> min_seconds is migrated once at load: M.migrateConfig.)
+  // (events_video.min_frames -> min_seconds is migrated once at load: M.migrateConfig.)
+  sec.appendChild(fieldRow("Minimum clip length (seconds)",
+    "Every tagged span still gets a clip, even a brief one (e.g. a storm alert that clears in a couple of "
+    + "minutes) — but a clip shorter than this gets padded out with extra frames from before/after the event "
+    + "so it's never just a blink-and-you-miss-it couple of frames. Converted to a frame count using Frame "
+    + "rate (fps) in Video > Advanced.",
+    numberField("events_video.min_seconds", {default: 5, min: 0, step: "0.5"})));
+  sec.appendChild(fieldRow("Merge gap (minutes)",
+    "Two spans of the same tag separated by less than this are rendered as one clip instead of two — a "
+    + "storm that briefly drops below threshold and comes right back still gets a single continuous video. "
+    + "The same gap also decides which frames are held out of the daily video when Daily video > Include "
+    + "event frames is off, so the two always agree on where one event ends and the next begins. Per-tag "
+    + "overrides aren't editable in this UI — set events_video.gap_minutes_by_tag directly in config.yaml "
+    + "(a hand-set value there survives a save from this page untouched).",
+    numberField("events_video.gap_minutes", {default: 20, min: 0})));
+  return sec;
+}
+
+function buildStorageSection() {
+  const sec = sectionBox("storage");
+  sec.appendChild(fieldRow("Keep snapshots (days)",
+    "How long to keep a day's raw snapshot images after its daily video has been built. Once a day's video "
+    + "exists, its source frames are just disk space — this prunes them after the given number of days so "
+    + "storage doesn't grow forever. 0 keeps every snapshot indefinitely.",
+    numberField("storage.keep_snapshots_days", {default: 4})));
+  sec.appendChild(fieldRow("Daily video retention (days)", "Deletes a camera's daily video this many days after its date. "
+    + "Unlike snapshots, a pruned daily video can't be rebuilt later — by the time it's pruned, its source "
+    + "frames are normally already gone too (see Keep snapshots above). 0 keeps every daily video forever.",
+    numberField("daily_video.retention_days", {default: 0})));
+  sec.appendChild(fieldRow("Yearly video retention (years)",
     "Deletes a camera's rendered yearly video once it's older than this many years. The archived frames it "
-    + "was built from (see Archive frames/day above) are never deleted by this, so a pruned yearly video can "
+    + "was built from (see Archive frames/day under Yearly video) are never deleted by this, so a pruned yearly video can "
     + "always be regenerated later — safe to set low. 0 keeps every yearly video forever.",
     numberField("yearly.retention_years", {default: 0})));
+  sec.appendChild(fieldRow("Event clip retention (days)", "Deletes an event clip this many days after the date in its "
+    + "filename. 0 keeps every event clip forever.",
+    numberField("events_video.retention_days", {default: 0})));
+  sec.appendChild(fieldRow("Clean up failed builds after (hours)",
+    "A build that's killed partway (a reboot, running out of memory, a full disk) leaves its working "
+    + "folder, often several GB, and a half-written video behind. Each build deletes leftovers older "
+    + "than this, and never while another build is running. 0 turns the cleanup off.",
+    numberField("storage.stale_build_cleanup_hours", {default: 24, min: 0})));
+  sec.appendChild(fieldRow("Wait for a running build (minutes)",
+    "Only one build runs at a time. Automatic builds (the nightly timers and night-mode builds) wait this "
+    + "long for a running build to finish before giving up. A build you start by hand from a terminal "
+    + "doesn't wait unless you pass --wait.",
+    numberField("storage.build_lock_wait_minutes", {default: 360, min: 1, max: 1440})));
+  return sec;
+}
+
+function buildWebSection() {
+  const sec = sectionBox("web");
+  sec.appendChild(buildAccessGroup());
+
+  const lim = key => (state.webappLimits || {})[key] || {};
+  const range = key => {
+    const l = lim(key);
+    return l.min != null && l.max != null ? `${l.min}\u2013${l.max}` : "";
+  };
+  const restartNote = "**Needs a web restart**";
+
+  const signin = groupBox("Sign-in", "Only used when a Config passcode is set.");
+  signin.appendChild(fieldRow("Session length (hours)", `How long a sign-in lasts, in hours `
+    + `(${range("session_hours")}). Applies to new sign-ins; existing ones keep the length they started with.`,
+    intField("webapp.session_hours", lim("session_hours"))));
+  signin.appendChild(fieldRow("Failed sign-ins before lockout", `Wrong passcodes allowed within the window `
+    + `before sign-in locks (${range("login_max_failures")}). Applies as soon as you save. `
+    + "The lockout can't be turned off.",
+    intField("webapp.login_max_failures", lim("login_max_failures"))));
+  signin.appendChild(fieldRow("Lockout window (seconds)", `How far back failed sign-ins are counted, in `
+    + `seconds (${range("login_window_seconds")}). Applies as soon as you save.`,
+    intField("webapp.login_window_seconds", lim("login_window_seconds"))));
+  const summary = h("p", {class: "help cfg-gap"});
+  const fmtSeconds = n => {
+    if (n % 3600 === 0) return `${n / 3600} ${n === 3600 ? "hour" : "hours"}`;
+    if (n % 60 === 0) return `${n / 60} ${n === 60 ? "minute" : "minutes"}`;
+    return `${n} ${n === 1 ? "second" : "seconds"}`;
+  };
+  const updateSummary = () => {
+    const max = cfgGet("webapp.login_max_failures", lim("login_max_failures").default);
+    const win = cfgGet("webapp.login_window_seconds", lim("login_window_seconds").default);
+    summary.replaceChildren();
+    if (Number.isInteger(max) && Number.isInteger(win) && max > 0 && win > 0) {
+      summary.append("Sign-in locks after ", h("strong", {text: String(max)}),
+        ` wrong ${max === 1 ? "passcode" : "passcodes"} within `,
+        h("strong", {text: fmtSeconds(win)}), ".");
+    }
+  };
+  signin.addEventListener("input", updateSummary);
+  updateSummary();
+  signin.appendChild(summary);
+  sec.appendChild(signin);
+
+  const server = groupBox("Server");
+  server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
+    + "interface, making it reachable from other devices on your network — use 127.0.0.1 to restrict it to "
+    + "this machine only. Takes effect on restart (see Restart services below).",
+    textField("webapp.host", {mono: true, default: "0.0.0.0"})));
+  server.appendChild(fieldRow("Port", "TCP port this web UI listens on. Takes effect on restart (see Restart "
+    + "services below).", numberField("webapp.port", {default: 8080})));
+  server.appendChild(fieldRow("Workers", `Gunicorn worker processes (${range("workers")}). ${restartNote}: `
+    + "use Restart services below on a systemd install, or restart the web container on Docker.",
+    intField("webapp.workers", lim("workers"))));
+  server.appendChild(fieldRow("Threads per worker", `Requests each worker handles at once `
+    + `(${range("threads")}). ${restartNote} (see Workers).`,
+    intField("webapp.threads", lim("threads"))));
+  sec.appendChild(server);
+
+  const swatchGroup = h("div", {class: "swatch-radio"});
+  const current = cfgGet("webapp.accent_color", M.DEFAULT_ACCENT);
+  state.accentColors.forEach(name => {
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio"; radio.name = "accent"; radio.value = name;
+    radio.checked = name === current;
+    radio.onchange = () => cfgSet("webapp.accent_color", name);
+    const dot = document.createElement("span");
+    dot.className = "swatch-dot";
+    dot.style.background = M.ACCENT_HEX[name] || "#888";   // CSSOM, allowed by the CSP
+    label.appendChild(radio);
+    label.appendChild(dot);
+    label.appendChild(document.createTextNode(name));
+    swatchGroup.appendChild(label);
+  });
+  sec.appendChild(fieldRow("Accent color", null, swatchGroup, true));
+
+  sec.appendChild(explain("Accent color applies on next page load after saving. Sign-in settings apply as soon "
+    + "as you save (session length, to new sign-ins). Host, port, workers and threads need a web restart.", "cfg-gap"));
+
+  return sec;
+}
+
+function buildHomeAssistantSection() {
+  const sec = sectionBox("homeassistant");
+  sec.appendChild(explain("MQTT settings take effect after capture restarts. The Restart button restarts "
+    + "capture and web on systemd installs; on Docker, restart the `capture` container."));
+  sec.appendChild(fieldRow("Publish to Home Assistant", "Publishes camera, burst, build, disk and "
+    + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
+    + "control ReoLapse. Publishing runs in the capture service, so changes apply after capture restarts.",
+    checkboxField("mqtt.enabled", {default: false})));
+  sec.appendChild(dep("mqtt", fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
+    + "machine's IP for the Mosquitto add-on. Not `core-mosquitto`: that name only works "
+    + "inside Home Assistant.", textField("mqtt.host", {mono: true, default: "", placeholder: "192.168.1.20"}))));
+  sec.appendChild(dep("mqtt", fieldRow("Broker port", "1883 is the usual plain port, 8883 for TLS.",
+    numberField("mqtt.port", {default: 1883, min: 1, max: 65535}))));
+  sec.appendChild(dep("mqtt", fieldRow("Username", "Leave blank if the broker needs no login.",
+    textField("mqtt.username", {mono: true, default: ""}))));
+  sec.appendChild(dep("mqtt", fieldRow("Password", "Never stored here: pick the `.env` variable that holds "
+    + "it (e.g. `MQTT_PASSWORD`). Home Assistant's Mosquitto add-on needs one: it logs "
+    + "clients in as a Home Assistant user.",
+    passwordField("mqtt.password", {vars: state.mqttPasswordVars, placeholder: "MQTT_PASSWORD",
+                                    allowNone: true}), true)));
+  sec.appendChild(dep("mqtt", fieldRow("Use TLS", "Encrypt the connection and verify the broker's certificate. "
+    + "There is deliberately no option to skip verification.",
+    checkboxField("mqtt.tls", {default: false}))));
+  sec.appendChild(dep("mqttTls", fieldRow("CA certificate path", "Only for a broker with a self-signed certificate: the path "
+    + "to its CA file on this machine. Blank uses the system's CAs.",
+    textField("mqtt.tls_ca", {mono: true, default: ""}))));
+  sec.appendChild(dep("mqtt", fieldRow("Node ID", "Namespace for topics and entity ids (a-z, 0-9, _ and -). Change it "
+    + "only to run a second ReoLapse instance against the same broker.",
+    textField("mqtt.node_id", {mono: true, default: "reolapse"}))));
+  sec.appendChild(dep("mqtt", fieldRow("Discovery prefix", "Must match Home Assistant's MQTT discovery prefix "
+    + "(almost always `homeassistant`).",
+    textField("mqtt.discovery_prefix", {mono: true, default: "homeassistant"}))));
+  sec.appendChild(dep("mqtt", fieldRow("Web UI address", "How Home Assistant reaches this web UI, e.g. "
+    + "http://192.168.1.20:8080. Enables the latest-frame images and the video links in events.",
+    textField("mqtt.base_url", {mono: true, default: "", placeholder: "http://192.168.1.20:8080"}))));
+  sec.appendChild(dep("mqtt", fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
+    + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10}))));
   return sec;
 }
 
@@ -2331,22 +2749,10 @@ function buildYearlySection() {
 //                                  // e.g. "CAPE 800 J/kg · rain 0.1 mm · gusts 60 km/h"
 //   rows: [{path, row}],        // each path's fieldRow() <div>, in any order
 // }
-// returns a .cfg-subsection: heading, intro, <input type="range">, a caption
+// returns a .cfg-subsection: heading, intro (a hint with a fold), <input type="range">, a caption
 // line, then the raw rows.
 function sensitivityGroup(opts) {
-  const box = document.createElement("div");
-  box.className = "cfg-subsection";
-
-  const heading = document.createElement("h4");
-  heading.textContent = opts.title;
-  box.appendChild(heading);
-
-  if (opts.intro) {
-    const intro = document.createElement("div");
-    intro.className = "cfg-hint-block";
-    intro.textContent = opts.intro;
-    box.appendChild(intro);
-  }
+  const box = groupBox(opts.title, opts.intro);
 
   // The default tier (Balanced unless opts.defaultName says otherwise) is the
   // deterministic "no exact match" fallback position (never a nearest-tier
@@ -2359,6 +2765,7 @@ function sensitivityGroup(opts) {
   const slider = document.createElement("input");
   slider.type = "range";
   slider.className = "sensitivity-slider";
+  slider.setAttribute("aria-label", opts.title);
   slider.min = "0";
   slider.max = String(opts.presets.length - 1);
   slider.step = "1";
@@ -2411,384 +2818,6 @@ function sensitivityGroup(opts) {
   return box;
 }
 
-function buildEventsSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Weather &amp; astronomy tagging</h3>`;
-
-  sec.appendChild(fieldRow("Storm/snow/rain tagging", "Polls NWS alerts (US only) and Open-Meteo for active "
-    + "storm/snow/rain conditions, tags matching frames, and can switch capture to the faster Burst interval "
-    + "below while a Burst tag is active. Requires a location (ZIP or lat/lon, set below) — if left on without "
-    + "one, this tagging is silently skipped and a warning is logged.",
-    checkboxField("events.weather_enabled", {default: false})));
-  sec.appendChild(fieldRow("Moon event tagging", "Computes real moon events locally (via Skyfield): full, "
-    + "blue, and harvest moon, plus blood moon (total lunar eclipse) and partial lunar eclipse. No location "
-    + "required — moon phase is the same instant everywhere on Earth; a location is only used to skip tagging "
-    + "an eclipse when the Moon isn't actually above your horizon. First use downloads a ~17 MB ephemeris file.",
-    checkboxField("events.lunar_enabled", {default: false})));
-  sec.appendChild(fieldRow("Season tagging", "Tags every frame and video with the current astronomical season "
-    + "(spring/summer/fall/winter). No location required — defaults to Northern Hemisphere; set a location "
-    + "below to get correct seasons south of the equator.",
-    checkboxField("events.season_enabled", {default: false})));
-
-  const hasLatLon = cfgGet("events.latitude", null) != null;
-  const modeRow = document.createElement("div");
-  modeRow.className = "cfg-row cfg-row-col";
-  const modeLabel = document.createElement("div");
-  modeLabel.className = "cfg-label";
-  modeLabel.textContent = "Location";
-  const radioGroup = document.createElement("div");
-  radioGroup.className = "cfg-radio-group";
-  const zipRadioLabel = document.createElement("label");
-  const zipRadio = document.createElement("input");
-  zipRadio.type = "radio"; zipRadio.name = "locmode"; zipRadio.value = "zip";
-  zipRadio.checked = !hasLatLon;
-  zipRadioLabel.appendChild(zipRadio);
-  zipRadioLabel.appendChild(document.createTextNode(" US ZIP code"));
-  const latRadioLabel = document.createElement("label");
-  const latRadio = document.createElement("input");
-  latRadio.type = "radio"; latRadio.name = "locmode"; latRadio.value = "latlon";
-  latRadio.checked = hasLatLon;
-  latRadioLabel.appendChild(latRadio);
-  latRadioLabel.appendChild(document.createTextNode(" Latitude/longitude"));
-  radioGroup.appendChild(zipRadioLabel);
-  radioGroup.appendChild(latRadioLabel);
-  modeRow.appendChild(modeLabel);
-  modeRow.appendChild(radioGroup);
-  sec.appendChild(modeRow);
-
-  const zipRow = fieldRow("ZIP code", "US ZIP code, resolved to latitude/longitude via zippopotam.us (free, "
-    + "no API key). Used by Storm/snow/rain tagging (required), and optionally by Moon event and Season "
-    + "tagging above and Auto daylight window in Capture.",
-    textField("events.zip", {placeholder: "12345"}));
-  const latRow = fieldRow("Latitude", "Decimal degrees (e.g. 38.7906). Use this instead of ZIP code if you're "
-    + "outside the US, or want to skip the ZIP lookup.", numberField("events.latitude", {step: "0.0001"}));
-  const lonRow = fieldRow("Longitude", "Decimal degrees (e.g. -89.8339). Paired with Latitude above.",
-    numberField("events.longitude", {step: "0.0001"}));
-  zipRow.style.display = hasLatLon ? "none" : "flex";
-  latRow.style.display = hasLatLon ? "flex" : "none";
-  lonRow.style.display = hasLatLon ? "flex" : "none";
-  sec.appendChild(zipRow);
-  sec.appendChild(latRow);
-  sec.appendChild(lonRow);
-
-  zipRadio.onchange = () => {
-    if (!zipRadio.checked) return;
-    zipRow.style.display = "flex"; latRow.style.display = "none"; lonRow.style.display = "none";
-    cfgSet("events.latitude", null);
-    cfgSet("events.longitude", null);
-  };
-  latRadio.onchange = () => {
-    if (!latRadio.checked) return;
-    zipRow.style.display = "none"; latRow.style.display = "flex"; lonRow.style.display = "flex";
-    cfgSet("events.zip", null);
-  };
-
-  sec.appendChild(fieldRow("Poll interval (minutes)", "How often to check NWS alerts and Open-Meteo for "
-    + "current weather conditions. Only relevant when Storm/snow/rain tagging above is on.",
-    numberField("events.poll_minutes", {default: 5})));
-  sec.appendChild(fieldRow("Burst interval (seconds)", "Capture interval used instead of the normal "
-    + "Capture > Interval (seconds) while any tag below is active — pick a value that evenly divides the "
-    + "normal interval so timing stays predictable, e.g. 10s bursts within a 60s normal interval.",
-    numberField("events.burst_interval_seconds", {default: 10, min: 10})));
-  sec.appendChild(fieldRow("Burst tags", "Which active tags switch capture to the faster Burst interval above "
-    + "— e.g. capture more frequently during an actual storm so the event clip (see Event video clips below) "
-    + "has enough footage.",
-    tagCheckGroup("events.burst_tags", ["storm", "wind", "snow", "rain"]), true));
-
-  // Shared limitation for both sliders below, stated once rather than in
-  // each subsection: they only govern the Open-Meteo path. NWS alerts
-  // (NWS_TAG_MAP) and NWS station observations (NWS_OBSERVED_MAP) are
-  // keyword matches and stay unthresholded either way — a Thunderstorm or
-  // Winter Storm Warning tags storm/snow no matter what's set below. That's
-  // already true of the storm slider today; the snow slider is simply
-  // consistent with it.
-  const sensitivityHint = document.createElement("div");
-  sensitivityHint.className = "cfg-hint-block";
-  sensitivityHint.textContent = "The sliders below tune the Open-Meteo signal only. NWS alerts and station "
-    + "observations are keyword matches, not thresholds — a Thunderstorm or Winter Storm Warning still tags "
-    + "storm/snow no matter where these are set.";
-  sec.appendChild(sensitivityHint);
-
-  const capeRow = fieldRow("Convective energy (CAPE, J/kg)",
-    "How much instability in the atmosphere counts as storm-like, when rain is ALSO falling. CAPE on its own "
-    + "is only potential — it can sit above 2000 under a completely clear sky — so it never tags a storm by "
-    + "itself. Around 800 is ordinary thunderstorm territory; 2500+ is a severe setup.",
-    numberField("events.storm_cape_min", {default: 800, min: 0}));
-  const precipRow = fieldRow("Minimum rainfall (mm)",
-    "How much precipitation counts as \"actually raining\" for the check above. The default is deliberately "
-    + "tiny — it exists to rule out a dry but unstable sky, not to measure how hard it's raining. It's a "
-    + "presence test, not an intensity dial, which is why it only moves between tiers at Conservative below "
-    + "— the other two tiers agree it just needs to be nonzero.",
-    numberField("events.storm_precip_mm", {default: 0.1, min: 0, step: "0.1"}));
-  const gustRow = fieldRow("Wind gusts (km/h)",
-    "Gusts this strong tag `wind`, rain or no rain. Wind is its own event, separate from storms: windy days "
-    + "make fun cloud timelapses. 60 km/h is roughly 37 mph. Pick `wind` under Burst tags and Event video "
-    + "clips to record it.",
-    numberField("events.wind_gust_kmh", {default: 60, min: 0}));
-
-  const tuning = sensitivityGroup({
-    title: "Storm detection tuning",
-    intro: "Weather services report \"thunderstorm\" far less often than thunderstorms actually happen — a "
-      + "storm downpour usually comes back labelled as rain showers. So a storm is also inferred from the "
-      + "physical measurements below. Pick a tier, or edit the raw numbers directly for a custom setup.",
-    presets: STORM_SENSITIVITY_PRESETS,
-    describe: v => `CAPE ${v["events.storm_cape_min"]} J/kg · rain ${v["events.storm_precip_mm"]} mm`,
-    rows: [
-      {path: "events.storm_cape_min", row: capeRow},
-      {path: "events.storm_precip_mm", row: precipRow},
-    ],
-  });
-  tuning.appendChild(fieldRow("Outage grace (minutes)",
-    "If a weather service stops responding — these free APIs hand out timeouts and 503s fairly regularly — "
-    + "keep its last known tags for this long instead of treating the outage as \"all clear\". Without it, a "
-    + "single failed check ends a storm burst early. Set 0 to disable. Not part of the tiers above — this is "
-    + "an outage policy, not a sensitivity.",
-    numberField("events.stale_grace_minutes", {default: 15, min: 0})));
-  sec.appendChild(tuning);
-
-  sec.appendChild(sensitivityGroup({
-    title: "Wind detection tuning",
-    intro: "Gusty days tag \"wind\", separately from storms. Windy days can make good cloud timelapses; pick "
-      + "wind under Burst tags and Event video clips to record them.",
-    presets: WIND_SENSITIVITY_PRESETS,
-    describe: v => `gusts ${v["events.wind_gust_kmh"]} km/h`,
-    rows: [
-      {path: "events.wind_gust_kmh", row: gustRow},
-    ],
-  }));
-
-  const snowRow = fieldRow("Minimum snowfall (cm)",
-    "cm in the reporting interval before live snow tagging fires — deliberately the same \"in the reporting "
-    + "interval\" phrasing as Minimum rainfall above, and NOT the same unit as the Forecast tab's Minimum "
-    + "snow (cm) below, which accumulates across a whole day. At 0 (the default), any Open-Meteo snow code or "
-    + "any measurable snowfall at all tags snow — the same behavior as today, plus catching measurable "
-    + "snowfall reported with no snow code.",
-    numberField("events.snow_cm_min", {default: 0.0, min: 0, step: "0.1"}));
-
-  const snowGroup = sensitivityGroup({
-    title: "Snow detection tuning",
-    intro: "Same idea as storm detection above, for live snow tagging. Raise it to require an actual "
-      + "snowfall rate instead of a bare snow code or trace amount.",
-    presets: SNOW_SENSITIVITY_PRESETS,
-    describe: v => `snow ${v["events.snow_cm_min"]} cm`,
-    rows: [
-      {path: "events.snow_cm_min", row: snowRow},
-    ],
-  });
-  sec.appendChild(snowGroup);
-
-  const fc = document.createElement("div");
-  fc.className = "cfg-subsection";
-  const fh = document.createElement("h4");
-  fh.textContent = "Forecast tab";
-  fc.appendChild(fh);
-  const fintro = document.createElement("div");
-  fintro.className = "cfg-hint-block";
-  fintro.textContent = "The Forecast tab shows storms, wind, snow, and moon events coming up. It only reads "
-    + "forecasts — it never changes what gets captured. The thresholds above decide what counts as a "
-    + "forecast storm too, so what it predicts matches what actually gets tagged.";
-  fc.appendChild(fintro);
-
-  fc.appendChild(fieldRow("Days ahead",
-    "How far ahead to look, up to 10. Open-Meteo forecasts 10 days out; the US National Weather "
-    + "Service forecast used to double-check it only reaches about 7, so days 8-10 rest on a single "
-    + "model — the tab marks those days rather than pretending they're as solid as tomorrow.",
-    numberField("events.forecast_days", {default: 10, min: 1, max: 10})));
-  fc.appendChild(fieldRow("Minimum snow (cm)",
-    "How much snow has to be expected across a day before it's worth showing. A dusting that melts "
-    + "on contact makes a dull timelapse; the default is roughly \"you can see it settling\".",
-    numberField("events.forecast_snow_cm_min", {default: 0.5, min: 0, step: "0.1"})));
-  sec.appendChild(fc);
-
-  return sec;
-}
-
-function buildEventsVideoSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Event video clips</h3>`;
-  sec.appendChild(fieldRow("Tags that get their own clip", "Each night, any contiguous span of frames sharing "
-    + "one of these active tags gets rendered into its own short clip (separate from the daily/yearly videos) "
-    + "— e.g. a dedicated video for each storm. Any tag works here, including moon phases and seasons, not "
-    + "just weather.",
-    tagCheckGroup("events_video.tags", EVENT_TAGS), true));
-  // (events_video.min_frames -> min_seconds is migrated once at load: M.migrateConfig.)
-  sec.appendChild(fieldRow("Minimum clip length (seconds)",
-    "Every tagged span still gets a clip, even a brief one (e.g. a storm alert that clears in a couple of "
-    + "minutes) — but a clip shorter than this gets padded out with extra frames from before/after the event "
-    + "so it's never just a blink-and-you-miss-it couple of frames. Converted to a frame count using Frame "
-    + "rate (fps) below.",
-    numberField("events_video.min_seconds", {default: 5, min: 0, step: "0.5"})));
-  sec.appendChild(fieldRow("Merge gap (minutes)",
-    "Two spans of the same tag separated by less than this are rendered as one clip instead of two — a "
-    + "storm that briefly drops below threshold and comes right back still gets a single continuous video. "
-    + "The same gap also decides which frames are held out of the daily video when Daily video > Include "
-    + "event frames is off, so the two always agree on where one event ends and the next begins. Per-tag "
-    + "overrides aren't editable in this UI — set events_video.gap_minutes_by_tag directly in config.yaml "
-    + "(a hand-set value there survives a save from this page untouched).",
-    numberField("events_video.gap_minutes", {default: 20, min: 0})));
-  sec.appendChild(fieldRow("Frame rate (fps)", "Playback speed of event clips, in frames per second — same "
-    + "idea as Daily video's Frame rate.", numberField("events_video.fps", {default: 30})));
-  sec.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips — same scale as Daily video's "
-    + "Quality (CRF): lower is higher quality and bigger file, higher is more compressed and smaller.",
-    numberField("events_video.crf", {default: 20})));
-  sec.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for event clips — same "
-    + "tradeoff as Daily video's Encode preset.",
-    selectField("events_video.preset", X264_PRESETS, {default: "medium"})));
-  sec.appendChild(fieldRow("Deflicker window",
-    "Frames averaged to smooth exposure flicker in event clips. Defaults to 0 (off) here specifically because "
-    + "deflickering would smooth away lightning flashes in storm clips — turning it on for a tag without that "
-    + "concern (e.g. snow) can look better. Per-tag overrides aren't editable in this UI — set "
-    + "events_video.deflicker_by_tag directly in config.yaml.",
-    numberField("events_video.deflicker_size", {default: 0})));
-  sec.appendChild(fieldRow("Retention (days)", "Deletes an event clip this many days after the date in its "
-    + "filename. 0 keeps every event clip forever.",
-    numberField("events_video.retention_days", {default: 0})));
-  return sec;
-}
-
-function buildWebappSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Web UI</h3>`;
-  const lim = key => (state.webappLimits || {})[key] || {};
-  const range = key => {
-    const l = lim(key);
-    return l.min != null && l.max != null ? `${l.min}\u2013${l.max}` : "";
-  };
-  const restartNote = "**Needs a web restart**";
-
-  const server = document.createElement("div");
-  server.className = "cfg-subsection";
-  server.innerHTML = `<h4>Server</h4>`;
-  server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
-    + "interface, making it reachable from other devices on your network — use 127.0.0.1 to restrict it to "
-    + "this machine only. Takes effect on restart (see Restart services below).",
-    textField("webapp.host", {default: "0.0.0.0"})));
-  server.appendChild(fieldRow("Port", "TCP port this web UI listens on. Takes effect on restart (see Restart "
-    + "services below).", numberField("webapp.port", {default: 8080})));
-  server.appendChild(fieldRow("Workers", `Gunicorn worker processes (${range("workers")}). ${restartNote}: `
-    + "use Restart services below on a systemd install, or restart the web container on Docker.",
-    intField("webapp.workers", lim("workers"))));
-  server.appendChild(fieldRow("Threads per worker", `Requests each worker handles at once `
-    + `(${range("threads")}). ${restartNote} (see Workers).`,
-    intField("webapp.threads", lim("threads"))));
-  sec.appendChild(server);
-
-  const signin = document.createElement("div");
-  signin.className = "cfg-subsection";
-  signin.innerHTML = `<h4>Sign-in</h4>
-    <div class="cfg-hint-block">Only used when a Config passcode is set.</div>`;
-  signin.appendChild(fieldRow("Session length (hours)", `How long a sign-in lasts, in hours `
-    + `(${range("session_hours")}). Applies to new sign-ins; existing ones keep the length they started with.`,
-    intField("webapp.session_hours", lim("session_hours"))));
-  signin.appendChild(fieldRow("Failed sign-ins before lockout", `Wrong passcodes allowed within the window `
-    + `before sign-in locks (${range("login_max_failures")}). Applies as soon as you save. `
-    + "The lockout can't be turned off.",
-    intField("webapp.login_max_failures", lim("login_max_failures"))));
-  signin.appendChild(fieldRow("Lockout window (seconds)", `How far back failed sign-ins are counted, in `
-    + `seconds (${range("login_window_seconds")}). Applies as soon as you save.`,
-    intField("webapp.login_window_seconds", lim("login_window_seconds"))));
-  const summary = document.createElement("div");
-  summary.className = "cfg-hint-block cfg-gap";
-  const fmtSeconds = n => {
-    if (n % 3600 === 0) return `${n / 3600} ${n === 3600 ? "hour" : "hours"}`;
-    if (n % 60 === 0) return `${n / 60} ${n === 60 ? "minute" : "minutes"}`;
-    return `${n} ${n === 1 ? "second" : "seconds"}`;
-  };
-  const updateSummary = () => {
-    const max = cfgGet("webapp.login_max_failures", lim("login_max_failures").default);
-    const win = cfgGet("webapp.login_window_seconds", lim("login_window_seconds").default);
-    summary.replaceChildren();
-    if (Number.isInteger(max) && Number.isInteger(win) && max > 0 && win > 0) {
-      summary.append("Sign-in locks after ", h("strong", {text: String(max)}),
-        ` wrong ${max === 1 ? "passcode" : "passcodes"} within `,
-        h("strong", {text: fmtSeconds(win)}), ".");
-    }
-  };
-  signin.addEventListener("input", updateSummary);
-  updateSummary();
-  signin.appendChild(summary);
-  sec.appendChild(signin);
-
-  const colorRow = document.createElement("div");
-  colorRow.className = "cfg-row cfg-row-col";
-  const colorLabel = document.createElement("div");
-  colorLabel.className = "cfg-label";
-  colorLabel.textContent = "Accent color";
-  const swatchGroup = document.createElement("div");
-  swatchGroup.className = "swatch-radio";
-  const current = cfgGet("webapp.accent_color", M.DEFAULT_ACCENT);
-  state.accentColors.forEach(name => {
-    const label = document.createElement("label");
-    const radio = document.createElement("input");
-    radio.type = "radio"; radio.name = "accent"; radio.value = name;
-    radio.checked = name === current;
-    radio.onchange = () => cfgSet("webapp.accent_color", name);
-    const dot = document.createElement("span");
-    dot.className = "swatch-dot";
-    dot.style.background = M.ACCENT_HEX[name] || "#888";   // CSSOM, allowed by the CSP
-    label.appendChild(radio);
-    label.appendChild(dot);
-    label.appendChild(document.createTextNode(name));
-    swatchGroup.appendChild(label);
-  });
-  colorRow.appendChild(colorLabel);
-  colorRow.appendChild(swatchGroup);
-  sec.appendChild(colorRow);
-
-  const hint = document.createElement("div");
-  hint.className = "cfg-hint-block cfg-gap";
-  hint.textContent = "Accent color applies on next page load after saving. Sign-in settings apply as soon "
-    + "as you save (session length, to new sign-ins). Host, port, workers and threads need a web restart.";
-  sec.appendChild(hint);
-
-  return sec;
-}
-
-function buildMqttSection() {
-  const sec = document.createElement("div");
-  sec.className = "cfg-section";
-  sec.innerHTML = `<h3>Home Assistant (MQTT)</h3>
-    <div class="cfg-hint-block">MQTT settings take effect after capture restarts. The Restart
-    button restarts capture and web on systemd installs; on Docker, restart the
-    <code>capture</code> container.</div>`;
-  sec.appendChild(fieldRow("Publish to Home Assistant", "Publishes camera, burst, build, disk and "
-    + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
-    + "control ReoLapse. Publishing runs in the capture service, so changes apply after capture restarts.",
-    checkboxField("mqtt.enabled", {default: false})));
-  sec.appendChild(fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
-    + "machine's IP for the Mosquitto add-on. Not `core-mosquitto`: that name only works "
-    + "inside Home Assistant.", textField("mqtt.host", {default: "", placeholder: "192.168.1.20"})));
-  sec.appendChild(fieldRow("Broker port", "1883 is the usual plain port, 8883 for TLS.",
-    numberField("mqtt.port", {default: 1883, min: 1, max: 65535})));
-  sec.appendChild(fieldRow("Username", "Leave blank if the broker needs no login.",
-    textField("mqtt.username", {default: ""})));
-  sec.appendChild(fieldRow("Password", "Never stored here: pick the `.env` variable that holds "
-    + "it (e.g. `MQTT_PASSWORD`). Home Assistant's Mosquitto add-on needs one: it logs "
-    + "clients in as a Home Assistant user.",
-    passwordField("mqtt.password", {vars: state.mqttPasswordVars, placeholder: "MQTT_PASSWORD",
-                                    allowNone: true}), true));
-  sec.appendChild(fieldRow("Use TLS", "Encrypt the connection and verify the broker's certificate. "
-    + "There is deliberately no option to skip verification.",
-    checkboxField("mqtt.tls", {default: false})));
-  sec.appendChild(fieldRow("CA certificate path", "Only for a broker with a self-signed certificate: the path "
-    + "to its CA file on this machine. Blank uses the system's CAs.",
-    textField("mqtt.tls_ca", {default: ""})));
-  sec.appendChild(fieldRow("Node ID", "Namespace for topics and entity ids (a-z, 0-9, _ and -). Change it "
-    + "only to run a second ReoLapse instance against the same broker.",
-    textField("mqtt.node_id", {default: "reolapse"})));
-  sec.appendChild(fieldRow("Discovery prefix", "Must match Home Assistant's MQTT discovery prefix "
-    + "(almost always `homeassistant`).",
-    textField("mqtt.discovery_prefix", {default: "homeassistant"})));
-  sec.appendChild(fieldRow("Web UI address", "How Home Assistant reaches this web UI, e.g. "
-    + "http://192.168.1.20:8080. Enables the latest-frame images and the video links in events.",
-    textField("mqtt.base_url", {default: "", placeholder: "http://192.168.1.20:8080"})));
-  sec.appendChild(fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
-    + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10})));
-  return sec;
-}
 
 // Poll for video-build activity and show a header indicator while a build runs.
 let _lastBuildState = null;
@@ -2876,6 +2905,12 @@ async function pollBuildStatus() {
   } catch (e) { /* transient; try again next tick */ }
 }
 setInterval(pollBuildStatus, 8000);
+
+// A link or reload on #config/<section> opens straight onto that section.
+(function routeFromHash() {
+  const section = M.sectionFromHash(location.hash);
+  if (section) { state.type = "config"; state.configSection = section; }
+}());
 
 load();
 pollBuildStatus();
