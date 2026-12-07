@@ -190,7 +190,7 @@ minutes**, varying with frame count and scene complexity. Within a single
 camera, `libx264` threads across whatever cores are available (diminishing
 returns past ~8 threads) — but only once the encode actually fits in RAM.
 
-The Storage tab tracks your **own** build times (an "avg build time" card,
-averaged over the last 60 nightly builds) — that's the number to trust for
+The Storage tab tracks your **own** build times (an "avg build time" figure in
+its footnote, averaged over the last 60 nightly builds) — that's the number to trust for
 your hardware and camera count, not the reference figures above. Reports from
 other hardware are welcome.

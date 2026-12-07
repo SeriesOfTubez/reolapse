@@ -375,6 +375,36 @@ def restart_needed(old_cfg, new_cfg):
             if (old_cfg.get(sec) or {}).get(key) != (new_cfg.get(sec) or {}).get(key)]
 
 
+# gunicorn.conf.py (the master) puts the raw webapp host/port/workers/threads it
+# bound with here as JSON; workers inherit it, so a worker respawned after a
+# save still knows what the running server was started with.
+RUNNING_WEB_ENV = "REOLAPSE_RUNNING_WEB"
+
+
+def running_baseline(raw_at_start, environ=None):
+    """The restart-only settings the running services started with, config-shaped,
+    so restart_needed(baseline, new) names a restart until one really happens,
+    not only on the save that made the change. Web bind settings come from the
+    Gunicorn master (RUNNING_WEB_ENV) when present, else from the file as this
+    process first read it (dev server); storage.root from the file at start
+    (capture and web start together). None when nothing is known."""
+    environ = os.environ if environ is None else environ
+    raw = raw_at_start if isinstance(raw_at_start, dict) else None
+    web = None
+    try:
+        parsed = json.loads(environ.get(RUNNING_WEB_ENV) or "null")
+        if isinstance(parsed, dict):
+            web = parsed
+    except ValueError:
+        web = None
+    if web is None and raw is not None:
+        web = {k: (raw.get("webapp") or {}).get(k) for sec, k in RESTART_ONLY if sec == "webapp"}
+    if web is None and raw is None:
+        return None
+    root = (raw.get("storage") or {}).get("root") if raw is not None else None
+    return {"storage": {"root": root}, "webapp": dict(web or {})}
+
+
 def signature_key(sig):
     """A config signature as a string: mtime_ns is past JavaScript's safe
     integer range, so the browser compares these, not the numbers."""
@@ -408,6 +438,12 @@ def create_app(cfg, config_path=None):
     path = Path(config_path) if config_path else None
     state = {"cfg": cfg, "path": path,
              "sig": _config_signature(path) if path else None, "bad_sig": None}
+    # What the running processes were started with, for the save's restart cue.
+    try:
+        raw_at_start = yaml.safe_load(read_config_text(path)) if path else None
+    except (OSError, yaml.YAMLError):
+        raw_at_start = None
+    state["running"] = running_baseline(raw_at_start)
     reload_lock = threading.Lock()
 
     # Sessions and the failed-login window live in SQLite so every Gunicorn
@@ -827,7 +863,10 @@ def create_app(cfg, config_path=None):
         # signature). A restart is mentioned only when one is really needed.
         note = "Saved."
         sig_key = signature_key(config_signature(path))
-        restart = restart_needed(on_disk, new_cfg) if on_disk is not None else []
+        # Against what is RUNNING, not the previous file: a second save must
+        # still name a restart the first one made necessary.
+        baseline = state["running"] if state["running"] is not None else on_disk
+        restart = restart_needed(baseline, new_cfg) if baseline is not None else []
         try:
             adopt_saved_config()
             if old_root is not None and new_cfg["storage"].get("root") != old_root:

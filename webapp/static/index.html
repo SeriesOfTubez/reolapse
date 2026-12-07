@@ -18,30 +18,20 @@
     <h1>ReoLapse</h1>
     <a class="version" id="version" target="_blank" rel="noopener noreferrer"></a>
   </div>
-  <div class="nav-group">
+  <nav class="main-nav" id="types" aria-label="Main"></nav>
+  <div class="nav-group" id="camera-group" hidden>
     <label class="nav-label" for="camera-select">Camera</label>
     <span id="camera-picker"></span>
-    <div class="select is-small is-rounded view-select">
-      <select id="view-select" aria-label="Video type">
-        <option value="daily">Daily</option>
-        <option value="yearly">Yearly</option>
-        <option value="events">Events</option>
-      </select>
-    </div>
   </div>
-  <div class="pills" id="types">
-    <button class="button is-small is-rounded pill" data-type="forecast">Forecast</button>
-    <button class="button is-small is-rounded pill" data-type="storage">Storage</button>
-    <button class="button is-small is-rounded pill" data-type="cameras">Cameras</button>
-    <button class="button is-small is-rounded pill" data-type="config">Config</button>
-  </div>
-  <div class="build-indicator" id="build-indicator" hidden></div>
-  <div class="help-menu">
-    <button id="help-btn" class="help-btn" aria-haspopup="true" aria-expanded="false" title="Help &amp; feedback">?</button>
-    <div class="help-dropdown" id="help-dropdown" hidden>
-      <a href="https://github.com/SeriesOfTubez/reolapse/wiki" target="_blank" rel="noopener noreferrer">Wiki</a>
-      <a href="https://github.com/SeriesOfTubez/reolapse/issues" target="_blank" rel="noopener noreferrer">Report an issue</a>
-      <a href="https://github.com/SeriesOfTubez/reolapse/discussions" target="_blank" rel="noopener noreferrer">Discussions</a>
+  <div class="header-end">
+    <div class="build-indicator" id="build-indicator" hidden></div>
+    <div class="help-menu">
+      <button id="help-btn" class="help-btn" aria-haspopup="true" aria-expanded="false" title="Help &amp; feedback">?</button>
+      <div class="help-dropdown" id="help-dropdown" hidden>
+        <a href="https://github.com/SeriesOfTubez/reolapse/wiki" target="_blank" rel="noopener noreferrer">Wiki</a>
+        <a href="https://github.com/SeriesOfTubez/reolapse/issues" target="_blank" rel="noopener noreferrer">Report an issue</a>
+        <a href="https://github.com/SeriesOfTubez/reolapse/discussions" target="_blank" rel="noopener noreferrer">Discussions</a>
+      </div>
     </div>
   </div>
 </header>
@@ -55,5 +45,14 @@
     <div id="cfg-footer"></div>
   </div>
 </main>
+<dialog id="dialog" class="dialog" aria-labelledby="dialog-title">
+  <h2 id="dialog-title" class="dialog-title"></h2>
+  <div id="dialog-body" class="dialog-body"></div>
+  <div class="dialog-actions">
+    <button type="button" id="dialog-cancel" class="button is-small">Cancel</button>
+    <button type="button" id="dialog-ok" class="button is-small is-primary">OK</button>
+  </div>
+</dialog>
+<div id="toasts" class="toasts" role="region" aria-label="Notifications"></div>
 </body>
 </html>

@@ -652,8 +652,41 @@ class SaveFeedback(WebEnv):
         body = self.save(client, lambda c: c["webapp"].__setitem__("workers", 3))
         self.assertEqual(body["restart_needed"], ["webapp.workers"])
         body = self.save(client, lambda c: c["storage"].__setitem__("root", str(self.tmp / "new")))
-        self.assertEqual(body["restart_needed"], ["storage.root"])
+        # The workers change is still pending: nothing has restarted since.
+        self.assertEqual(body["restart_needed"], ["storage.root", "webapp.workers"])
         self.assertIn("upgrade.sh", body["note"])
+
+    def test_pending_restart_survives_a_later_unrelated_save(self):
+        # Before: the cue compared with the previous FILE, so the second save
+        # reported nothing although the server still ran with the old value.
+        client = self.client()
+        body = self.save(client, lambda c: c["webapp"].__setitem__("workers", 3))
+        self.assertEqual(body["restart_needed"], ["webapp.workers"])
+        body = self.save(client, lambda c: c["capture"].__setitem__("interval_seconds", 45))
+        self.assertEqual(body["restart_needed"], ["webapp.workers"])
+
+    def test_reverting_to_the_running_value_needs_no_restart(self):
+        client = self.client()
+        running = client.get("/api/config").get_json()["config"]["webapp"].get("workers")
+        self.save(client, lambda c: c["webapp"].__setitem__("workers", 3))
+        def revert(c):
+            if running is None:
+                c["webapp"].pop("workers", None)   # the fixture leaves it unset
+            else:
+                c["webapp"]["workers"] = running
+        body = self.save(client, revert)
+        self.assertEqual(body["restart_needed"], [])
+
+    def test_gunicorn_master_values_win_over_the_file(self):
+        # A worker respawned after a save reads the NEW file at start; the
+        # master's bound values (env) must still be the baseline.
+        env = {webapp.RUNNING_WEB_ENV: json.dumps(
+            {"host": "127.0.0.1", "port": 8080, "workers": 5, "threads": 4})}
+        with mock.patch.dict(os.environ, env):
+            client = self.client()
+            body = self.save(client, lambda c: c["capture"].__setitem__("interval_seconds", 45))
+        self.assertIn("webapp.workers", body["restart_needed"])
+
 
     def test_capture_config_endpoint_reports_what_capture_loaded(self):
         client = self.client()
@@ -741,3 +774,22 @@ class MqttDeliberateDisconnect(unittest.TestCase):
         pub._sig = "x"
         pub._disconnect(publish_offline=False)
         self.assertTrue(pub._closing)
+
+
+class RunningBaseline(unittest.TestCase):
+    def test_env_wins_and_file_fills_in(self):
+        raw = {"storage": {"root": "/data"}, "webapp": {"port": 8080, "workers": 2}}
+        self.assertEqual(webapp.running_baseline(raw, environ={}),
+                         {"storage": {"root": "/data"},
+                          "webapp": {"host": None, "port": 8080, "workers": 2, "threads": None}})
+        env = {webapp.RUNNING_WEB_ENV: json.dumps({"host": "0.0.0.0", "port": 9000,
+                                                   "workers": 4, "threads": 8})}
+        got = webapp.running_baseline(raw, environ=env)
+        self.assertEqual(got["webapp"]["port"], 9000)
+        self.assertEqual(got["storage"]["root"], "/data")
+
+    def test_bad_env_falls_back_and_nothing_known_is_none(self):
+        raw = {"webapp": {"port": 8080}}
+        self.assertEqual(webapp.running_baseline(raw, environ={webapp.RUNNING_WEB_ENV: "{nope"})
+                         ["webapp"]["port"], 8080)
+        self.assertIsNone(webapp.running_baseline(None, environ={}))

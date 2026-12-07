@@ -248,6 +248,15 @@ code {
   color: var(--accent-on);
 }
 .button.is-primary:hover { filter: brightness(1.08); }
+/* Restart services turns warning-coloured only while a saved setting waits on a restart. */
+.button.is-warning,
+.button.is-warning:hover,
+.button.is-warning:focus-visible,
+.button.is-warning:active {
+  background-color: var(--warning);
+  border-color: var(--warning);
+  color: var(--accent-on);
+}
 .button.is-danger.is-outlined {
   background-color: transparent;
   border-color: var(--danger);
@@ -277,6 +286,9 @@ code {
 .checkbox input, .radio input { accent-color: var(--accent); }
 
 /* -------------------------------------------------------------- header */
+/* One row from 1024px up: brand, the main nav, the camera picker (video views
+   only), then the build indicator and help at the right end. Below that the nav
+   drops to its own row, stays on one line and scrolls sideways; it never wraps. */
 header {
   padding: var(--space-3) var(--gutter);
   border-bottom: 1px solid var(--border);
@@ -291,7 +303,7 @@ header {
 .brand img { width: 24px; height: 24px; display: block; }
 .brand h1 {
   margin: 0;
-  font-size: var(--fs-lg);
+  font-size: var(--fs-base);
   font-weight: var(--fw-semibold);
   letter-spacing: 0;
   line-height: 1.2;
@@ -304,20 +316,47 @@ header {
 /* The version link sits inside the clickable .brand "go home" region; its own
    click handler stops the click bubbling up (see app.js). */
 .brand .version:hover { text-decoration: underline; color: var(--accent); }
+
+.main-nav { display: flex; gap: var(--space-1); min-width: 0; }
+.main-nav a {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-regular);
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background var(--transition), color var(--transition);
+}
+.main-nav a:hover { background: var(--surface-1); color: var(--text-1); }
+/* The current view: a quiet accent wash (--accent-quiet is the accent at 16%),
+   accent text, a step heavier. The filled accent stays for the one primary button. */
+.main-nav a[aria-current="page"] {
+  background: var(--accent-quiet);
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+}
+
+.header-end { display: flex; align-items: center; gap: var(--space-4); margin-left: auto; min-width: 0; }
 .build-indicator {
   display: flex; align-items: center; gap: var(--space-2);
-  font-size: var(--fs-xs); color: var(--accent); white-space: nowrap;
+  font-size: var(--fs-xs); color: var(--text-2); white-space: nowrap;
   /* Progress detail can get long ("2 of 3 - front-yard - 640/785 (82%)");
      truncate rather than push the rest of the header around. */
   max-width: 340px; overflow: hidden; text-overflow: ellipsis;
 }
 .build-indicator[hidden] { display: none; }
-.build-indicator.build-failed { color: var(--danger); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.build-dot {
+  width: 8px; height: 8px; border-radius: 50%; flex: none;
+  background: var(--info); animation: build-pulse 1.4s ease-in-out infinite;
+}
+.build-indicator.build-failed { color: var(--danger); cursor: pointer; }
+.build-indicator.build-failed .build-dot { background: var(--danger); animation: none; }
+.build-indicator.build-failed:hover { text-decoration: underline; text-underline-offset: 3px; }
 .build-indicator.build-failed:focus-visible { outline-color: var(--danger); }
+@keyframes build-pulse { 50% { opacity: 0.35; } }
 
-/* margin-left: auto pins this to the far right of the header regardless of
-   how much else is in the flex row. */
-.help-menu { position: relative; margin-left: auto; }
+.help-menu { position: relative; }
 .help-btn {
   width: 28px; height: 28px; border-radius: var(--radius-pill);
   border: 1px solid var(--border); background: var(--surface-1);
@@ -338,28 +377,18 @@ header {
   color: var(--text-2); text-decoration: none; font-size: var(--fs-sm);
 }
 .help-dropdown a:hover { background: var(--surface-2); color: var(--text-1); }
-.build-spin {
-  width: 12px; height: 12px; border: 2px solid var(--accent); border-top-color: transparent;
-  border-radius: 50%; display: inline-block; animation: build-spin 0.8s linear infinite;
-}
-@keyframes build-spin { to { transform: rotate(360deg); } }
-
-.pills { display: flex; gap: var(--space-2); flex-wrap: wrap; }
-.pill.button { background: var(--surface-1); color: var(--text-2); font-weight: var(--fw-regular); }
-.pill.button:hover { color: var(--text-1); }
-.pill.button.active {
-  /* Quiet "selected": the filled accent is for the page's one primary button. */
-  background: var(--accent-quiet);
-  border-color: var(--border-strong);
-  color: var(--text-1);
-  font-weight: var(--fw-medium);
-}
 
 .nav-group { display: flex; align-items: center; gap: var(--space-2); }
+.nav-group[hidden] { display: none; }
 .nav-label { color: var(--text-3); font-size: var(--fs-xs); }
-.cam-select select, .view-select select { background: var(--surface-1); color: var(--text-2); }
-.cam-select select:hover, .view-select select:hover { color: var(--text-1); }
+.cam-select select { background: var(--surface-1); color: var(--text-2); }
+.cam-select select:hover { color: var(--text-1); }
 .cam-select select:disabled { color: var(--text-3); cursor: not-allowed; opacity: 0.6; }
+
+@media (max-width: 1023px) {
+  .main-nav { order: 3; flex: 1 0 100%; overflow-x: auto; scrollbar-width: thin; padding-bottom: var(--space-1); }
+  .nav-group { order: 4; }
+}
 
 /* ---------------------------------------------------------------- layout */
 main { flex: 1; display: flex; min-height: 0; }
@@ -508,22 +537,23 @@ video {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: var(--space-2);
+  gap: var(--space-3);
   flex-wrap: wrap;
 }
-#controls .ctl-label { color: var(--text-2); font-size: var(--fs-sm); }
-.button.speed { color: var(--text-2); font-weight: var(--fw-regular); background: var(--surface-1); }
-.button.speed:hover { color: var(--text-1); }
-.button.speed.active { color: var(--accent); border-color: var(--accent); }
-a.dl { color: var(--text-2); font-size: var(--fs-sm); text-decoration: none; }
-a.dl:hover { color: var(--accent); }
-.button.is-ghost.del, .button.is-ghost.rebuild {
-  background: none; border-color: transparent; box-shadow: none;
-  color: var(--text-2); font-size: var(--fs-sm); font-weight: var(--fw-regular);
-  text-decoration: none; padding: 0 var(--space-1);
+#controls .ctl-label { color: var(--text-1); font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+#controls .ctl-size { color: var(--text-2); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+#controls .buttons { margin: 0; }
+#controls .buttons .button { margin: 0; }
+/* The current speed: the quiet selected wash, not the filled accent. */
+.buttons.has-addons .button.speed { color: var(--text-2); font-weight: var(--fw-regular); background: var(--surface-1); font-variant-numeric: tabular-nums; }
+.buttons.has-addons .button.speed:hover { color: var(--text-1); }
+.buttons.has-addons .button.speed.is-selected {
+  background: var(--accent-quiet); color: var(--text-1); font-weight: var(--fw-medium);
+  border-color: var(--border-strong);
 }
-.button.is-ghost.del:hover { color: var(--danger); }
-.button.is-ghost.rebuild:hover { color: var(--accent); }
+a.button.dl { color: var(--text-1); text-decoration: none; }
+/* Delete sits apart from the other actions, behind a thin divider. */
+.ctl-sep { width: 1px; align-self: stretch; background: var(--border); margin: 0 var(--space-1); }
 
 #empty { color: var(--text-2); text-align: center; padding: var(--space-6); line-height: 1.6; }
 
@@ -531,8 +561,8 @@ a.dl:hover { color: var(--accent); }
 #warnings:empty { display: none; }
 .warning {
   padding: var(--space-2) var(--gutter);
-  background: var(--accent-quiet);
-  color: var(--accent);
+  background: rgba(224, 178, 58, 0.12);
+  color: var(--warning);
   font-size: var(--fs-sm);
   border-bottom: 1px solid var(--border);
 }
@@ -546,30 +576,38 @@ a.dl:hover { color: var(--accent); }
   font-size: var(--fs-lg); line-height: 1;
 }
 .warn-dismiss:hover { opacity: 1; }
+.update-banner { background: rgba(95, 196, 217, 0.12); color: var(--info); }
+.update-banner a { color: inherit; text-decoration: underline; }
 .warning-severe { background: rgba(224, 178, 58, 0.12); color: var(--warning); }
 .warning-critical { background: rgba(229, 83, 75, 0.12); color: var(--danger); }
 .button.storage-refresh {
-  margin-left: var(--space-2); background: none; color: var(--accent);
+  margin-left: var(--space-2); background: none; color: var(--text-2);
 }
-.button.storage-refresh:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.button.storage-refresh:hover:not(:disabled) { border-color: var(--border-strong); color: var(--text-1); }
 
 /* --------------------------------------------------------------- storage */
 #storage-view { width: 100%; max-width: 760px; }
 
 #cameras-view { width: 100%; max-width: 860px; }
-.build-box {
-  margin: var(--space-4) 0; padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border); border-radius: var(--radius-md);
-  background: var(--surface-1);
+/* Capture health: the page title on the left, the one Build control on the right. */
+.page-head {
+  display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between;
+  gap: var(--space-4); margin-bottom: var(--space-2);
 }
-.build-box .forecast-detail { margin-bottom: var(--space-2); }
+.page-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
+.page-sub { color: var(--text-2); font-size: var(--fs-sm); margin-top: var(--space-1); }
+.build-hint { margin-bottom: var(--space-4); }
+.page-head .build-row { flex-wrap: nowrap; }
+.page-head .build-row .input { width: 160px; }
 .build-row { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
 .avail-day {
   margin-bottom: var(--space-3); padding: var(--space-3) var(--space-4);
   border: 1px solid var(--border); border-radius: var(--radius-md);
   background: var(--surface-1);
 }
-.avail-head { display: flex; align-items: baseline; gap: var(--space-3); margin-bottom: var(--space-2); }
+.avail-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); margin-bottom: var(--space-2); min-height: 28px; }
+.button.is-text { color: var(--text-2); background: none; border-color: transparent; font-weight: var(--fw-regular); text-decoration: none; }
+.button.is-text:hover { color: var(--text-1); background: var(--surface-2); text-decoration: none; }
 .avail-date { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .avail-row { margin-bottom: var(--space-2); }
 .avail-line { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); }
@@ -586,7 +624,7 @@ a.dl:hover { color: var(--accent); }
 .avail-hour { flex: 1; height: 12px; border-radius: 0; background: var(--surface-2); }
 .avail-hour.missed { background: var(--danger); }
 .forecast-banner {
-  margin: var(--space-4) 0;
+  margin: 0 0 var(--space-4) 0;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
@@ -594,13 +632,14 @@ a.dl:hover { color: var(--accent); }
 }
 .forecast-title { font-size: var(--fs-base); font-weight: var(--fw-semibold); margin-bottom: var(--space-1); }
 .forecast-detail { color: var(--text-2); font-size: var(--fs-sm); }
-.forecast-runway { border-color: var(--accent); }
-.forecast-runway .forecast-title { color: var(--accent); }
-.forecast-excess { border-color: var(--success); }
-.forecast-excess .forecast-title { color: var(--success); }
-.forecast-shortage { border-color: var(--danger); }
-.forecast-shortage .forecast-title { color: var(--danger); }
-.retention-line { color: var(--text-2); font-size: var(--fs-xs); margin-bottom: var(--space-2); }
+/* Verdict tone: a healthy runway is success, a short one warns; never the accent. */
+.forecast-success { border-color: var(--success); }
+.forecast-success .forecast-title { color: var(--success); }
+.forecast-warning { border-color: var(--warning); }
+.forecast-warning .forecast-title { color: var(--warning); }
+.forecast-danger { border-color: var(--danger); }
+.forecast-danger .forecast-title { color: var(--danger); }
+.retention-line { color: var(--text-2); font-size: var(--fs-xs); margin: var(--space-3) 0 var(--space-4) 0; }
 .stat-cards {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
@@ -626,6 +665,8 @@ a.dl:hover { color: var(--accent); }
   font-size: var(--fs-sm);
 }
 .stat-projection strong { color: var(--text-1); font-weight: var(--fw-medium); }
+/* Six columns do not fit a phone: the table scrolls inside its own box. */
+.table-scroll { overflow-x: auto; }
 .stat-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
 .stat-table th, .stat-table td {
   text-align: left;
@@ -633,6 +674,7 @@ a.dl:hover { color: var(--accent); }
   border-bottom: 1px solid var(--border);
 }
 .stat-table th { color: var(--text-2); font-weight: var(--fw-regular); }
+.stat-table th.num, .stat-table td.num { text-align: right; }
 .stat-footnote {
   margin-top: var(--space-3);
   color: var(--text-3);
@@ -648,8 +690,16 @@ a.dl:hover { color: var(--accent); }
   margin-bottom: var(--space-3);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
-  background: var(--accent-quiet);
-  color: var(--accent);
+  background: var(--surface-2);
+  color: var(--text-1);
+  font-size: var(--fs-sm);
+}
+/* "Weather tagging is off": a neutral info note with a button to the setting. */
+.notification.fc-note-info {
+  background: rgba(95, 196, 217, 0.12); color: var(--text-1); border: 1px solid var(--info);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-3); margin-bottom: var(--space-3);
+  padding: var(--space-3) var(--space-4); border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
 }
 .fc-days { display: flex; flex-direction: column; gap: var(--space-2); }
@@ -678,6 +728,8 @@ a.dl:hover { color: var(--accent); }
   gap: var(--space-3);
   padding: var(--space-2) var(--space-4);
   background: none;
+  border-style: dashed;
+  border-left-width: 1px;
   color: var(--text-3);
 }
 .fc-date { min-width: 112px; font-size: var(--fs-sm); font-weight: var(--fw-medium); }
@@ -690,7 +742,7 @@ a.dl:hover { color: var(--accent); }
 /* Confidence is carried by this border: near days read solid, far days
    faint. Deliberately the ONLY invented signal - everything numeric on the
    card comes straight from the forecast APIs. */
-.fc-day.lead-near { border-left-color: var(--accent); }
+.fc-day.lead-near { border-left-color: var(--text-2); }
 .fc-day.lead-mid  { border-left-color: var(--border-strong); }
 .fc-day.lead-far  { border-left-color: var(--border); }
 
@@ -736,8 +788,8 @@ a.dl:hover { color: var(--accent); }
 .fc-rec-btn {
   display: inline-flex; align-items: center; gap: var(--space-1);
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--accent); border-radius: var(--radius-pill);
-  background: transparent; color: var(--accent);
+  border: 1px solid var(--text-2); border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-1);
   font: inherit; font-size: var(--fs-xs); font-weight: var(--fw-medium); cursor: pointer;
 }
 .fc-rec-btn:hover, .fc-rec-btn:focus-visible { background: var(--surface-2); }
@@ -758,7 +810,7 @@ a.dl:hover { color: var(--accent); }
   max-width: 240px;
   overflow: hidden;
 }
-.fc-meter > span { display: block; height: 100%; background: var(--accent); }
+.fc-meter > span { display: block; height: 100%; background: var(--text-2); }
 .fc-agree { color: var(--text-2); font-size: var(--fs-xs); }
 .fc-certain { color: var(--text-2); font-size: var(--fs-xs); }
 .fc-footnote { margin-top: var(--space-4); color: var(--text-3); font-size: var(--fs-xs); }
@@ -950,6 +1002,13 @@ details.more[open] { flex: 1 0 100%; }
   .fc-date { min-width: 0; }
   .fc-when { min-width: 0; }
   .fc-chips { flex-basis: 100%; }
+  .ctl-sep { display: none; }
+
+  /* The "Records" explainer sits in normal flow under its chip here, pushing the
+     rows below it down, instead of floating over them. */
+  .fc-event-head { position: static; }
+  .fc-rec { flex-wrap: wrap; flex-basis: 100%; flex-direction: column; align-items: flex-start; }
+  .fc-rec-tip { position: static; width: auto; margin-top: var(--space-2); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -959,6 +1018,64 @@ details.more[open] { flex: 1 0 100%; }
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ------------------------------------------------- dialog, toasts, tags */
+/* "When it applies" tag beside a field label: only next build and restart get one. */
+.apply-tag {
+  display: block; width: fit-content; margin-top: var(--space-1); padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-xs);
+  color: var(--text-2); font-size: var(--fs-xs); font-weight: var(--fw-regular);
+  white-space: nowrap; vertical-align: baseline;
+}
+.cfg-subsection h3 .apply-tag { display: inline-block; margin: 0 0 0 var(--space-2); font-weight: var(--fw-regular); vertical-align: middle; }
+
+/* One native <dialog>. It grows from the button that opened it (app.js sets the
+   transform-origin) in 180 ms and closes in 120 ms. */
+.dialog {
+  width: min(480px, calc(100vw - var(--space-8)));
+  padding: var(--space-6);
+  background: var(--surface-1); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-radius: var(--radius-lg);
+}
+.dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.dialog[open] { animation: dialog-in 180ms ease-out; }
+.dialog[open]::backdrop { animation: backdrop-in 180ms ease-out; }
+.dialog.is-closing { animation: dialog-out 120ms ease-in forwards; }
+.dialog.is-closing::backdrop { animation: backdrop-out 120ms ease-in forwards; }
+.dialog-title { margin: 0 0 var(--space-3) 0; font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+.dialog-body p { margin: 0 0 var(--space-2) 0; color: var(--text-2); font-size: var(--fs-sm); }
+.dialog-body p:last-child { margin-bottom: 0; }
+.dialog-facts { margin: 0 0 var(--space-3) 0; padding: 0; list-style: none; color: var(--text-1); font-size: var(--fs-sm); }
+.dialog-actions { display: flex; justify-content: flex-end; gap: var(--space-2); margin-top: var(--space-6); }
+.dialog .button.is-danger { background-color: var(--danger); border-color: var(--danger); color: var(--accent-on); }
+@keyframes dialog-in { from { opacity: 0; transform: scale(0.92); } }
+@keyframes dialog-out { to { opacity: 0; transform: scale(0.92); } }
+@keyframes backdrop-in { from { opacity: 0; } }
+@keyframes backdrop-out { to { opacity: 0; } }
+
+.toasts {
+  position: fixed; right: var(--space-4); bottom: var(--space-4); z-index: 50;
+  display: flex; flex-direction: column; gap: var(--space-2);
+  width: min(360px, calc(100vw - var(--space-8))); pointer-events: none;
+}
+.toast {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface-2); color: var(--text-1);
+  border: 1px solid var(--border-strong); border-left-width: 3px; border-radius: var(--radius-md);
+  font-size: var(--fs-sm); animation: toast-in 180ms ease-out;
+}
+.toast.is-success { border-left-color: var(--success); }
+.toast.is-info { border-left-color: var(--info); }
+.toast.is-warning { border-left-color: var(--warning); }
+.toast.is-error { border-left-color: var(--danger); }
+.toast.is-leaving { animation: toast-out 120ms ease-in forwards; }
+.toast-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.toast-text strong { display: block; margin-bottom: var(--space-1); }
+.toast-text p { margin: 0; }
+.toast .delete { flex: none; }
+@keyframes toast-in { from { opacity: 0; transform: translateX(24px); } }
+@keyframes toast-out { to { opacity: 0; transform: translateX(24px); } }
 
 /* RL-26: one quiet line of fine print in the Config footer. */
 .cfg-footnote { color: var(--text-2); font-size: var(--fs-xs); flex-basis: 100%; }

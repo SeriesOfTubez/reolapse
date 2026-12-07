@@ -23,8 +23,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Nothing in Home Assistant can command ReoLapse. The broker password is a
   `${MQTT_PASSWORD}` reference like camera passwords, and TLS always verifies
   the broker's certificate. It runs in the capture service, so entities show
-  unavailable when capture is down, and MQTT settings take effect after capture
-  restarts. See the new Home Assistant wiki page.
+  unavailable when capture is down; MQTT settings apply without a restart (see
+  "Capture applies config changes" below). See the new Home Assistant wiki page.
 - `GET /api/cameras/<camera>/latest.jpg` serves a camera's newest frame
   (unauthenticated, like the video pages; `Cache-Control: no-store`).
 - New dependency: `paho-mqtt`.
@@ -44,6 +44,28 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **The web UI's navigation, dialogs and other views follow the new design
+  (RL-21 phase 3).** One header row (Daily, Yearly, Events, Forecast, Storage,
+  Capture health, Config; the camera picker only on the three video views, and
+  the nav scrolls sideways on a narrow screen). Confirmations and errors are
+  in-page dialogs and toasts instead of the browser's `confirm`/`alert`; the
+  failed-build indicator opens one. Videos: playback speed is a button group,
+  Delete is set apart, and event clips read "Storm · 14:32". Forecast: quiet
+  days collapse into one line, the day chip says "60% chance of rain", and
+  "weather tagging is off" is a neutral note with a button to that setting.
+  Storage leads with its verdict (a healthy runway is green, not the accent
+  colour). The Cameras page is now **Capture health**, with one Build control
+  in its header. Folds ease open; reduced-motion settings are respected.
+- **The Config page says when each setting applies.** A quiet "Next build" tag
+  marks settings only the build reads, and "Web restart" / "Capture restart"
+  marks the five that need one. After a save the footer line names what
+  actually happens, e.g. "Saved · capture applied it at 14:02:07", "Saved ·
+  applies at the next build", or "Saved · needs a web restart"; the Restart
+  services button turns yellow only while a restart is pending. Hints that
+  still said MQTT needs a capture restart were rewritten (it applies live).
+  A pending restart is judged against what the services are running with, not
+  the previous save, so a later unrelated save no longer hides it.
+  The longest visible hint summaries were shortened, with nothing removed.
 - **Capture applies config changes without a restart.** It checks `config.yaml` every few seconds and switches to a saved change by itself, keeping pending night builds and any active burst; new weather thresholds apply at once. A config it can't load or validate is logged once and the previous one stays in force (startup warns about the same problems). MQTT reconnects only when its settings, the camera list or the time zone change. Capture records what it loaded in `capture_config.json` under the storage root. Still restart-only: `storage.root`, and the web server's host, port, workers and threads.
 - **Wind is its own event (`wind`), no longer a kind of `storm`.** Gusts at or
   above `events.wind_gust_kmh` (default 60 km/h) now tag `wind`, live and in

@@ -570,6 +570,59 @@ class Scales(unittest.TestCase):
 
 # ================================================================ duration
 
+class Phase3Shell(Env):
+    """RL-21 phase 3: the dialog, the toast stack, the nav and the motion rules."""
+
+    def test_served_page_has_the_dialog_the_toast_stack_and_one_main_nav(self):
+        html = self.client().get("/").get_data(as_text=True)
+        self.assertEqual(html.count("<dialog"), 1)
+        self.assertIn('id="toasts"', html)
+        self.assertIn('role="region"', html)
+        self.assertEqual(len(re.findall(r'<nav[^>]*aria-label="Main"', html)), 1)
+        self.assertNotIn('id="view-select"', html)
+
+    def test_the_dialog_is_labelled_and_has_both_buttons(self):
+        html = INDEX.read_text(encoding="utf-8")
+        self.assertRegex(html, r'<dialog id="dialog"[^>]*aria-labelledby="dialog-title"')
+        self.assertIn('id="dialog-ok"', html)
+        self.assertIn('id="dialog-cancel"', html)
+
+    def test_no_native_confirm_or_alert_is_left(self):
+        code = re.sub(r"//[^\n]*", "", APP_JS.read_text(encoding="utf-8"))
+        self.assertEqual(re.findall(r"(?<![\w.])(?:confirm|alert)\(", code), [])
+
+    def test_dialog_and_toast_motion_has_a_reduced_motion_escape(self):
+        css = APP_CSS.read_text(encoding="utf-8")
+        for name in ("dialog-in", "dialog-out", "toast-in", "toast-out"):
+            self.assertIn("@keyframes " + name, css)
+        self.assertRegex(css, r"\.dialog\[open\]\s*\{[^}]*animation:\s*dialog-in 180ms ease-out")
+        self.assertRegex(css, r"\.dialog\.is-closing\s*\{[^}]*animation:\s*dialog-out 120ms")
+        reduced = css[css.index("prefers-reduced-motion: reduce"):]
+        self.assertIn("animation-duration: 0.01ms !important", reduced)
+        # JS skips its own timers too.
+        self.assertIn("prefers-reduced-motion: reduce", APP_JS.read_text(encoding="utf-8"))
+
+    def test_nav_below_1024px_scrolls_and_never_wraps(self):
+        css = APP_CSS.read_text(encoding="utf-8")
+        block = css[css.index("@media (max-width: 1023px)"):]
+        block = block[:block.index("}\n}") + 3]
+        self.assertIn("overflow-x: auto", block)
+        self.assertRegex(css, r"\.main-nav a\s*\{[^}]*white-space:\s*nowrap")
+
+    def test_the_accent_is_not_used_for_forecast_or_storage_decoration(self):
+        css = APP_CSS.read_text(encoding="utf-8")
+        for selector in (".forecast-success", ".forecast-warning", ".forecast-danger",
+                         ".fc-meter > span", ".fc-rec-btn"):
+            m = re.search(re.escape(selector) + r"\s*\{([^}]*)\}", css)
+            self.assertTrue(m, selector)
+            self.assertNotRegex(m.group(1), r"var\(--accent\)", selector)
+
+    def test_wiki_and_changelog_no_longer_say_mqtt_needs_a_capture_restart(self):
+        for rel in ("CHANGELOG.md", "config.example.yaml", "wiki/Home-Assistant.md"):
+            text = (ROOT / rel).read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"take effect after capture restarts", rel)
+
+
 class HumanDuration(unittest.TestCase):
     def test_short_spans(self):
         self.assertEqual(storage_stats._human_duration(0.5), "~12 hours")

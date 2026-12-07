@@ -347,9 +347,9 @@ webapp:
 # state, build status, disk space, the next forecast event, update status and a
 # "video built" event. It is READ-ONLY — nothing in Home Assistant can command
 # ReoLapse. See the wiki's Home Assistant page for the full entity list.
-# Publishing runs inside the capture service (capture.py --loop), so changes to
-# this section take effect after capture restarts (the `capture` container on
-# Docker). If capture stops, Home Assistant marks every entity unavailable.
+# Publishing runs inside the capture service (capture.py --loop), which picks
+# up changes to this section by itself within seconds, with no restart. If
+# capture stops, Home Assistant marks every entity unavailable.
 # mqtt:
 #   enabled: false
 #   host: ""                    # broker host, e.g. your Home Assistant box

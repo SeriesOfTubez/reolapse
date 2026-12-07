@@ -420,6 +420,166 @@
     return null;
   }
 
+  // ---- When a setting applies (RL-21 Phase 3, P3-4) ---------------------------
+  // Every field the Config page renders, tagged by WHEN the behaviour it
+  // controls changes:
+  //   now      applied live: by capture (it reloads config.yaml within ~5 s, RL-26)
+  //            and/or by the web app. `by` says which.
+  //   build    only build_timelapse.py acts on it, so it applies at the next build.
+  //            `consumer` is the file:line that reads it.
+  //   restart  bound when a process starts: `service` is the one to restart. These
+  //            are the keys in RESTART_ONLY (webapp/app.py).
+  // Display-only readers (storage_stats estimates, the Forecast "Records" chip)
+  // do not count. `cameras.*` stands for any camera index.
+  const APPLIES = {};
+  function tag(when, paths, extra) {
+    paths.forEach(path => { APPLIES[path] = Object.assign({when}, extra); });
+  }
+  tag("now", [
+    "capture.timezone", "capture.interval_seconds", "capture.start_time", "capture.end_time",
+    "capture.daylight_window.enabled", "capture.daylight_window.mode",
+    "capture.daylight_window.buffer_minutes",
+    "cameras.*", "cameras.*.name", "cameras.*.host", "cameras.*.channel", "cameras.*.username",
+    "cameras.*.password", "cameras.*.https", "cameras.*.verify_ssl", "cameras.*.interval_seconds",
+    "cameras.*.events_enabled", "cameras.*.daylight_window.enabled",
+    "cameras.*.daylight_window.mode", "cameras.*.daylight_window.buffer_minutes",
+    "events.zip", "events.latitude", "events.longitude", "events.weather_enabled",
+    "events.lunar_enabled", "events.season_enabled", "events.poll_minutes",
+    "events.burst_interval_seconds", "events.burst_tags", "events.storm_cape_min",
+    "events.storm_precip_mm", "events.wind_gust_kmh", "events.snow_cm_min",
+    "events.stale_grace_minutes",
+    "storage.keep_snapshots_days",   // pruned by capture (capture.py:349)
+    "mqtt.enabled", "mqtt.host", "mqtt.port", "mqtt.username", "mqtt.password", "mqtt.tls",
+    "mqtt.tls_ca", "mqtt.node_id", "mqtt.discovery_prefix", "mqtt.base_url",
+    "mqtt.publish_interval_seconds",
+  ], {by: ["capture"]});
+  // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
+  tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
+  tag("now", ["webapp.accent_color", "webapp.session_hours", "webapp.login_max_failures",
+              "webapp.login_window_seconds"], {by: ["web"]});
+  const BUILD_CONSUMERS = {
+    "daily_video.fps": "build_timelapse.py:687", "daily_video.crf": "build_timelapse.py:687",
+    "daily_video.deflicker_size": "build_timelapse.py:688",
+    "daily_video.max_height": "build_timelapse.py:689",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:446",
+    "daily_video.preset": "build_timelapse.py:691",
+    "daily_video.include_events": "common.py:372",
+    "daily_video.retention_days": "build_timelapse.py:720",
+    "cameras.*.include_events_in_daily": "common.py:370",
+    "yearly.fps": "build_timelapse.py:1070", "yearly.crf": "build_timelapse.py:1070",
+    "yearly.deflicker_size": "build_timelapse.py:1071", "yearly.preset": "build_timelapse.py:1074",
+    "yearly.min_days_before_render": "build_timelapse.py:1049",
+    "yearly.archive_frames_per_day": "build_timelapse.py:488",
+    "yearly.video_frames_per_day": "build_timelapse.py:526",
+    "yearly.video_window": "build_timelapse.py:525",
+    "yearly.retention_years": "build_timelapse.py:745",
+    "events_video.tags": "build_timelapse.py:961",
+    "events_video.min_seconds": "common.py:396",
+    "events_video.gap_minutes": "common.py:427",
+    "events_video.fps": "build_timelapse.py:993", "events_video.crf": "build_timelapse.py:993",
+    "events_video.deflicker_size": "build_timelapse.py:974",
+    "events_video.preset": "build_timelapse.py:1000",
+    "events_video.retention_days": "build_timelapse.py:768",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:230",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:1148",
+  };
+  Object.keys(BUILD_CONSUMERS).forEach(path => {
+    APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
+  });
+  tag("restart", ["storage.root"], {service: "capture"});
+  tag("restart", ["webapp.host", "webapp.port", "webapp.workers", "webapp.threads"], {service: "web"});
+
+  // "cameras.2.host" -> "cameras.*.host".
+  function normalizePath(path) {
+    return String(path).replace(/^cameras\.\d+(?=\.|$)/, "cameras.*");
+  }
+
+  // The map entry for a config path, or null when it is not mapped.
+  function appliesFor(path) {
+    const entry = APPLIES[normalizePath(path)];
+    return entry || null;
+  }
+
+  // The quiet tag a field carries: only "next build" and "restart" get one.
+  function appliesTag(path) {
+    const e = appliesFor(path);
+    if (!e) return null;
+    if (e.when === "build") {
+      return {kind: "build", text: "Next build",
+              title: "Applies the next time a video is built; rebuild a video to apply it to one that exists."};
+    }
+    if (e.when === "restart") {
+      return {kind: "restart", text: e.service === "web" ? "Web restart" : "Capture restart",
+              title: `Takes effect after the ${e.service} service restarts.`};
+    }
+    return null;
+  }
+
+  // Leaf paths that differ between a snapshot (JSON string) and a config, like
+  // changedPaths, but cameras are walked per index (as cameras.<i>.<key>) so the
+  // applies-map can tell a renamed camera from a changed capture interval. A
+  // camera added or removed reports cameras.<i>.
+  function changedFields(snapshot, cfg) {
+    const before = JSON.parse(snapshot);
+    const after = JSON.parse(JSON.stringify(cfg));
+    const isObj = v => v !== null && typeof v === "object" && !Array.isArray(v);
+    const out = [];
+    (function walk(a, b, prefix) {
+      if (prefix === "cameras" && (Array.isArray(a) || Array.isArray(b))) {
+        const n = Math.max((a || []).length, (b || []).length);
+        for (let i = 0; i < n; i++) {
+          const x = (a || [])[i], y = (b || [])[i];
+          if (x === undefined || y === undefined) out.push("cameras." + i);
+          else walk(x, y, "cameras." + i);
+        }
+        return;
+      }
+      if ((isObj(a) || a === undefined) && (isObj(b) || b === undefined) && (isObj(a) || isObj(b))) {
+        const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+        keys.forEach(k => walk((a || {})[k], (b || {})[k], prefix ? prefix + "." + k : k));
+      } else if (JSON.stringify(a) !== JSON.stringify(b)) {
+        out.push(prefix);
+      }
+    }(before, after, ""));
+    return out;
+  }
+
+  // What a save changed, through the applies-map: {capture, web, build, restart}.
+  // capture/web: a live setting that service reads changed; build: a build-only
+  // setting changed; restart: services (not keys) that need one. A path the map
+  // does not know counts as a live capture setting, the safe reading: the page
+  // then waits for capture to confirm it. (A node test fails on any rendered
+  // field missing from the map, so this fallback should never fire.)
+  function classifyChanges(snapshot, cfg) {
+    const out = {capture: false, web: false, build: false, restart: []};
+    changedFields(snapshot, cfg).forEach(path => {
+      const e = appliesFor(path) || {when: "now", by: ["capture"]};
+      if (e.when === "build") out.build = true;
+      else if (e.when === "restart") { if (!out.restart.includes(e.service)) out.restart.push(e.service); }
+      else (e.by || ["capture"]).forEach(who => { out[who] = true; });
+    });
+    return out;
+  }
+
+  // Services needing a restart, from the server's restart_needed names
+  // ("webapp.port", "storage.root", ...), in a fixed order.
+  function restartServices(names) {
+    const out = [];
+    (names || []).forEach(name => {
+      const e = APPLIES[name];
+      if (e && e.when === "restart" && !out.includes(e.service)) out.push(e.service);
+    });
+    return ["web", "capture"].filter(s => out.includes(s));
+  }
+
+  // " · needs a web restart" / "... a capture restart" / "... a restart of both services".
+  function restartCue(names) {
+    const s = restartServices(names);
+    if (!s.length) return "";
+    if (s.length === 2) return " · needs a restart of both services";
+    return ` · needs a ${s[0]} restart`;
+  }
+
   // ---- Save confirmation (RL-26) -------------------------------------------
   // After a save the page polls /api/capture-config until capture reports
   // the same file signature it just wrote. Pure, so node tests cover it.
@@ -434,18 +594,111 @@
     return {done: false};
   }
 
-  // The footer line for a save: short, with a restart named only if needed.
-  function savedMessage(restartNeeded, confirm) {
-    const restart = (restartNeeded || []).length
-      ? ` · restart needed for: ${restartNeeded.join(", ")}` : "";
-    if (confirm && confirm.done && confirm.ok) {
-      return {cls: "ok", text: `Saved · capture applied it at ${confirm.at}${restart}`};
-    }
-    if (confirm && confirm.done) {
+  // The footer line for a save (P3-2/P3-3): what it says depends on what changed.
+  //   capture-affecting   "Saved · capture applied it at HH:MM:SS" (after the confirm poll)
+  //   build-only          "Saved · applies at the next build"
+  //   both                "... · video settings apply at the next build" after the capture part
+  //   web-only / nothing  "Saved."
+  // A restart is named by service, and only when the server says one is needed.
+  // `changes` is classifyChanges() output; without it the save is treated as
+  // capture-affecting (the pre-Phase-3 behaviour).
+  function savedMessage(restartNeeded, confirm, changes) {
+    const c = changes || {capture: true, build: false};
+    const cue = restartCue(restartNeeded);
+    const buildTail = "video settings apply at the next build";
+    if (c.capture && confirm && confirm.done && !confirm.ok) {
       return {cls: "error", text: `Saved, but capture hasn't picked it up after `
-        + `${CAPTURE_CONFIRM_TIMEOUT_MS / 1000} s. Is reolapse-capture running?${restart}`};
+        + `${CAPTURE_CONFIRM_TIMEOUT_MS / 1000} s. Is reolapse-capture running?`
+        + (c.build ? ` · ${buildTail}` : "") + cue};
     }
-    return {cls: "ok", text: restart ? `Saved${restart}` : "Saved."};
+    const parts = [];
+    if (c.capture && confirm && confirm.done && confirm.ok) {
+      parts.push(`capture applied it at ${confirm.at}`);
+      if (c.build) parts.push(buildTail);
+    } else if (c.build && !c.capture) {
+      parts.push("applies at the next build");
+    } else if (c.build) {
+      parts.push(buildTail);
+    }
+    const text = parts.length ? "Saved · " + parts.join(" · ") : "Saved";
+    return {cls: "ok", text: (cue || parts.length) ? text + cue : "Saved."};
+  }
+
+  // Whether the page should poll capture after this save.
+  function needsCaptureConfirm(changes) { return !!(changes && changes.capture); }
+
+  // ---- Toasts (P3-1) -------------------------------------------------------
+  // Errors stay until closed; everything else leaves after 5 s.
+  const TOAST_MS = 5000;
+  function toastPlan(kind) {
+    const isError = kind === "error";
+    return {autoDismissMs: isError ? null : TOAST_MS, role: isError ? "alert" : "status"};
+  }
+
+  // ---- Header navigation (D9, P3-6) -----------------------------------------
+  const NAV_ITEMS = [
+    {type: "daily", label: "Daily"},
+    {type: "yearly", label: "Yearly"},
+    {type: "events", label: "Events"},
+    {type: "forecast", label: "Forecast"},
+    {type: "storage", label: "Storage"},
+    {type: "cameras", label: "Capture health"},
+    {type: "config", label: "Config"},
+  ];
+  const VIDEO_VIEWS = ["daily", "yearly", "events"];
+  function isVideoView(type) { return VIDEO_VIEWS.includes(type); }
+
+  // ---- Forecast (P3-8) -----------------------------------------------------
+  // "60% chance of rain": the APIs' number is the chance of precipitation; a
+  // storm's says "rain" so it never reads as "60% chance of a storm".
+  function chanceLabel(ev) {
+    if (ev == null || ev.probability == null) return "";
+    return `${ev.probability}% chance of ${ev.probability_of || "precipitation"}`;
+  }
+
+  // Consecutive days with no events become one run. Input: the forecast's days
+  // (each {date: "YYYY-MM-DD", events: []}); output: items in order, either
+  // {type: "day", day} or {type: "quiet", from, to, count} (dates ISO).
+  function collapseQuietDays(days) {
+    const out = [];
+    (days || []).forEach(day => {
+      if ((day.events || []).length) { out.push({type: "day", day}); return; }
+      const last = out[out.length - 1];
+      if (last && last.type === "quiet") { last.to = day.date; last.count += 1; }
+      else out.push({type: "quiet", from: day.date, to: day.date, count: 1});
+    });
+    return out;
+  }
+
+  function shortDate(iso) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    return m ? `${MONTH_NAMES[parseInt(m[2], 10) - 1]} ${parseInt(m[3], 10)}` : String(iso || "");
+  }
+
+  // "Nothing expected · Dec 6 – Dec 15" (one day: "Nothing expected · Dec 6").
+  function quietRunLabel(run) {
+    const a = shortDate(run.from), b = shortDate(run.to);
+    return "Nothing expected · " + (run.count > 1 ? `${a} – ${b}` : a);
+  }
+
+  // The forecast's "weather tagging is off" notice is the one warning that
+  // points at a setting, so the page gives it a button to that setting.
+  function isWeatherOffWarning(text) {
+    return typeof text === "string" && text.startsWith("Weather tagging is off");
+  }
+
+  // ---- Storage (verdict tone) ------------------------------------------------
+  // A healthy runway is success, never the accent. A short runway warns.
+  function storageTone(forecast) {
+    const f = forecast || {};
+    if (f.verdict === "shortage") return "danger";
+    if (f.verdict === "excess") return "success";
+    const days = Number(f.runway_days);
+    if (Number.isFinite(days)) {
+      if (days < 14) return "danger";
+      if (days < 60) return "warning";
+    }
+    return "success";
   }
 
   // ---- Videos --------------------------------------------------------------
@@ -490,6 +743,17 @@
     };
   }
 
+  // "Storm · 14:32" (time when the file name carries one), else "Storm · Dec 6";
+  // a second span of the same tag that day reads "Storm 2 · Dec 6". null when
+  // the label is not an event clip name (the caller shows the raw label).
+  function formatEventLabel(label) {
+    const p = parseEventLabel(label);
+    if (!p) return null;
+    const name = p.tag.replace(/-/g, " ");
+    const tag = name.charAt(0).toUpperCase() + name.slice(1) + (p.index > 1 ? ` ${p.index}` : "");
+    return `${tag} \u00b7 ${p.time || shortDate(p.date)}`;
+  }
+
   return {
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
@@ -499,7 +763,12 @@
     STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
     VIDEO_QUALITY_PRESETS,
     effectiveTags, windGustMin, wouldRecord, tagIconName,
+    APPLIES, normalizePath, appliesFor, appliesTag, changedFields, classifyChanges,
+    restartServices, restartCue, needsCaptureConfirm,
     CAPTURE_CONFIRM_TIMEOUT_MS, captureConfirm, savedMessage,
+    TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView,
+    chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,
+    formatEventLabel,
     presetCurrentValues, matchPresetIndex,
     MONTH_NAMES, groupByYearMonth, parseEventLabel,
   };
