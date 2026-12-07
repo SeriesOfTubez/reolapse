@@ -413,3 +413,10 @@ test("a refresh keeps the player only while the watched file is unchanged, and r
   assert.match(body, /const rebuiltEl = opts && opts\.keep && !want && same/);
   assert.match(body, /pick = same;/);
 });
+
+test("a successful Config save applies autoplay to this page at once, like the accent", () => {
+  const i = APP_JS.indexOf('applyAccent(cfgGet("webapp.accent_color", null));');
+  assert.ok(i > 0);                                           // the save-success path exists
+  const after = APP_JS.slice(i, i + 400);
+  assert.match(after, /state\.autoplay = cfgGet\("webapp\.autoplay", false\) === true;/);
+});

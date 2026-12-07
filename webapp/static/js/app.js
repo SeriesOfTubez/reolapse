@@ -1883,6 +1883,9 @@ function renderConfigForm(area) {
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
         applyAccent(cfgGet("webapp.accent_color", null));
+        // Autoplay too: the next video view this page opens follows the saved
+        // value, without a reload (other open tabs pick it up on their next load).
+        state.autoplay = cfgGet("webapp.autoplay", false) === true;
         // The Restart button turns warning-coloured only while a restart is really pending.
         const restart = data.restart_needed || [];
         setRestartPending(M.restartServices(restart).length > 0);
