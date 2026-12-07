@@ -505,8 +505,19 @@ def resolve_location(cfg) -> tuple:
         resp.raise_for_status()
         place = resp.json()["places"][0]
         _ZIP_CACHE[zip_code] = (float(place["latitude"]), float(place["longitude"]))
-        log.info("resolved ZIP %s -> %.4f, %.4f", zip_code, *_ZIP_CACHE[zip_code])
+        log.info("resolved events.zip to a location")
     return _ZIP_CACHE[zip_code]
+
+
+def _err_summary(exc):
+    """What a log line may say about a failed lookup. A requests error's text
+    carries the request URL, and these URLs hold the home location (ZIP,
+    lat/lon), so it is reduced to the class name (+ HTTP status). Our own
+    errors (RuntimeError etc.) carry no location and keep their message."""
+    if isinstance(exc, requests.RequestException):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return f"{type(exc).__name__} {status}" if status else type(exc).__name__
+    return str(exc)
 
 
 _TZ_CACHE = {}
@@ -561,12 +572,12 @@ def detect_timezone(cfg):
         tzname = resp.json().get("timezone")
     except Exception as exc:
         log.warning("timezone auto-detect failed (%s) — using the host timezone; "
-                    "set capture.timezone to be sure", exc)
+                    "set capture.timezone to be sure", _err_summary(exc))
         return None
 
     if tzname:
         _TZ_CACHE[key] = tzname
-        log.info("auto-detected timezone %s for %.3f, %.3f", tzname, lat, lon)
+        log.info("auto-detected timezone %s for the configured location", tzname)
         if cache_file is not None:
             try:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -600,7 +611,7 @@ def poll_sources(events_cfg, cache_dir=None) -> dict:
         except Exception as exc:
             if weather_on:
                 log.warning("weather_enabled but location unresolved, "
-                            "skipping storm/snow tagging: %s", exc)
+                            "skipping storm/snow tagging: %s", _err_summary(exc))
             # lunar/season tagging proceed without lat/lon regardless
 
     sources = []
@@ -625,7 +636,7 @@ def poll_sources(events_cfg, cache_dir=None) -> dict:
             # NWS observations are US-only; a non-US location 404s every poll,
             # which is expected rather than a fault worth shouting about.
             level = log.debug if name == "nws-observed" else log.warning
-            level("event source %s failed: %s", name, exc)
+            level("event source %s failed: %s", name, _err_summary(exc))
             results[name] = {"tags": {}, "ok": False}
     return results
 

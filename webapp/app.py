@@ -476,7 +476,11 @@ def identify_reolink_device(host, username, password, https=True, timeout=10):
                     result["channels"].append({"channel": ch["channel"], "name": ch.get("name", "")})
         return result
     except Exception as exc:
-        return {"error": str(exc)}
+        # Never str(exc): a requests error's text carries the request URL, whose
+        # query string holds user= and password=. The class name only (host is
+        # request input: logging it would open a log-injection path).
+        log.warning("identifying a device failed: %s", type(exc).__name__)
+        return {"error": "could not identify the device; see the web service log"}
     finally:
         if token:
             try:
@@ -802,7 +806,7 @@ def create_app(cfg, config_path=None):
         store.clear_sessions()
 
     def store_unavailable(exc):
-        return jsonify({"error": f"the login state database {store.path} is unavailable "
+        return jsonify({"error": "the login state database is unavailable "
                                  "(see the web service log); logins are refused until it "
                                  "is fixed"}), 503
 
@@ -1214,7 +1218,7 @@ def create_app(cfg, config_path=None):
         if not state["path"]:
             return jsonify({"error": "no config file path known"}), 400
         if not state["path"].exists():
-            return jsonify({"error": f"{state['path']} does not exist"}), 404
+            return jsonify({"error": "the config file does not exist"}), 404
         # Parse the file directly (NOT common.load_config), so ${VAR} secret
         # placeholders come through unresolved and real secret values are
         # never sent to the browser.
@@ -1297,8 +1301,10 @@ def create_app(cfg, config_path=None):
             # see common.locked_config_file).
             write_config_text(path, yaml.safe_dump(
                 new_cfg, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError as exc:
-            return jsonify({"error": f"failed to write {path}: {exc}"}), 500
+        except OSError:
+            log.exception("config save: writing the config file failed")
+            return jsonify({"error": "could not save the config file; "
+                                     "see the web service log"}), 500
 
         # RL-26: the web workers and capture pick the file up by themselves and
         # every build reads it fresh, so the page says only "Saved", then
@@ -1455,8 +1461,10 @@ def create_app(cfg, config_path=None):
         path = state["path"]
         try:
             parsed = yaml.safe_load(read_config_text(path)) or {}
-        except (OSError, yaml.YAMLError) as exc:
-            return jsonify({"error": f"failed to read {path}: {exc}"}), 500
+        except (OSError, yaml.YAMLError):
+            log.exception("passcode change: reading the config file failed")
+            return jsonify({"error": "could not read the config file; "
+                                     "see the web service log"}), 500
         webapp_cfg = parsed.get("webapp")
         if not isinstance(webapp_cfg, dict):
             webapp_cfg = {}
@@ -1475,12 +1483,17 @@ def create_app(cfg, config_path=None):
                 shutil.copyfile(path, backup)
             write_config_text(path, yaml.safe_dump(
                 parsed, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError as exc:
-            return jsonify({"error": f"failed to write {path}: {exc}"}), 500
+        except OSError:
+            log.exception("passcode change: writing the config file failed")
+            return jsonify({"error": "could not save the passcode; "
+                                     "see the web service log"}), 500
         try:
             adopt_saved_config()
         except SystemExit as exc:
-            return jsonify({"error": f"saved, but this page failed to reload config: {exc}"}), 500
+            # The log may carry the validation text; the response may not.
+            log.error("passcode saved, but reloading the config failed: %s", exc)
+            return jsonify({"error": "saved, but this page could not reload the config; "
+                                     "see the web service log"}), 500
 
         # Any passcode change invalidates existing sessions. Setting one from an
         # open page logs the setter straight in; clearing drops the cookie.
@@ -1563,11 +1576,11 @@ def create_app(cfg, config_path=None):
             try:
                 import build_timelapse
                 result["index_entries_removed"] = build_timelapse.sync_events_index(cfg)
-            except Exception as exc:
+            except Exception:
                 app.logger.exception("events index sync failed after deleting %s", path.name)
                 result["warning"] = (
                     f"{path.name} was deleted, but the events index could not be "
-                    f"updated ({exc}). It will self-heal on the next nightly build.")
+                    "updated. It will self-heal on the next nightly build.")
         return jsonify(result)
 
     return app
