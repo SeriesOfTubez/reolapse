@@ -27,7 +27,7 @@ at a fraction of its normal pace.
 
 `daily_video.include_events` (default `false`) excludes frames captured
 inside an active burst span from the daily `.mp4` **only**. The event clip on
-the Events tab, the yearly video's frame archive, and the frames on disk are
+the Videos view's Events filter, the yearly video's frame archive, and the frames on disk are
 all untouched — this setting affects nothing but which frames make it into
 that one video. Exclusion is driven by `events.burst_tags` specifically (not
 `events_video.tags`, which is a separate, independent list of what gets its
@@ -145,7 +145,7 @@ what it trades away, since the name and the raw numbers alone don't convey it:
 | Aggressive | catches weak and pop-up storms; expect some heavy showers tagged as storms | 45 km/h: breezy days too; expect more clips | any snow at all, including a reported trace |
 
 Worth remembering when a storm you clearly remember doesn't appear in the
-Events tab: at **Balanced**, a thunderstorm that never reaches CAPE 800 J/kg or
+Videos view (Events filter): at **Balanced**, a thunderstorm that never reaches CAPE 800 J/kg or
 a thunder code, with no NWS alert and the station reporting plain rain, is tagged
 `rain` — and `rain` is in neither `events.burst_tags` nor `events_video.tags` by
 default, so it produces no burst and no clip.

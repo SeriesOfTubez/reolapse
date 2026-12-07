@@ -313,6 +313,7 @@ python build_timelapse.py daily                       # yesterday, all cameras
 python build_timelapse.py daily --date 2026-07-04 --camera front-yard
 python build_timelapse.py yearly --year 2026
 python build_timelapse.py events --date 2026-07-15    # rebuild event clips
+python build_timelapse.py thumbs                      # poster + hover thumbnails for videos that lack them
 
 python capture.py --loop        # continuous capture (service/container does this)
 python webapp/app.py            # serve the web UI

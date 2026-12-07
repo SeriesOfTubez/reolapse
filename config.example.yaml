@@ -139,6 +139,11 @@ storage:
   build_lock_wait_minutes: 360  # only one build runs at a time. Automatic builds
                               # (timers, night-mode) wait up to this many minutes
                               # (1-1440) for a running build, then give up.
+  sprite_detail: fast         # how the hover-preview strip is read. fast = keyframes
+                              # only: about 4 s for a 250 s daily on a 2-core host
+                              # (30 min to make 311 videos' previews). exact = every
+                              # frame: about 2 min per such video. Applies to videos
+                              # built from now on; `thumbs --redo` remakes old ones.
 
 daily_video:
   fps: 30
@@ -332,7 +337,7 @@ webapp:
   # session_hours: 12           # how long a login lasts, 1-720 (applies to new logins)
   # login_max_failures: 10      # failed logins allowed within the window, 1-100 (applies live)...
   # login_window_seconds: 300   # ...before the login locks out, 30-86400 (applies live)
-  # autoplay: false             # true = start the newest video as soon as you open Daily, Yearly or Events
+  # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the
   # Config page, which stores a salted scrypt hash here as:

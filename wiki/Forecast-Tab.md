@@ -1,6 +1,6 @@
 # Forecast Tab (what's coming)
 
-The Events tab is backward-looking: clips already cut from storms that
+The Videos view (Events filter) is backward-looking: clips already cut from storms that
 happened. The **Forecast** tab is its counterpart — the next 10 days of
 storms, wind, snow, and moon events, so you can plan around them.
 

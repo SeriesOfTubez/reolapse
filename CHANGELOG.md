@@ -7,8 +7,47 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
-- **`webapp.autoplay`** (default off): a Config checkbox under Web UI & access. On, the
-  newest video starts as soon as you open Daily, Yearly or Events. Applies as soon as you save.
+- **`webapp.autoplay`** (default off): the setting, its validation and its field in
+  `GET /api/videos` exist, but the Videos gallery does not use it and the Config page has no
+  checkbox for it (a click on a card is what plays a video). Kept for later.
+- **A Videos gallery** replaces the Daily, Yearly and Events views. One nav item, with a type
+  control (All, Daily, Yearly, Events), Camera, Tag and When (newest first, a month, or a whole
+  year) filters, month sections with sticky headings, a card per video (poster, type chip,
+  length, date, camera, size, and an event clip's tag and time span), "YYYY so far" yearly
+  cards, hover scrubbing through 12 frames on pointer devices, a pager (24, 48 or 96 per page)
+  and a card for each failed build with no video. The filters and the open video live in the
+  URL (`#videos?type=daily&camera=front-yard&when=2026-11&page=2&v=front-yard/daily/2026-11-08`),
+  so Back and links work; `#daily`, `#yearly` and `#events` redirect to it. A card opens a
+  player dialog with speed, Download, Rebuild and Delete, Earlier and Later buttons that walk
+  the filtered list across pages (arrow keys, Space and Esc work while it is open), and a strip
+  of nearby days.
+- **Poster and hover-sprite thumbnails for every video** (`<name>.jpg` and `<name>.sprite.jpg`
+  beside the mp4), made by ffmpeg after each build; a thumbnail failure is logged and never
+  fails the build. The nightly daily build also makes any that are missing, so existing
+  installs backfill on the first night with no step to take; `python build_timelapse.py thumbs`
+  (optionally `--camera`) does it by hand. Deleting a video, every retention path and a nightly
+  sweep remove the thumbnails with it.
+- **`storage.sprite_detail`** (`fast`, the default, or `exact`) and a Config select, "Hover-preview
+  detail", in Storage & retention. Fast reads only keyframes for the hover preview (about 4 s for a
+  long daily on a 2-core host); Exact decodes every frame (about 2 min for the same video). It
+  applies to videos built from now on. **Redo previews now** and **Redo tonight** buttons (with
+  Cancel while one is queued) remake the preview of every existing video with the current setting:
+  `python build_timelapse.py thumbs --redo [--camera X]`, `POST /api/build` with
+  `{"kind": "thumbs", "redo": true}`, or a queued request (`POST` and `DELETE /api/sprite-redo`,
+  a `sprite_redo.request` file in the storage root) that the nightly build runs and then deletes.
+  The old preview stays until its replacement exists. A redo shows in the header indicator and
+  writes no build-history line.
+- A failed `POST /api/build` launch no longer puts the exception text in the response.
+- **A clock readout and event spans in the player** for daily and event videos built from now
+  on: the build writes `<name>.frames.json` (the local time of every frame), the player shows
+  "clock 11:02" as it plays and draws each recorded storm, wind or snow span on a timeline bar.
+  Videos built before this have neither (their source frames are usually gone), and nothing
+  breaks.
+- `GET /api/videos` takes `type`, `camera`, `tag`, `when` (`newest`, `YYYY-MM` or `YYYY`),
+  `page` and `per` (24, 48 or 96) and answers `{items, yearly, failed, total, page, pages, per,
+  facets}`; with none of them it returns the full list as before (Home and MQTT use that), now
+  with `poster`, `sprite` and `frames` URLs for the files that exist. `/videos/<camera>/<type>/`
+  serves the three sidecar suffixes beside an existing video, and nothing else.
 - **A Home page** is now the landing view (the first item in the header). A
   "needs attention" banner appears only when something does (a camera with no
   frame for more than three intervals while it should be capturing, a gap of 30
@@ -73,10 +112,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
-- **Videos no longer autoplay** when you open Daily, Yearly or Events: the newest loads
-  paused (first frame and length only) instead of streaming at once. Clicking a video, or Play
-  on the Home page, still plays it. A refresh after a build no longer restarts the video you are
-  watching. Turn the old behaviour back on with `webapp.autoplay`.
+- **Videos no longer autoplay** when a view opens: the player loads metadata only until you
+  press play (or click a card, or use Home's Play link, which plays at once). A refresh after
+  a build never closes or restarts the player.
 - **Config: one "Next build" tag per section** where most settings apply at the
   next build (Video, Yearly video, Event clips, Storage & retention), instead of
   the same tag on every field. Fields that differ keep their own tag: "Applies
@@ -87,9 +125,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   longer re-counts the frames of every pruned day. Today is always computed
   live. On a three-camera host the 14-day report took 5-6 s before.
 - **The web UI's navigation, dialogs and other views follow the new design
-  (RL-21 phase 3).** One header row (Daily, Yearly, Events, Forecast, Storage,
-  Capture health, Config; the camera picker only on the three video views, and
-  the nav scrolls sideways on a narrow screen). Confirmations and errors are
+  (RL-21 phase 3).** One header row (Home, Videos, Forecast, Storage,
+  Capture health, Config; the nav scrolls sideways on a narrow screen). Confirmations and errors are
   in-page dialogs and toasts instead of the browser's `confirm`/`alert`; the
   failed-build indicator opens one. Videos: playback speed is a button group,
   Delete is set apart, and event clips read "Storm · 14:32". Forecast: quiet

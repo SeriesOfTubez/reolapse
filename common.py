@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -572,6 +572,77 @@ def build_lock_wait_minutes(cfg, warn=None):
     return BUILD_LOCK_WAIT_MINUTES[0]
 
 
+# storage.sprite_detail: how the hover-preview sprite is read. "fast" decodes
+# only the keyframes (about 4 s for a long daily on a 2-core host), "exact"
+# decodes every frame (about 2 min for the same video).
+SPRITE_DETAILS = ("fast", "exact")
+DEFAULT_SPRITE_DETAIL = "fast"
+
+
+def sprite_detail(cfg, warn=None):
+    """storage.sprite_detail, or "fast" when absent or unknown. Never raises: a
+    hand-edit that validate_config would have rejected must not stop a build.
+    `warn(msg)` is called once for a present-but-unknown value."""
+    storage = (cfg or {}).get("storage")
+    value = storage.get("sprite_detail") if isinstance(storage, dict) else None
+    if value is None:
+        return DEFAULT_SPRITE_DETAIL
+    if isinstance(value, str) and value in SPRITE_DETAILS:
+        return value
+    if warn:
+        warn(f"storage.sprite_detail={value!r} is not one of "
+             f"{', '.join(SPRITE_DETAILS)}; using {DEFAULT_SPRITE_DETAIL}")
+    return DEFAULT_SPRITE_DETAIL
+
+
+# A queued "remake every hover preview tonight" request: a small JSON file the
+# web app writes and the nightly maintenance step consumes.
+SPRITE_REDO_REQUEST = "sprite_redo.request"
+
+
+def sprite_redo_request_path(cfg) -> Path:
+    return cfg["storage"]["root"] / SPRITE_REDO_REQUEST
+
+
+def read_sprite_redo_request(cfg):
+    """{"queued": False} when no request file exists, else {"queued": True,
+    "requested_at": ISO text or None, "camera": name or None}. A file that
+    exists but cannot be parsed still counts as queued (for every camera)."""
+    path = sprite_redo_request_path(cfg)
+    if not path.is_file():
+        return {"queued": False}
+    requested_at = camera = None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            if isinstance(data.get("requested_at"), str):
+                requested_at = data["requested_at"]
+            if isinstance(data.get("camera"), str) and data["camera"]:
+                camera = data["camera"]
+    except (OSError, ValueError):
+        pass
+    return {"queued": True, "requested_at": requested_at, "camera": camera}
+
+
+def write_sprite_redo_request(cfg, camera=None, now=None):
+    """Queue the redo: tmp file + os.replace, so a reader never sees half of it."""
+    path = sprite_redo_request_path(cfg)
+    stamp = (now or datetime.now(timezone.utc)).replace(microsecond=0).isoformat()
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({"v": 1, "requested_at": stamp, "camera": camera}),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+
+
+def clear_sprite_redo_request(cfg):
+    sprite_redo_request_path(cfg).unlink(missing_ok=True)
+
+
 def read_build_status(cfg, stale_seconds=3 * 3600) -> dict:
     """Current video-build status, written by build_timelapse and read by the
     web UI (they share the data dir). Returns {"state": "idle"} if nothing has
@@ -770,6 +841,76 @@ def mp4_duration_seconds(path):
         _MP4_DURATION_CACHE.clear()
     _MP4_DURATION_CACHE[key] = value
     return value
+
+
+# --- Video sidecars (RL-19) ---------------------------------------------------
+# Files that live beside <name>.mp4 and share its life: a poster, a hover-scrub
+# sprite, and (daily/event clips only) the per-frame clock times. Longest suffix
+# first, so "<name>.sprite.jpg" is never read as a poster called "<name>.sprite".
+SIDECAR_SUFFIXES = (".sprite.jpg", ".frames.json", ".jpg")
+VIDEO_KIND_DIRS = ("daily", "yearly", "events")
+
+
+def sidecar_suffix(name):
+    """The sidecar suffix a file name ends with, or None."""
+    for suffix in SIDECAR_SUFFIXES:
+        if name.endswith(suffix) and len(name) > len(suffix):
+            return suffix
+    return None
+
+
+def sidecar_path(video_path, suffix):
+    video_path = Path(video_path)
+    return video_path.with_name(video_path.name[:-len(".mp4")] + suffix)
+
+
+def sidecar_paths(video_path):
+    return [sidecar_path(video_path, s) for s in SIDECAR_SUFFIXES]
+
+
+def remove_video_files(video_path):
+    """Delete a video and its sidecars. The mp4 goes first and its failure
+    propagates; a sidecar that cannot be removed is logged (the orphan sweep
+    retries it) and never blocks the delete. Returns the sidecars removed."""
+    video_path = Path(video_path)
+    video_path.unlink()
+    removed = []
+    for side in sidecar_paths(video_path):
+        try:
+            side.unlink()
+            removed.append(side)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logging.getLogger("timelapse").warning(
+                "could not remove sidecar %s (the orphan sweep will retry)", side.name)
+    return removed
+
+
+def sweep_orphan_sidecars(cfg):
+    """Remove sidecars whose mp4 is gone (a delete done by hand, a crash between
+    the two unlinks). Returns the number removed."""
+    root = videos_dir(cfg)
+    removed = 0
+    if not root.is_dir():
+        return 0
+    for kind in VIDEO_KIND_DIRS:
+        for kind_dir in root.glob(f"*/{kind}"):
+            if not kind_dir.is_dir() or kind_dir.is_symlink():
+                continue
+            for f in kind_dir.iterdir():
+                suffix = sidecar_suffix(f.name)
+                if suffix is None or not f.is_file() or f.is_symlink():
+                    continue
+                if (kind_dir / (f.name[:-len(suffix)] + ".mp4")).exists():
+                    continue
+                try:
+                    f.unlink()
+                    removed += 1
+                except OSError:
+                    logging.getLogger("timelapse").warning(
+                        "could not remove orphaned sidecar %s", f.name)
+    return removed
 
 
 def snapshots_dir(cfg) -> Path:
