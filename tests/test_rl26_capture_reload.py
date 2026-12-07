@@ -676,6 +676,23 @@ class SaveFeedback(WebEnv):
         self.assertIsNone(webapp.signature_key(None))
 
 
+class AccentAppliesOnSave(unittest.TestCase):
+    """The accent is stamped into <html data-accent> when the page is served,
+    so the save handler must switch it itself or the change needs a reload."""
+
+    def setUp(self):
+        self.js = (ROOT / "webapp/static/js/app.js").read_text(encoding="utf-8")
+
+    def test_save_applies_the_saved_accent_through_the_shared_mapping(self):
+        i = self.js.index("state.cfgSnapshot = M.snapshotConfig(state.configData);\n"
+                          "        applyAccent(")
+        self.assertGreater(i, self.js.index('saveBtn.onclick'))          # inside the save handler
+        self.assertIn('setAttribute("data-accent", M.resolveAccent(name))', self.js)
+
+    def test_hint_no_longer_says_next_page_load(self):
+        self.assertNotIn("applies on next page load", self.js)
+
+
 class MqttDeliberateDisconnect(unittest.TestCase):
     def pub(self, closing):
         pub = mqtt_publisher.Publisher.__new__(mqtt_publisher.Publisher)

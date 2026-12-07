@@ -72,8 +72,8 @@ dropdown, radio, or text field.
   `events_video.deflicker_by_tag` survive a save untouched even though
   there's no form control for them yet.
 - **Most changes apply without a restart.** The web app re-reads
-  `config.yaml` as soon as it changes (accent color shows on the next page
-  load). Capture checks the file every few seconds and switches to a saved
+  `config.yaml` as soon as it changes, and the Config page switches the
+  accent color the moment you save. Capture checks the file every few seconds and switches to a saved
   change by itself, keeping pending night builds and any active burst; a
   config it can't load or validate is logged and the previous one stays in
   force. Every video build reads the config when it starts, so encode,

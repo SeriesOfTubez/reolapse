@@ -1692,6 +1692,7 @@ function renderConfigForm(area) {
         const warns = data.warnings || [];
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
+        applyAccent(cfgGet("webapp.accent_color", null));
         if (warns.length) {
           msg.className = "cfg-msg error";
           msg.textContent = "Saved, but: " + warns.join(" ");
@@ -1715,6 +1716,13 @@ function renderConfigForm(area) {
     state.cfgSaving = false;
     updateCfgDirty();
   };
+
+  // The accent is the one setting the server stamps into the page when it
+  // serves it (<html data-accent>), so a save would otherwise show only after
+  // a reload. Same name mapping as the server (M.resolveAccent).
+  function applyAccent(name) {
+    document.documentElement.setAttribute("data-accent", M.resolveAccent(name));
+  }
 
   // Poll until capture reports the signature we just wrote (RL-26), or give up.
   // A newer save cancels an older poll.
@@ -2716,7 +2724,7 @@ function buildWebSection() {
   });
   sec.appendChild(fieldRow("Accent color", null, swatchGroup, true));
 
-  sec.appendChild(explain("Accent color applies on next page load after saving. Sign-in settings apply as soon "
+  sec.appendChild(explain("Accent color changes as soon as you save. Sign-in settings apply as soon "
     + "as you save (session length, to new sign-ins). Host, port, workers and threads need a web restart.", "cfg-gap"));
 
   return sec;
