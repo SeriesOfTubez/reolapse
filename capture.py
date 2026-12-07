@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import quote, quote_plus
 
 import requests
 import urllib3
@@ -240,6 +241,18 @@ def api_url(cam, host=None) -> str:
     return f"{scheme}://{host or cam['host']}/cgi-bin/api.cgi"
 
 
+def redact_password(text, password) -> str:
+    """A requests error's text embeds the request URL, and the camera API takes
+    the password as a query parameter, so it is in there: raw, or URL-encoded
+    (quote_plus is what requests uses for params). Replace every form."""
+    text = str(text)
+    if not password:
+        return text
+    for form in {password, quote_plus(password), quote(password, safe="")}:
+        text = text.replace(form, "***")
+    return text
+
+
 def ptz_at_home(cam, capture_cfg):
     """For cameras with a ptz_home config: is the camera at its home position?
 
@@ -263,7 +276,8 @@ def ptz_at_home(cam, capture_cfg):
         )
         pos = resp.json()[0]["value"]["PtzCurPos"]
     except Exception as exc:
-        log.warning("%s: PTZ position check failed (%s); keeping frame", cam["name"], exc)
+        log.warning("%s: PTZ position check failed (%s); keeping frame",
+                    cam["name"], redact_password(exc, cam.get("password")))
         return True
     tol = home.get("tolerance", 10)
     pan, tilt = pos.get("Ppos"), pos.get("Tpos")
@@ -447,7 +461,7 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
                 break
             except Exception as exc:
                 # requests errors embed the full URL, password included
-                msg = str(exc).replace(cam["password"], "***")
+                msg = redact_password(exc, cam.get("password"))
                 if attempt == 1:
                     log.warning("%s: snapshot failed (%s), retrying", cam["name"], msg)
                     time.sleep(2)

@@ -328,7 +328,9 @@ class FailClosed(Env):
             res = c.post("/api/auth", json={"passcode": PASSCODE})
             res2 = c.post("/api/auth", json={"passcode": PASSCODE})
         self.assertEqual((res.status_code, res2.status_code), (503, 503))
-        self.assertIn(str(bad_dir), res.get_json()["error"])
+        # RL-34: the path is in the log, never in the response.
+        self.assertNotIn(str(bad_dir), res.get_data(as_text=True))
+        self.assertIn(str(bad_dir), "\n".join(logs.output))
         self.assertEqual(len(logs.records), 1, "the same error must be logged once")
 
         forged = self.client_with_cookie(app, "forged-cookie-value")

@@ -216,6 +216,10 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 - The Forecast tab's API (`/api/forecast`, no login needed) no longer passes raw fetch errors to the browser. A failed Open-Meteo, NWS or location lookup used to quote the exception text, and a connection error includes the request URL with your latitude and longitude (a geocoding error, the ZIP). The page now gets a short reason ("timed out", "could not connect", "HTTP 503"); the full error is in the web service log. Found by CodeQL (py/stack-trace-exposure).
+- **Identifying a camera no longer sends its password back on a network error.** The Discover tab's **Identify** step returned the raw error, and a connection error's text includes the request URL, which carries the camera's username and password. It now says "could not identify the device; see the web service log", and the log gets only the error type.
+- Capture no longer writes a camera password to its log or the capture-miss record. Snapshot errors were already redacted, but only the password exactly as typed: the request URL holds it URL-encoded, so a password with `&`, `#`, `+`, `/` or a space got through. A failed PTZ home-position check logged the error unredacted.
+- Config-page errors no longer quote exception text or server file paths: saving the config, changing the passcode, deleting an event clip whose index update fails, a missing config file and an unavailable login-state database each return a fixed message, and the cause (with the path) goes to the web service log. Found by CodeQL (py/stack-trace-exposure).
+- The logs no longer show your location. Resolving `events.zip` and auto-detecting the timezone used to log the ZIP and the latitude/longitude, and a failed weather, timezone or ZIP lookup logged the request URL, which holds them. Those lines now give only the error type and HTTP status. Found by CodeQL (py/clear-text-logging-sensitive-data).
 - **The services no longer run as the account that installed them.** On
   systemd installs, capture, the web app and the nightly builds now run as a
   dedicated no-login `reolapse` user inside a systemd sandbox
