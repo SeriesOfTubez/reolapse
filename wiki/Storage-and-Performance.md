@@ -94,6 +94,52 @@ Note also that the percentage is computed the way `df` reports `Use%` —
 figure, so `used / total` would read ~95% on a filesystem an unprivileged
 writer could no longer write to at all.
 
+### Thumbnails
+
+Every video has two small images beside it, `<name>.jpg` (a poster, 640 px wide) and
+`<name>.sprite.jpg` (12 frames in a row, for the hover preview in the Videos gallery), and
+daily and event videos built since the gallery arrived also have `<name>.frames.json` (the
+clock time of each frame, for the player's clock readout and event spans). They are small
+(tens of KB) and are deleted with the video by every path, by retention too.
+
+The nightly daily build makes any poster or sprite that is missing, so an upgraded install
+fills in its old videos on the first night. To do it by hand (it waits for a running build
+like any other, and skips videos that already have them):
+
+```bash
+python build_timelapse.py thumbs                  # every camera
+python build_timelapse.py thumbs --camera front-yard
+```
+
+`.frames.json` is not made for old videos: the frames it describes are usually gone.
+
+#### Hover-preview detail and redo
+
+`storage.sprite_detail` (Config > Storage & retention > "Hover-preview detail") decides how the
+12-frame hover strip is read:
+
+| Value | What it does | Measured cost (2-core host) |
+|---|---|---|
+| `fast` (default) | reads only keyframes; a clip with fewer than 6 keyframes is decoded in full | about 4 s for a 250 s, 896 MB daily; about 30 min to make the previews of 311 videos |
+| `exact` | decodes every frame | about 2 min for that daily; a full redo can take hours |
+
+Posters are the same either way. The setting applies to videos built from now on. To remake
+the previews of videos that already exist with the current setting (the old preview stays until
+its replacement is made, and a failure keeps it). A redo also makes the poster of any video that
+has none, so the cards have pictures too; existing posters are kept:
+
+```bash
+python build_timelapse.py thumbs --redo                  # every camera
+python build_timelapse.py thumbs --redo --camera front-yard
+```
+
+The Config page has the same as two buttons: **Redo previews now** (starts it like a manual
+build, so it waits for nothing and is refused while another build runs) and **Redo tonight**
+(queues a `sprite_redo.request` file in the storage root; the nightly daily build runs the
+redo after its normal backfill and deletes the file only when the redo has run to the end).
+**Cancel** removes a queued request. A redo shows in the header build indicator ("12 of 311 ·
+front-yard") and is not recorded in the build history.
+
 ### Deleting a video by hand
 
 A **delete** button sits next to **download** in the player, for clearing out

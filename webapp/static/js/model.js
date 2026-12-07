@@ -458,30 +458,31 @@
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:709", "daily_video.crf": "build_timelapse.py:709",
-    "daily_video.deflicker_size": "build_timelapse.py:710",
-    "daily_video.max_height": "build_timelapse.py:711",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:463",
-    "daily_video.preset": "build_timelapse.py:713",
+    "daily_video.fps": "build_timelapse.py:1042", "daily_video.crf": "build_timelapse.py:1042",
+    "daily_video.deflicker_size": "build_timelapse.py:1043",
+    "daily_video.max_height": "build_timelapse.py:1044",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:793",
+    "daily_video.preset": "build_timelapse.py:1046",
     "daily_video.include_events": "common.py:381",
-    "daily_video.retention_days": "build_timelapse.py:742",
+    "daily_video.retention_days": "build_timelapse.py:1077",
     "cameras.*.include_events_in_daily": "common.py:379",
-    "yearly.fps": "build_timelapse.py:1103", "yearly.crf": "build_timelapse.py:1103",
-    "yearly.deflicker_size": "build_timelapse.py:1104", "yearly.preset": "build_timelapse.py:1107",
-    "yearly.min_days_before_render": "build_timelapse.py:1082",
-    "yearly.archive_frames_per_day": "build_timelapse.py:505",
-    "yearly.video_frames_per_day": "build_timelapse.py:543",
-    "yearly.video_window": "build_timelapse.py:542",
-    "yearly.retention_years": "build_timelapse.py:767",
-    "events_video.tags": "build_timelapse.py:983",
+    "yearly.fps": "build_timelapse.py:1440", "yearly.crf": "build_timelapse.py:1440",
+    "yearly.deflicker_size": "build_timelapse.py:1441", "yearly.preset": "build_timelapse.py:1444",
+    "yearly.min_days_before_render": "build_timelapse.py:1419",
+    "yearly.archive_frames_per_day": "build_timelapse.py:835",
+    "yearly.video_frames_per_day": "build_timelapse.py:873",
+    "yearly.video_window": "build_timelapse.py:872",
+    "yearly.retention_years": "build_timelapse.py:1102",
+    "events_video.tags": "build_timelapse.py:1318",
     "events_video.min_seconds": "common.py:405",
     "events_video.gap_minutes": "common.py:436",
-    "events_video.fps": "build_timelapse.py:1015", "events_video.crf": "build_timelapse.py:1015",
-    "events_video.deflicker_size": "build_timelapse.py:996",
-    "events_video.preset": "build_timelapse.py:1022",
-    "events_video.retention_days": "build_timelapse.py:790",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:247",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1181",
+    "events_video.fps": "build_timelapse.py:1350", "events_video.crf": "build_timelapse.py:1350",
+    "events_video.deflicker_size": "build_timelapse.py:1331",
+    "events_video.preset": "build_timelapse.py:1357",
+    "events_video.retention_days": "build_timelapse.py:1125",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:274",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:1527",
+    "storage.sprite_detail": "build_timelapse.py:1050",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -664,15 +665,13 @@
   // ---- Header navigation (D9, P3-6) -----------------------------------------
   const NAV_ITEMS = [
     {type: "home", label: "Home"},
-    {type: "daily", label: "Daily"},
-    {type: "yearly", label: "Yearly"},
-    {type: "events", label: "Events"},
+    {type: "videos", label: "Videos"},
     {type: "forecast", label: "Forecast"},
     {type: "storage", label: "Storage"},
     {type: "cameras", label: "Capture health"},
     {type: "config", label: "Config"},
   ];
-  const VIDEO_VIEWS = ["daily", "yearly", "events"];
+  const VIDEO_VIEWS = ["videos"];
   function isVideoView(type) { return VIDEO_VIEWS.includes(type); }
 
   // RL-31: does a video start playing by itself? Only a deliberate choice (a
@@ -1010,6 +1009,318 @@
     return `${tag} \u00b7 ${p.time || shortDate(p.date)}`;
   }
 
+
+  // ---- Videos gallery (RL-25) -----------------------------------------------
+  // Everything the Videos view decides without a page: the URL hash, the query
+  // it sends, how a page of results is laid out in month sections, the player's
+  // clock and event spans, and which video comes before or after another.
+  const VIDEO_TYPES = ["daily", "yearly", "events"];
+  const VIDEO_TYPE_FILTERS = ["all"].concat(VIDEO_TYPES);
+  const VIDEO_PAGE_SIZES = [24, 48, 96];
+  const DEFAULT_VIDEO_FILTERS = {type: "all", camera: "", tag: "", when: "newest", page: 1, per: 48};
+  const FULL_MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July",
+                            "August", "September", "October", "November", "December"];
+  const DAY_ABBR = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const NAME_RE = /^[A-Za-z0-9_-]+$/;
+  const TAG_RE = /^[a-z]+(?:-[a-z]+)*$/;
+  const LABEL_RE = /^[A-Za-z0-9_-]+$/;
+  const WHEN_RE = /^(?:newest|\d{4}|\d{4}-(?:0[1-9]|1[0-2]))$/;
+
+  // "#videos?type=daily&camera=front-yard&when=2026-11&page=2&v=front-yard/daily/2026-11-08"
+  // -> {filters, v}; null when the hash is not the Videos view. Anything that does
+  // not validate falls back to its default, never to a guess.
+  function parseVideosHash(hash) {
+    const m = /^#videos(?:\?(.*))?$/.exec(hash || "");
+    if (!m) return null;
+    const params = new URLSearchParams(m[1] || "");
+    const f = Object.assign({}, DEFAULT_VIDEO_FILTERS);
+    const type = params.get("type");
+    if (VIDEO_TYPE_FILTERS.includes(type)) f.type = type;
+    const camera = params.get("camera");
+    if (camera && NAME_RE.test(camera)) f.camera = camera;
+    const tag = params.get("tag");
+    if (tag && TAG_RE.test(tag)) f.tag = tag;
+    const when = params.get("when");
+    if (when && WHEN_RE.test(when)) f.when = when;
+    const page = Number(params.get("page"));
+    if (Number.isInteger(page) && page >= 1 && page <= 100000) f.page = page;
+    const per = Number(params.get("per"));
+    if (VIDEO_PAGE_SIZES.includes(per)) f.per = per;
+    return {filters: f, v: parseVideoKey(params.get("v"))};
+  }
+
+  // "front-yard/daily/2026-11-08" -> {camera, type, label}, or null.
+  function parseVideoKey(text) {
+    const parts = String(text || "").split("/");
+    if (parts.length !== 3) return null;
+    const [camera, type, label] = parts;
+    if (!NAME_RE.test(camera) || !VIDEO_TYPES.includes(type) || !LABEL_RE.test(label)) return null;
+    return {camera, type, label};
+  }
+  function videoKey(v) { return `${v.camera}/${v.type}/${v.label}`; }
+
+  // The inverse: only what differs from the defaults is written, so the plain
+  // gallery is just "#videos".
+  function videosHash(filters, v) {
+    const f = Object.assign({}, DEFAULT_VIDEO_FILTERS, filters || {});
+    const params = [];
+    for (const key of ["type", "camera", "tag", "when", "page", "per"]) {
+      if (f[key] !== DEFAULT_VIDEO_FILTERS[key] && f[key] !== "" && f[key] != null) {
+        params.push(`${key}=${encodeURIComponent(f[key])}`);
+      }
+    }
+    if (v && v.camera && v.type && v.label) params.push(`v=${videoKey(v)}`);
+    return "#videos" + (params.length ? "?" + params.join("&") : "");
+  }
+
+  // The retired view hashes (#daily, #yearly, #events) keep working as links.
+  function legacyVideosHash(hash) {
+    const m = /^#(daily|yearly|events)$/.exec(hash || "");
+    return m ? `#videos?type=${m[1]}` : null;
+  }
+
+  // The query string for GET /api/videos. Always carries type, page and per, so
+  // the server answers in its paged form.
+  function videosQuery(filters) {
+    const f = Object.assign({}, DEFAULT_VIDEO_FILTERS, filters || {});
+    const q = new URLSearchParams();
+    q.set("type", f.type);
+    if (f.camera) q.set("camera", f.camera);
+    if (f.tag) q.set("tag", f.tag);
+    q.set("when", f.when);
+    q.set("page", String(f.page));
+    q.set("per", String(f.per));
+    return q.toString();
+  }
+
+  // "Showing 1-48 of 207" (an en dash), or "No videos" for an empty result.
+  function showingLabel(total, page, per) {
+    if (!total) return "No videos";
+    const from = (page - 1) * per + 1;
+    return `Showing ${from}–${Math.min(total, page * per)} of ${total}`;
+  }
+
+  // Page buttons: always the first, the last and the neighbours of the current
+  // page; a gap shows as null.  [1, null, 4, 5, 6, null, 9]
+  function pageList(page, pages) {
+    const want = new Set([1, pages, page - 1, page, page + 1]);
+    const out = [];
+    let last = 0;
+    for (let n = 1; n <= pages; n++) {
+      if (!want.has(n)) continue;
+      if (n - last > 1) out.push(null);
+      out.push(n);
+      last = n;
+    }
+    return out;
+  }
+
+  function monthLabel(ym) {
+    const m = /^(\d{4})-(\d{2})$/.exec(ym || "");
+    return m ? `${FULL_MONTH_NAMES[parseInt(m[2], 10) - 1]} ${m[1]}` : String(ym || "");
+  }
+
+  // "Sun, Nov 8" for a card; a yearly video is just its year.
+  function cardDate(item) {
+    if (item.type === "yearly") return String(item.label);
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(item.date || item.label || "");
+    if (!m) return String(item.label);
+    const day = DAY_ABBR[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
+    return `${day}, ${MONTH_NAMES[+m[2] - 1]} ${+m[3]}`;
+  }
+
+  // "Sunday, 8 November 2026" for the player's title.
+  function longDate(item) {
+    if (item.type === "yearly") return String(item.label);
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(item.date || item.label || "");
+    if (!m) return String(item.label);
+    const names = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const day = names[new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])).getUTCDay()];
+    return `${day}, ${+m[3]} ${FULL_MONTH_NAMES[+m[2] - 1]} ${m[1]}`;
+  }
+
+  function tagTitle(tag) {
+    const name = String(tag || "").replace(/-/g, " ");
+    return name.charAt(0).toUpperCase() + name.slice(1);
+  }
+
+  // The line under an event card, from what events.jsonl recorded for the clip:
+  // "Storm · 17:35–17:45". Nothing for a video that is not an event clip;
+  // a clip the index has no entry for falls back to its tag, then its file name.
+  function cardTagLine(item) {
+    if (!item || item.type !== "events") return null;
+    const ev = item.event;
+    if (ev && ev.tag) {
+      const span = ev.start && ev.end ? ` · ${ev.start}–${ev.end}` : "";
+      return tagTitle(ev.tag) + span;
+    }
+    return item.tag ? tagTitle(item.tag) : formatEventLabel(item.label);
+  }
+
+  // The "When" select: Newest first, then each year (the whole year, then its
+  // months) with counts from the server's facets. The current choice is kept in
+  // the list even when nothing matches it any more.
+  function whenOptions(facets, current) {
+    const f = facets || {};
+    const groups = [{label: "", options: [{value: "newest", label: "Newest first"}]}];
+    const months = f.months || [];
+    const seen = new Set(["newest"]);
+    (f.years || []).forEach(y => {
+      const options = [{value: y.year, label: `All of ${y.year} \u00b7 ${y.count}`}];
+      seen.add(y.year);
+      months.filter(m => m.ym.slice(0, 4) === y.year).forEach(m => {
+        options.push({value: m.ym, label: `${FULL_MONTH_NAMES[parseInt(m.ym.slice(5), 10) - 1]} \u00b7 ${m.count}`});
+        seen.add(m.ym);
+      });
+      groups.push({label: y.year, options});
+    });
+    if (current && !seen.has(current)) {
+      groups.push({label: "", options: [{value: current, label: current.length === 4 ? current : monthLabel(current)}]});
+    }
+    return groups;
+  }
+
+  // Month sections for one page: real videos plus failed-build cards, newest
+  // first (a card with no video sits among the days around it). Returns
+  // [{ym, label, cards: [{kind: "video"|"failed", ...}]}].
+  function monthSections(items, failed) {
+    const cards = (items || []).map(v => ({kind: "video", date: v.date, camera: v.camera, item: v}))
+      .concat((failed || []).map(f => ({kind: "failed", date: f.date, camera: f.camera, failed: f})));
+    cards.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1
+      : a.camera < b.camera ? -1 : a.camera > b.camera ? 1 : 0));
+    const sections = [];
+    for (const card of cards) {
+      const ym = String(card.date).slice(0, 7);
+      let sec = sections[sections.length - 1];
+      if (!sec || sec.ym !== ym) {
+        sec = {ym, label: monthLabel(ym), cards: []};
+        sections.push(sec);
+      }
+      sec.cards.push(card);
+    }
+    return sections;
+  }
+
+  // Days of the year the yearly card counts against: all of a past year, the
+  // days elapsed so far for the current one.
+  function yearDays(year, today) {
+    const y = Number(year);
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    const total = leap ? 366 : 365;
+    const t = today || new Date();
+    if (y !== t.getFullYear()) return {total, through: total, partial: y > t.getFullYear()};
+    const start = Date.UTC(y, 0, 1);
+    const now = Date.UTC(t.getFullYear(), t.getMonth(), t.getDate());
+    return {total, through: Math.round((now - start) / 86400000) + 1, partial: true};
+  }
+
+  // Hover scrub: pointer position across the card (0..1) -> which of the
+  // sprite's 12 frames, and the CSS background-position (percent) that shows it.
+  const SPRITE_FRAMES = 12;
+  function spriteFrame(fraction, frames) {
+    const n = frames || SPRITE_FRAMES;
+    const f = Number.isFinite(fraction) ? Math.min(1, Math.max(0, fraction)) : 0;
+    return Math.min(n - 1, Math.floor(f * n));
+  }
+  function spritePosition(index, frames) {
+    const n = frames || SPRITE_FRAMES;
+    return n <= 1 ? 0 : Math.round((index / (n - 1)) * 10000) / 100;
+  }
+
+  // ---- Player: clock readout and event spans --------------------------------
+  // A <name>.frames.json holds {v: 1, times: [seconds since local midnight, one
+  // per frame, in video order]}. Anything else is treated as "no clock".
+  function validFrames(data) {
+    if (!data || data.v !== 1 || !Array.isArray(data.times) || !data.times.length) return null;
+    return data.times.every(t => Number.isInteger(t) && t >= 0) ? data.times : null;
+  }
+
+  // The frame on screen at `currentTime`: the video's frames are spread evenly over
+  // its length, so position / length picks the index. null when unknowable.
+  function frameIndexAt(count, currentTime, duration) {
+    if (!count || !(duration > 0) || !Number.isFinite(currentTime)) return null;
+    const i = Math.floor((Math.max(0, currentTime) / duration) * count);
+    return Math.min(count - 1, Math.max(0, i));
+  }
+
+  // "11:02" for a time in seconds since midnight (a night-mode clip's frames
+  // after midnight wrap round the clock).
+  function clockText(seconds) {
+    const s = ((Math.floor(seconds) % 86400) + 86400) % 86400;
+    return String(Math.floor(s / 3600)).padStart(2, "0") + ":" + String(Math.floor((s % 3600) / 60)).padStart(2, "0");
+  }
+
+  function clockAt(times, currentTime, duration) {
+    const i = frameIndexAt(times && times.length, currentTime, duration);
+    return i == null ? null : clockText(times[i]);
+  }
+
+  function hhmmSeconds(text) {
+    const m = /^(\d{1,2}):(\d{2})$/.exec(text || "");
+    return m ? +m[1] * 3600 + +m[2] * 60 : null;
+  }
+
+  // Where each event span sits on the timeline: {tag, left, width} as fractions
+  // of the video's length. A span is clamped to the first and last frame the
+  // video has; one that lies wholly outside that range is left out.
+  function eventBars(spans, times) {
+    const n = times ? times.length : 0;
+    if (!n) return [];
+    const out = [];
+    for (const span of spans || []) {
+      const start = hhmmSeconds(span.start), end = hhmmSeconds(span.end);
+      if (start == null || end == null || end < start) continue;
+      let first = -1, last = -1;
+      for (let i = 0; i < n; i++) {
+        if (times[i] >= start && first < 0) first = i;
+        if (times[i] <= end + 59) last = i;      // the span's last minute is inclusive
+      }
+      if (first < 0 || last < first) continue;
+      out.push({tag: span.tag, start: span.start, end: span.end,
+                left: first / n, width: (last - first + 1) / n});
+    }
+    return out;
+  }
+
+  // The (up to) `size` videos of the same camera and type around `current`, in
+  // date order, for the player's strip of nearby days. Near either end the window
+  // slides so it stays full.
+  function nearbyVideos(videos, current, size) {
+    const n = size || 7;
+    const same = (videos || []).filter(v => v.camera === current.camera && v.type === current.type)
+      .sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
+    const at = same.findIndex(v => v.label === current.label);
+    if (at < 0) return [];
+    let from = Math.max(0, at - Math.floor(n / 2));
+    from = Math.max(0, Math.min(from, same.length - n));
+    return same.slice(from, from + n);
+  }
+
+  // Walking the filtered list from the player. The list is newest first, so
+  // "older" is the next index; past either end of a page the walk continues on
+  // the neighbouring page ({index: "last"} = that page's last item). null at the
+  // very ends of the whole list.
+  function stepPlan(pos, dir) {
+    const older = dir === "older";
+    if (older) {
+      if (pos.index + 1 < pos.count) return {page: pos.page, index: pos.index + 1};
+      return pos.page < pos.pages ? {page: pos.page + 1, index: 0} : null;
+    }
+    if (pos.index > 0) return {page: pos.page, index: pos.index - 1};
+    return pos.page > 1 ? {page: pos.page - 1, index: "last"} : null;
+  }
+
+  // "0:42 · 412 MB · built Dec 6 00:12" for the player's meta line.
+  function playerMeta(item, frameCount, now) {
+    const parts = [];
+    if (item.duration_s != null) parts.push(lengthLabel(item.duration_s));
+    const n = frameCount || (item.event && item.event.frames) || null;
+    if (n) parts.push(`${n.toLocaleString("en-US")} frames`);
+    parts.push(`${item.size_mb} MB`);
+    if (item.built_at) parts.push("built " + builtLabel(parseWhen(item.built_at), now == null ? Date.now() : now));
+    return parts.join(" · ");
+  }
+
   return {
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
@@ -1031,5 +1342,10 @@
     formatEventLabel,
     presetCurrentValues, matchPresetIndex,
     MONTH_NAMES, groupByYearMonth, parseEventLabel,
+    VIDEO_TYPES, VIDEO_TYPE_FILTERS, VIDEO_PAGE_SIZES, DEFAULT_VIDEO_FILTERS, SPRITE_FRAMES,
+    parseVideosHash, parseVideoKey, videoKey, videosHash, legacyVideosHash, videosQuery,
+    showingLabel, pageList, whenOptions, monthLabel, cardDate, longDate, tagTitle, cardTagLine, monthSections,
+    yearDays, spriteFrame, spritePosition, validFrames, frameIndexAt, clockText, clockAt,
+    eventBars, nearbyVideos, stepPlan, playerMeta,
   };
 }));

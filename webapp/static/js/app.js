@@ -2,9 +2,9 @@
 // lives in model.js so `node --test` can exercise it; this file is the DOM.
 const M = window.ReoModel;
 
-let state = { videos: [], cameras: [], camera: null, type: "home", cfgConfirmSeq: 0,
-              lastVideoView: "daily", before: "home", want: null, current: null,
-              videosLoaded: false, autoplay: false, wantExplicit: false,
+let state = { videos: [], cameras: [], type: "home", cfgConfirmSeq: 0,
+              before: "home",
+              videosLoaded: false, autoplay: false,
               configSection: M.DEFAULT_SECTION, configCameraIndex: 0,
               cfgSnapshot: null };
 
@@ -223,13 +223,7 @@ async function load() {
   checkForUpdate();
   checkStorage();
 
-  // Keep the currently-selected camera across a refresh (e.g. the poll that
-  // fires when a nightly build finishes) instead of always snapping back to
-  // cameras[0] — only fall back when the current selection no longer exists
-  // (a genuinely new list, or the first load with none selected yet).
   state.cameras = data.cameras || [];
-  if (!state.cameras.includes(state.camera)) state.camera = state.cameras[0] || null;
-  mountCameraPicker();
   // Home draws before this list arrives (and again each time a build finishes):
   // update its video-driven panels in place instead of rebuilding the page.
   if (state.type === "home" && homeMounted()) homeVideosChanged();
@@ -282,40 +276,17 @@ function cameraPicker(opts) {
   return selectWrap(select, "cam-select" + (opts.rounded ? " is-rounded" : ""));
 }
 
-// (Re)builds the navbar's camera <select> from state.cameras/state.camera,
-// then syncs the rest of the nav to match (view-select value, disabled
-// state, active pills).
-function mountCameraPicker() {
-  const mount = document.getElementById("camera-picker");
-  if (!mount) return;
-  mount.innerHTML = "";
-  mount.appendChild(cameraPicker({
-    id: "camera-select",
-    ariaLabel: "Camera",
-    cameras: state.cameras,
-    selected: state.camera,
-    emptyLabel: "No cameras with videos yet",
-    rounded: true,
-    onSelect: value => { state.camera = value; refresh(); },
-  }));
-  syncNav();
-}
-
 // Keeps the header consistent with state.type: the one current view carries
-// aria-current, and the camera picker shows only on the three video views (the
-// other views never read state.camera).
+// aria-current.
 function syncNav() {
   document.querySelectorAll("#types a").forEach(a => {
     if (a.dataset.type === state.type) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
-  document.getElementById("camera-group").hidden = !M.isVideoView(state.type);
-  const camSelect = document.getElementById("camera-select");
-  if (camSelect) camSelect.disabled = !state.cameras.length;
 }
 
-// The main nav: plain links built from M.NAV_ITEMS (Daily, Yearly, Events, Forecast,
-// Storage, Capture health, Config).
+// The main nav: plain links built from M.NAV_ITEMS (Home, Videos, Forecast, Storage,
+// Capture health, Config).
 function buildNav() {
   document.getElementById("types").replaceChildren(...M.NAV_ITEMS.map(item =>
     h("a", {href: "#", "data-type": item.type, text: item.label})));
@@ -336,11 +307,17 @@ async function confirmDiscardConfig(what, trigger) {
   });
 }
 
-// The URL records which Config section is open (#config/capture), so Back and
-// links work. Every in-page navigation goes through refresh(), which keeps the
-// hash in step; a hash typed or followed by the user comes back through the
-// hashchange listener below.
-function syncHash() {
+// The URL records which Config section is open (#config/capture) or the Videos
+// view's filters and open video (#videos?type=daily&camera=x&v=x/daily/2026-11-08),
+// so Back and links work. Every in-page navigation goes through refresh(), which
+// keeps the hash in step; a hash typed or followed by the user comes back through
+// the hashchange listener below. opts.replace rewrites the current entry instead of
+// adding one (the player opening, stepping and closing never fill the history).
+function syncHash(opts) {
+  const write = url => {
+    if (opts && opts.replace) history.replaceState(null, "", url);
+    else history.pushState(null, "", url);
+  };
   const inConfigHash = M.sectionFromHash(location.hash) != null;
   if (state.type === "config") {
     if (location.hash !== M.hashForSection(state.configSection)) {
@@ -348,12 +325,20 @@ function syncHash() {
       if (inConfigHash) history.replaceState(null, "", url);   // e.g. #config/typo
       else history.pushState(null, "", url);
     }
-  } else if (inConfigHash) {
+  } else if (state.type === "videos") {
+    const url = M.videosHash(G.filters, G.player && G.player.key);
+    if (location.hash !== url) write(url);
+  } else if (inConfigHash || M.parseVideosHash(location.hash)) {
     history.pushState(null, "", location.pathname + location.search);
   }
 }
 
 window.addEventListener("hashchange", async () => {
+  // The retired #daily / #yearly / #events hashes still work as links.
+  const legacy = M.legacyVideosHash(location.hash);
+  if (legacy) history.replaceState(null, "", legacy);
+  const videosHash = M.parseVideosHash(location.hash);
+  if (videosHash) { applyVideosHash(videosHash); return; }
   const section = M.sectionFromHash(location.hash);
   if (section) {
     state.configSection = section;
@@ -370,6 +355,12 @@ window.addEventListener("hashchange", async () => {
     return;
   }
   // Back past the Config entry, or the hash was cleared.
+  if (state.type === "videos") {
+    state.type = "home";
+    syncNav();
+    refresh();
+    return;
+  }
   if (state.type === "config") {
     if (!await confirmDiscardConfig("Leave Config")) {
       history.pushState(null, "", M.hashForSection(state.configSection));
@@ -388,17 +379,18 @@ function refresh(opts) {
     document.getElementById("cfg-footer").classList.remove("visible");
     state.cfgSnapshot = null;   // no Config page, no unsaved edits to guard
   }
-  // The sidebar holds the video list on the video views and the section menu on
-  // Config (renderConfigForm unhides it once the form exists); elsewhere it was
-  // an empty 260px column.
-  sidebar.hidden = !M.isVideoView(state.type);
+  // The sidebar holds the section menu on Config only (renderConfigForm unhides it
+  // once the form exists); elsewhere it would be an empty 260px column.
+  sidebar.hidden = true;
   sidebar.classList.toggle("is-config", state.type === "config");
+  document.getElementById("player-area").classList.toggle("is-gallery", M.isVideoView(state.type));
+  if (!M.isVideoView(state.type)) closePlayer({fromHash: true});
   if (state.type === "home") renderHome();
   else if (state.type === "storage") renderStorage();
   else if (state.type === "cameras") renderAvailability();
   else if (state.type === "forecast") renderForecast();
   else if (state.type === "config") renderConfig();
-  else renderList(opts);
+  else renderVideos(opts);
 }
 
 document.getElementById("types").addEventListener("click", async e => {
@@ -409,7 +401,6 @@ document.getElementById("types").addEventListener("click", async e => {
   if (!await confirmDiscardConfig(type === "config" ? "Reload Config" : "Leave Config", link)) return;
   if (type === "config" && state.type !== "config") state.before = state.type;
   state.type = type;
-  if (M.isVideoView(type)) state.lastVideoView = type;
   syncNav();
   refresh();
 });
@@ -557,208 +548,577 @@ function checkForUpdate() {
 
 const MONTH_NAMES = M.MONTH_NAMES;
 
-function makeVidItem(v) {
-  const parsed = v.type === "events" ? M.parseEventLabel(v.label) : null;
-  const iconName = parsed ? M.tagIconName(parsed.tag) : null;
-  const shown = (parsed && M.formatEventLabel(v.label)) || v.label;
-  const div = h("div", {class: "vid-item", title: v.label + ".mp4"},
-    h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: shown})),
-    h("span", {class: "size", text: `${v.size_mb} MB`}));
-  div.onclick = () => play(v, div, {explicit: true});   // a click is always a choice to play
-  div.dataset.label = v.label;
-  return div;
+// --- Videos gallery (RL-25) ----------------------------------------------------
+// One view replaces Daily / Yearly / Events. The server pages and filters
+// (GET /api/videos?type=&camera=&tag=&when=&page=&per=), the URL hash carries the
+// filters and the open video, and a card click opens the player dialog. Every
+// string from the server (camera names, labels, tags, reasons) goes through h()
+// or textContent; the only dynamic styles are set through the CSSOM.
+const G = {
+  filters: Object.assign({}, M.DEFAULT_VIDEO_FILTERS),
+  data: null,          // the last paged answer
+  gen: 0,              // the newest request wins
+  want: null,          // {key: {camera, type, label}, play} to open once the page is up
+  player: null,        // {key} while the player is open
+};
+
+// The player's own moving parts; PLAYER.gen invalidates a stale fetch or frame loop.
+const PLAYER = {gen: 0, raf: 0, times: null, item: null, trigger: null, busy: false, pushed: null};
+
+const TYPE_NAMES = {daily: "Daily", yearly: "Yearly", events: "Event"};
+
+function typeChip(item) {
+  const tag = item.type === "events" ? item.tag : null;
+  const name = tag ? M.tagIconName(tag) : null;
+  return h("span", {class: "type-chip vc-chip"}, name ? icon(name) : null,
+    h("span", {text: tag ? M.tagTitle(tag) : TYPE_NAMES[item.type] || item.type}));
 }
 
-// opts.keep: this is a refresh of the list (a build just finished), not an
-// opening. If the video being watched is still in it, leave the player alone
-// (no restart, no jump to the newest) and only redraw the list around it.
-function renderList(opts) {
-  const list = state.videos.filter(v => v.camera === state.camera && v.type === state.type);
-  const box = document.getElementById("sidebar");
-  box.innerHTML = "";
-  let firstEl = null;
-  // A video the Home page asked for (a Play link): select it instead of the newest.
-  const want = state.want;
-  const wantExplicit = state.wantExplicit;
-  state.want = null;
-  state.wantExplicit = false;
+function sameVideo(a, b) {
+  return !!a && !!b && a.camera === b.camera && a.type === b.type && a.label === b.label;
+}
 
-  // Daily/event labels start with YYYY-MM-DD, so they group naturally by
-  // year and month. Yearly labels are just a year - nothing to group.
-  if (state.type === "yearly") {
-    list.forEach(v => {
-      const el = makeVidItem(v);
-      firstEl = firstEl || el;
-      box.appendChild(el);
-    });
+// A CSS url() for a path that came from a file name: quote-safe.
+function cssUrl(path) {
+  return `url("${encodeURI(path).replace(/[()'"\\]/g, c => "%" + c.charCodeAt(0).toString(16))}")`;
+}
+
+function makeVideoCard(item) {
+  const poster = h("span", {class: "vc-poster" + (item.poster ? "" : " is-empty")});
+  if (item.poster) {
+    poster.append(h("img", {src: item.poster, alt: "", loading: "lazy", decoding: "async"}));
   } else {
-    const now = new Date();
-    const curYear = String(now.getFullYear());
-    const curMonth = String(now.getMonth() + 1).padStart(2, "0");
-    const summary = (label, count) => h("summary", null,
-      h("span", {class: "group-label", text: label}),
-      h("span", {class: "group-count", text: String(count)}));
+    poster.append(icon("camera"));
+  }
+  const sprite = h("span", {class: "vc-sprite", "aria-hidden": "true"});
+  poster.append(sprite, typeChip(item),
+    item.duration_s != null ? h("span", {class: "vc-dur mono", text: M.lengthLabel(item.duration_s)}) : null);
 
-    M.groupByYearMonth(list).forEach(group => {
-      const yearEl = h("details", {class: "year-group"}, summary(group.year, group.count));
-      yearEl.open = group.year === curYear;
-      group.months.forEach(mo => {
-        const monthEl = h("details", {class: "month-group"}, summary(mo.name, mo.videos.length));
-        monthEl.open = group.year === curYear && mo.month === curMonth;
-        mo.videos.forEach(v => {
-          const el = makeVidItem(v);
-          firstEl = firstEl || el;
-          monthEl.appendChild(el);
-        });
-        yearEl.appendChild(monthEl);
-      });
-      box.appendChild(yearEl);
+  // Hover scrub: pointer devices only; the pointer's position across the card picks
+  // one of the sprite's 12 frames. Touch never scrubs, and the poster comes back
+  // when the pointer leaves.
+  if (item.sprite) {
+    poster.addEventListener("pointermove", e => {
+      if (e.pointerType === "touch") return;
+      const r = poster.getBoundingClientRect();
+      if (!r.width) return;
+      if (!sprite.dataset.ready) {
+        sprite.dataset.ready = "1";
+        sprite.style.backgroundImage = cssUrl(item.sprite);
+      }
+      const frame = M.spriteFrame((e.clientX - r.left) / r.width, M.SPRITE_FRAMES);
+      sprite.style.backgroundPosition = `${M.spritePosition(frame, M.SPRITE_FRAMES)}% 0`;
+      sprite.classList.add("is-on");
     });
+    poster.addEventListener("pointerleave", () => sprite.classList.remove("is-on"));
   }
 
-  const cur = state.current;
-  // Kept only while the file is the same one: a rebuild of the video being
-  // watched replaces it under the player, whose next range request would read
-  // the new file at the old offsets. A changed entry opens normally instead.
-  const same = cur && list.find(v => v.label === cur.label);
-  const stillThere = cur && cur.camera === state.camera && cur.type === state.type
-    && same && same.built_at === cur.built_at && same.size_mb === cur.size_mb;
-  const keepEl = opts && opts.keep && !want && stillThere && document.querySelector("#player-area video")
-    && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === cur.label);
-  if (keepEl) {
-    keepEl.classList.add("active");
-    for (let d = keepEl.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+  const tagLine = M.cardTagLine(item);
+  const card = h("button", {type: "button", class: "vcard",
+                            title: `${item.label}.mp4`,
+                            "aria-label": `${item.camera} ${M.cardDate(item)}${tagLine ? ", " + tagLine : ""}`},
+    poster,
+    h("span", {class: "vc-body"},
+      h("span", {class: "vc-row"},
+        h("span", {class: "vc-date", text: M.cardDate(item)}),
+        h("span", {class: "vc-size", text: `${item.size_mb} MB`})),
+      h("span", {class: "vc-cam mono", text: item.camera}),
+      tagLine ? h("span", {class: "vc-tag", text: tagLine}) : null));
+  card.onclick = () => openPlayer(item, {trigger: card, play: true});
+  return card;
+}
+
+// "2026 so far" with a neutral progress bar, "340 of 365 days" (days that have an
+// archived frame). Past years read "2025" and "of 365 days".
+function makeYearlyCard(item) {
+  const card = makeVideoCard(item);
+  const days = M.yearDays(item.label, new Date());
+  const got = Math.min(item.days_archived || 0, days.through);
+  const body = card.querySelector(".vc-body");
+  const bar = h("span", {class: "vc-progress", role: "img",
+                         "aria-label": `${got} of ${days.through} days archived`},
+    h("span", {class: "vc-progress-fill"}));
+  bar.firstChild.style.width = days.through ? `${Math.round(100 * got / days.through)}%` : "0%";
+  const dateEl = body.querySelector(".vc-date");
+  dateEl.textContent = days.partial && Number(item.label) === new Date().getFullYear()
+    ? `${item.label} so far` : String(item.label);
+  body.append(bar, h("span", {class: "vc-tag", text: `${got} of ${days.through} days`}));
+  return card;
+}
+
+// A build that failed and left no video: a card in its month, with the way back
+// into the failure dialog (and its Rebuild).
+function makeFailedCard(c) {
+  const card = h("button", {type: "button", class: "vcard is-failed",
+                            "aria-label": `${c.camera} ${M.cardDate({type: c.type, label: c.label, date: c.date})}, no video, build failed`},
+    h("span", {class: "vc-poster is-empty"},
+      h("span", {class: "vc-fail-text", text: "No video \u00b7 Build failed"})),
+    h("span", {class: "vc-body"},
+      h("span", {class: "vc-row"},
+        h("span", {class: "vc-date", text: M.cardDate({type: c.type, label: c.label, date: c.date})}),
+        h("span", {class: "type-chip is-danger", text: "Failed"})),
+      h("span", {class: "vc-cam mono", text: c.camera}),
+      c.reason ? h("span", {class: "vc-tag", text: c.reason}) : null));
+  card.onclick = () => showBuildFailure({
+    kind: c.kind, label: c.label, camera: c.camera, ok: false,
+    reason: c.reason, finished_at: c.finished_at}, {trigger: card, dated: true});
+  return card;
+}
+
+function gallerySkeleton() {
+  const cards = [];
+  for (let i = 0; i < 8; i++) {
+    cards.push(h("div", {class: "vcard is-skeleton", "aria-hidden": "true"},
+      skel("skel-frame"), skel("skel-line"), skel("skel-line")));
+  }
+  return h("div", {class: "gallery", "aria-busy": "true"},
+    h("div", {class: "vg-grid"}, ...cards));
+}
+
+// setFilters: a change of filter goes in the history (Back undoes it) and
+// returns to page 1 unless the change is the page itself.
+function setFilters(patch) {
+  G.filters = Object.assign({}, G.filters, {page: 1}, patch);
+  syncHash();
+  renderVideos();
+}
+
+function selectOf(label, options, value, onChange) {
+  const sel = h("select", {"aria-label": label});
+  options.forEach(group => {
+    const parent = group.label ? h("optgroup", {label: group.label}) : sel;
+    group.options.forEach(o => parent.append(h("option", {value: o.value, text: o.label})));
+    if (group.label) sel.append(parent);
+  });
+  sel.value = value;
+  if (sel.value !== value) sel.selectedIndex = 0;
+  sel.onchange = () => onChange(sel.value);
+  return selectWrap(sel, "vf-select");
+}
+
+function filterBar(data) {
+  const f = G.filters;
+  const seg = h("div", {class: "buttons has-addons vf-seg", role: "group", "aria-label": "Video type"},
+    ...M.VIDEO_TYPE_FILTERS.map(t => {
+      const b = h("button", {type: "button", class: "button is-small vf-type" + (f.type === t ? " is-selected" : ""),
+                             "aria-pressed": f.type === t ? "true" : "false",
+                             text: t === "all" ? "All" : t[0].toUpperCase() + t.slice(1)});
+      b.onclick = () => { if (f.type !== t) setFilters({type: t, tag: t === "events" || t === "all" ? f.tag : ""}); };
+      return b;
+    }));
+  const cams = data.facets.cameras;
+  const camSel = selectOf("Camera", [{options: [{value: "", label: "All cameras"}]
+      .concat((cams.includes(f.camera) || !f.camera ? cams : cams.concat(f.camera))
+        .map(c => ({value: c, label: c})))}], f.camera, v => setFilters({camera: v}));
+  const tags = data.facets.tags;
+  const tagSel = selectOf("Tag", [{options: [{value: "", label: "All tags"}]
+      .concat((tags.includes(f.tag) || !f.tag ? tags : tags.concat(f.tag))
+        .map(t => ({value: t, label: M.tagTitle(t)})))}], f.tag, v => setFilters({tag: v}));
+  const whenSel = selectOf("When", M.whenOptions(data.facets, f.when), f.when, v => setFilters({when: v}));
+  const dirty = f.type !== "all" || f.camera || f.tag || f.when !== "newest";
+  const reset = dirty ? h("button", {type: "button", class: "button is-small is-text", text: "Reset"}) : null;
+  if (reset) reset.onclick = () => setFilters({type: "all", camera: "", tag: "", when: "newest"});
+  return h("div", {class: "vf-bar"}, seg, camSel, tagSel, whenSel, reset);
+}
+
+function pager(data) {
+  const per = selectOf("Videos per page", [{options: M.VIDEO_PAGE_SIZES.map(n => ({value: String(n), label: String(n)}))}],
+    String(data.per), v => setFilters({per: Number(v)}));
+  const go = n => { setFilters({page: n}); document.getElementById("player-area").scrollTop = 0; };
+  const nums = M.pageList(data.page, data.pages).map(n => {
+    if (n == null) return h("span", {class: "vp-gap", "aria-hidden": "true", text: "\u2026"});
+    const b = h("button", {type: "button", class: "button is-small vp-num" + (n === data.page ? " is-selected" : ""),
+                           text: String(n), "aria-label": `Page ${n}`});
+    if (n === data.page) b.setAttribute("aria-current", "page");
+    b.onclick = () => { if (n !== data.page) go(n); };
+    return b;
+  });
+  const prev = h("button", {type: "button", class: "button is-small", text: "Previous", disabled: data.page <= 1});
+  const next = h("button", {type: "button", class: "button is-small", text: "Next", disabled: data.page >= data.pages});
+  prev.onclick = () => go(data.page - 1);
+  next.onclick = () => go(data.page + 1);
+  return h("nav", {class: "vp", "aria-label": "Pages"},
+    h("span", {class: "vp-showing", text: M.showingLabel(data.total, data.page, data.per)}),
+    data.pages > 1 ? h("span", {class: "vp-pages"}, prev, ...nums, next) : null,
+    h("label", {class: "vp-per"}, h("span", {text: "Per page"}), per));
+}
+
+function paintGallery(scrollTop) {
+  const data = G.data;
+  const area = document.getElementById("player-area");
+  const f = G.filters;
+  const yearlyMode = f.type === "yearly";
+  const nothing = !data.total && !(data.yearly || []).length && !(data.failed || []).length;
+  const wrap = h("div", {class: "gallery"}, filterBar(data));
+
+  if (nothing) {
+    const none = !state.videos.length;
+    wrap.append(h("div", {id: "empty"},
+      none ? "No videos yet." : "No videos match these filters.",
+      h("br"),
+      none ? ["Run ", h("code", {text: "build_timelapse.py"}), " to create some."] : null));
+  } else {
+    if (!yearlyMode && data.page === 1 && (data.yearly || []).length) {
+      wrap.append(h("section", {class: "vg-section"},
+        h("h2", {class: "vg-head"}, h("span", {text: "Yearly"})),
+        h("div", {class: "vg-grid"}, ...data.yearly.map(makeYearlyCard))));
+    }
+    if (yearlyMode) {
+      wrap.append(h("div", {class: "vg-grid"}, ...data.items.map(makeYearlyCard)));
+    } else {
+      M.monthSections(data.items, data.failed).forEach(sec => {
+        wrap.append(h("section", {class: "vg-section"},
+          h("h2", {class: "vg-head"}, h("span", {text: sec.label}),
+            h("span", {class: "vg-count", text: String(sec.cards.length)})),
+          h("div", {class: "vg-grid"}, ...sec.cards.map(c =>
+            c.kind === "failed" ? makeFailedCard(c.failed) : makeVideoCard(c.item)))));
+      });
+    }
+    wrap.append(pager(data));
+  }
+  area.replaceChildren(wrap);
+  area.scrollTop = scrollTop || 0;
+}
+
+async function fetchGallery(filters) {
+  const res = await fetch("/api/videos?" + M.videosQuery(filters));
+  if (!res.ok) throw new Error("HTTP " + res.status);
+  return res.json();
+}
+
+// opts.keep: a refresh (a build just finished, a video was deleted): redraw the
+// gallery in place and leave an open player alone.
+async function renderVideos(opts) {
+  const area = document.getElementById("player-area");
+  const keep = !!(opts && opts.keep) && !!G.data;
+  const gen = ++G.gen;
+  if (!keep) area.replaceChildren(gallerySkeleton());
+  let data;
+  try {
+    data = await fetchGallery(G.filters);
+  } catch (e) {
+    if (gen !== G.gen || state.type !== "videos") return;
+    const retry = h("button", {type: "button", class: "button is-small", text: "Retry"});
+    retry.onclick = () => renderVideos();
+    area.replaceChildren(h("div", {id: "empty"}, "Couldn't load the videos.", h("br"), retry));
     return;
   }
-
-  if (list.length) {
-    let pick = list[0], pickEl = firstEl, explicit = false;
-    // A refresh after the watched video was rebuilt: reopen that video (paused
-    // unless autoplay is on), not the newest.
-    const rebuiltEl = opts && opts.keep && !want && same && cur.camera === state.camera
-      && cur.type === state.type && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === cur.label);
-    if (rebuiltEl) {
-      pick = same;
-      pickEl = rebuiltEl;
-      for (let d = rebuiltEl.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
-    }
-    if (want) {
-      const found = list.find(v => v.label === want);
-      const el = found && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === want);
-      if (found && el) {
-        pick = found;
-        pickEl = el;
-        explicit = wantExplicit;
-        // Its month and year may be folded shut.
-        for (let d = el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
-      }
-    }
-    // No label asked for (Home's Yearly card): the newest, still a deliberate choice.
-    if (!want && wantExplicit) explicit = true;
-    play(pick, pickEl, {explicit});
-    if (pickEl && want && pick.label === want) pickEl.scrollIntoView({block: "nearest"});
-  } else {
-    const area = document.getElementById("player-area");
-    area.innerHTML = "";
-    area.appendChild(h("div", {id: "empty"},
-      `No ${state.type} videos yet${state.camera ? " for " + state.camera : ""}.`,
-      h("br"), "Run ", h("code", {text: "build_timelapse.py"}), " to create some."));
-    state.current = null;
+  if (gen !== G.gen || state.type !== "videos") return;
+  // The server clamps a page past the end; the URL follows it.
+  const clamped = data.page !== G.filters.page || data.per !== G.filters.per;
+  G.filters.page = data.page;
+  G.filters.per = data.per;
+  G.data = data;
+  paintGallery(keep ? area.scrollTop : 0);
+  if (clamped) syncHash({replace: true});
+  // A linked video is looked up in the full list, so wait for it (load() redraws
+  // the gallery once it arrives).
+  if (G.want && state.videosLoaded) {
+    const want = G.want;
+    G.want = null;
+    const found = state.videos.find(v => sameVideo(v, want.key));
+    if (found) openPlayer(found, {play: want.play, replace: true});
   }
 }
 
-// opts.explicit: the person chose this video (list click, Home Play/card link).
-// Otherwise it is just the one a view opened with: it loads paused (first frame
-// and length only) unless the autoplay setting is on.
-function play(v, itemEl, opts) {
-  const playNow = M.shouldAutoplay({explicit: !!(opts && opts.explicit), setting: state.autoplay});
-  state.current = v;
-  document.querySelectorAll(".vid-item").forEach(el => el.classList.remove("active"));
-  if (itemEl) itemEl.classList.add("active");
-  const area = document.getElementById("player-area");
+// --- The player dialog ---------------------------------------------------------
+function playerDialog() { return document.getElementById("player-dialog"); }
 
-  const video = h("video", {controls: true, muted: true, autoplay: playNow,
-                            preload: playNow ? "auto" : "metadata"});
-  video.muted = true;   // the attribute alone doesn't always satisfy autoplay policy
-  video.src = v.url;
-  // Playback speed: a Bulma addon group, the current speed marked is-selected.
+function playerPosition() {
+  const d = G.data;
+  const item = PLAYER.item;
+  if (!d || !item) return null;
+  const index = d.items.findIndex(v => sameVideo(v, item));
+  return index < 0 ? null : {index, count: d.items.length, page: d.page, pages: d.pages};
+}
+
+// opts: trigger (the card, for the grow-from and focus-back), play (start at once;
+// a click is a choice, a followed link is not), replace (the hash is rewritten, not
+// pushed: stepping and opening never fill the history).
+function openPlayer(item, opts) {
+  opts = opts || {};
+  const dlg = playerDialog();
+  const gen = ++PLAYER.gen;
+  cancelAnimationFrame(PLAYER.raf);
+  PLAYER.item = item;
+  PLAYER.times = null;
+  if (opts.trigger) PLAYER.trigger = opts.trigger;
+  G.player = {key: {camera: item.camera, type: item.type, label: item.label}};
+
+  const video = h("video", {controls: true, muted: true, playsinline: true, preload: "metadata",
+                            poster: item.poster || null});
+  video.muted = true;
+  video.src = item.url;
+  // Metadata only until someone presses play; then let it buffer.
+  video.addEventListener("play", () => { video.preload = "auto"; }, {once: true});
+
+  const clock = h("span", {class: "player-clock mono", hidden: true, "aria-live": "off"});
+  const stage = h("div", {class: "player-stage"}, video, clock);
+  const spansBox = h("div", {class: "player-spans", hidden: true});
+  const meta = h("p", {class: "player-meta", text: M.playerMeta(item, null)});
+
+  const kind = item.type === "events" ? (item.tag ? M.tagTitle(item.tag) : "Event") : TYPE_NAMES[item.type];
+  const closeBtn = h("button", {type: "button", class: "delete", "aria-label": "Close"});
+  closeBtn.onclick = () => closePlayer();
+  const head = h("div", {class: "player-head"},
+    h("h2", {id: "player-title", class: "dialog-title player-title"},
+      h("span", {class: "mono", text: item.camera}), ` \u00b7 ${kind} \u00b7 ${M.longDate(item)}`),
+    closeBtn);
+
   const speedBtns = [0.5, 1, 2, 4].map(s => {
     const b = h("button", {type: "button", class: "button is-small speed" + (s === 1 ? " is-selected" : ""),
                            "aria-pressed": s === 1 ? "true" : "false", text: `${s}\u00d7`});
-    b.dataset.speed = String(s);
-    return b;
-  });
-  const dl = h("a", {class: "button is-small dl", download: true, text: "Download"});
-  dl.href = v.url;
-  // Daily videos carry their date as the label and yearly videos their year,
-  // which is exactly what each build takes. Event videos are built per tag
-  // span, so they get no button rather than a misleading one.
-  const rebuildTitle = {daily: "Re-encode this day from the frames still on disk",
-                        yearly: "Re-encode this year from its archived frames"}[v.type];
-  const rebuildBtn = rebuildTitle
-    ? h("button", {type: "button", class: "button is-small rebuild", title: rebuildTitle, text: "Rebuild"}) : null;
-  const delBtn = h("button", {type: "button", class: "button is-small is-danger is-outlined del",
-                              title: "Delete this video from disk", text: "Delete"});
-
-  const nice = (v.type === "events" && M.formatEventLabel(v.label)) || v.label;
-  const controls = h("div", {id: "controls"},
-    h("span", {class: "ctl-label", title: v.label + ".mp4", text: `${v.camera} \u00b7 ${nice}`}),
-    h("span", {class: "ctl-size", text: `${v.size_mb} MB`}),
-    h("div", {class: "buttons has-addons ctl-speed", role: "group", "aria-label": "Playback speed"}, speedBtns),
-    h("div", {class: "buttons ctl-actions"}, dl, rebuildBtn),
-    h("span", {class: "ctl-sep", "aria-hidden": "true"}),
-    delBtn);
-  area.innerHTML = "";
-  area.appendChild(h("div", {class: "video-wrap"}, video, controls));
-  if (playNow) {
-    const started = video.play();
-    if (started && started.catch) started.catch(() => {});   // policy refusal: the controls are there
-  }
-
-  speedBtns.forEach(b => {
     b.onclick = () => {
-      video.playbackRate = parseFloat(b.dataset.speed);
+      video.playbackRate = s;
       speedBtns.forEach(x => { x.classList.remove("is-selected"); x.setAttribute("aria-pressed", "false"); });
       b.classList.add("is-selected");
       b.setAttribute("aria-pressed", "true");
     };
+    return b;
   });
+  const dl = h("a", {class: "button is-small is-primary dl", download: true, text: "Download"});
+  dl.href = item.url;
+  const rebuildTitle = {daily: "Re-encode this day from the frames still on disk",
+                        yearly: "Re-encode this year from its archived frames"}[item.type];
+  const rebuildBtn = rebuildTitle
+    ? h("button", {type: "button", class: "button is-small rebuild", title: rebuildTitle, text: "Rebuild"}) : null;
+  const delBtn = h("button", {type: "button", class: "button is-small is-danger is-outlined del",
+                              title: "Delete this video from disk", text: "Delete"});
+  const controls = h("div", {class: "player-controls"},
+    h("div", {class: "buttons has-addons ctl-speed", role: "group", "aria-label": "Playback speed"}, speedBtns),
+    h("div", {class: "buttons ctl-actions"}, dl, rebuildBtn, delBtn));
+
+  const pos = playerPosition();
+  const olderPlan = pos && M.stepPlan(pos, "older");
+  const newerPlan = pos && M.stepPlan(pos, "newer");
+  const earlier = h("button", {type: "button", class: "button is-small pl-step", text: "\u2190 Earlier",
+                               title: "Earlier video (left arrow)", disabled: !olderPlan});
+  const later = h("button", {type: "button", class: "button is-small pl-step", text: "Later \u2192",
+                             title: "Later video (right arrow)", disabled: !newerPlan});
+  earlier.onclick = () => stepPlayer("older");
+  later.onclick = () => stepPlayer("newer");
+  const nearby = M.nearbyVideos(state.videos, item, 7);
+  const strip = nearby.length > 1 ? h("div", {class: "player-strip", role: "group", "aria-label": "Nearby videos"},
+    ...nearby.map(v => {
+      const cur = sameVideo(v, item);
+      const b = h("button", {type: "button", class: "ps-item" + (cur ? " is-current" : ""),
+                             title: `${v.label}`, "aria-label": `${M.cardDate(v)}`},
+        v.poster ? h("img", {src: v.poster, alt: "", loading: "lazy"}) : h("span", {class: "ps-blank"}),
+        h("span", {class: "ps-label", text: v.type === "yearly" ? v.label : M.cardDate(v).replace(/^\w+, /, "")}));
+      if (cur) b.setAttribute("aria-current", "true");
+      b.onclick = () => { if (!cur) openPlayer(v, {replace: true, play: true}); };
+      return b;
+    })) : null;
+  const nav = h("div", {class: "player-nav"}, earlier, later, strip);
+
+  dlg.replaceChildren(head, meta, stage, spansBox, controls, nav);
+  dlg.setAttribute("aria-labelledby", "player-title");
+
   if (rebuildBtn) {
     rebuildBtn.onclick = async () => {
-      const source = v.type === "yearly" ? "its archived frames" : "the frames still on disk";
+      const source = item.type === "yearly" ? "its archived frames" : "the frames still on disk";
       if (!await confirmDialog({
-        title: `Rebuild ${v.camera} ${v.label}?`,
+        title: `Rebuild ${item.camera} ${item.label}?`,
         body: `Re-encodes it from ${source}. The existing video is only replaced once the new encode is verified.`,
         confirmLabel: "Rebuild", trigger: rebuildBtn,
       })) return;
-      startBuild(v.label, v.camera, rebuildBtn, v.type);
+      startBuild(item.label, item.camera, rebuildBtn, item.type);
     };
   }
+  delBtn.onclick = () => deletePlayerVideo(item, delBtn);
 
-  delBtn.onclick = async () => {
-    if (!await confirmDialog({
-      title: `Delete ${v.camera} ${v.label}?`,
-      body: [`This removes the ${v.size_mb} MB video from disk.`, deleteHint(v)],
-      confirmLabel: "Delete", danger: true, trigger: delBtn,
-    })) return;
-    const url = `/api/videos/${encodeURIComponent(v.camera)}/${v.type}`
-              + `/${encodeURIComponent(v.label)}.mp4`;
-    let res, data;
-    try {
-      res = await fetch(url, {method: "DELETE"});
-      data = await res.json();
-    } catch (e) { toast("error", "Delete failed: " + e); return; }
-    if (res.status === 401) {
-      toast("error", "Deleting a video needs the Config-page passcode — open the Config tab and sign in first.");
+  // Opening from a card adds ONE history entry, so the phone's Back closes the
+  // player and leaves the gallery where it was. Stepping, the nearby strip and a
+  // followed link rewrite that entry instead.
+  const push = !dlg.open && !opts.replace;
+  if (!dlg.open) {
+    PLAYER.pushed = push ? M.videosHash(G.filters) : null;
+    dlg.classList.remove("is-closing");
+    dlg.showModal();
+    const t = PLAYER.trigger;
+    if (t && t.isConnected && t.getBoundingClientRect) {
+      const a = t.getBoundingClientRect(), d = dlg.getBoundingClientRect();
+      dlg.style.transformOrigin = `${a.left + a.width / 2 - d.left}px ${a.top + a.height / 2 - d.top}px`;
+    }
+  }
+  (opts.play ? video : dlg.querySelector(".delete")).focus();
+  if (opts.play) {
+    const started = video.play();
+    if (started && started.catch) started.catch(() => {});   // the controls are there
+  }
+  syncHash(push ? {} : {replace: true});
+  loadPlayerFrames(item, gen, {video, clock, spansBox, meta});
+
+  // The clock readout follows the frame on screen, smoothly while playing.
+  const tick = () => {
+    if (gen !== PLAYER.gen) return;
+    const text = M.clockAt(PLAYER.times, video.currentTime, video.duration);
+    if (text != null) { clock.hidden = false; clock.textContent = "clock " + text; }
+    PLAYER.raf = video.paused ? 0 : requestAnimationFrame(tick);
+  };
+  const kick = () => { cancelAnimationFrame(PLAYER.raf); tick(); };
+  ["play", "playing", "seeked", "timeupdate", "loadedmetadata"].forEach(ev => video.addEventListener(ev, kick));
+}
+
+// The frame clock and the event spans exist only for videos built with a
+// .frames.json beside them; without one the player shows neither and says nothing.
+async function loadPlayerFrames(item, gen, ui) {
+  if (!item.frames) return;
+  let data;
+  try {
+    const res = await fetch(item.frames);
+    if (!res.ok) return;
+    data = await res.json();
+  } catch (e) { return; }
+  const times = M.validFrames(data);
+  if (!times || gen !== PLAYER.gen) return;
+  PLAYER.times = times;
+  ui.meta.textContent = M.playerMeta(item, times.length);
+  const bars = M.eventBars(item.spans, times);
+  if (bars.length) {
+    ui.spansBox.hidden = false;
+    ui.spansBox.setAttribute("role", "img");
+    ui.spansBox.setAttribute("aria-label", "Events: " + bars.map(b => `${M.tagTitle(b.tag)} ${b.start}\u2013${b.end}`).join(", "));
+    bars.forEach(b => {
+      const el = h("span", {class: "player-span", title: `${M.tagTitle(b.tag)} ${b.start}\u2013${b.end}`});
+      el.style.left = `${(b.left * 100).toFixed(3)}%`;
+      el.style.width = `${(b.width * 100).toFixed(3)}%`;
+      ui.spansBox.append(el);
+    });
+  }
+  ui.video.dispatchEvent(new Event("timeupdate"));
+}
+
+async function stepPlayer(dir) {
+  if (PLAYER.busy) return;
+  const pos = playerPosition();
+  const plan = pos && M.stepPlan(pos, dir);
+  if (!plan) return;
+  PLAYER.busy = true;
+  try {
+    let items = G.data.items;
+    if (plan.page !== G.data.page) {
+      const filters = Object.assign({}, G.filters, {page: plan.page});
+      const data = await fetchGallery(filters);
+      if (!data.items.length) return;
+      G.filters = filters;
+      G.data = data;
+      items = data.items;
+      paintGallery(0);
+    }
+    const target = plan.index === "last" ? items[items.length - 1] : items[plan.index];
+    if (target) openPlayer(target, {replace: true, play: true});
+  } catch (e) {
+    toast("error", "Couldn't load the next video.");
+  } finally {
+    PLAYER.busy = false;
+  }
+}
+
+function closePlayer(opts) {
+  const dlg = playerDialog();
+  if (!dlg || !dlg.open || dlg.classList.contains("is-closing")) return;
+  PLAYER.gen += 1;
+  cancelAnimationFrame(PLAYER.raf);
+  const video = dlg.querySelector("video");
+  if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
+  G.player = null;
+  const trigger = PLAYER.trigger;
+  PLAYER.trigger = null;
+  PLAYER.item = null;
+  const done = () => {
+    dlg.classList.remove("is-closing");
+    if (dlg.open) dlg.close();
+    dlg.replaceChildren();
+    if (trigger && trigger.isConnected) trigger.focus();
+  };
+  // Closed from the dialog (X, Escape, backdrop, Delete): if opening pushed the
+  // entry and the gallery is still on the same filters, step back over it so a
+  // later Back doesn't reopen the video; otherwise rewrite the entry in place.
+  const pushed = PLAYER.pushed;
+  PLAYER.pushed = null;
+  if (!(opts && opts.fromHash) && state.type === "videos") {
+    if (pushed && pushed === M.videosHash(G.filters)) history.back();
+    else syncHash({replace: true});
+  }
+  if (reducedMotion()) { done(); return; }
+  dlg.classList.add("is-closing");
+  setTimeout(done, 120);
+}
+
+async function deletePlayerVideo(item, trigger) {
+  if (!await confirmDialog({
+    title: `Delete ${item.camera} ${item.label}?`,
+    body: [`This removes the ${item.size_mb} MB video from disk.`, deleteHint(item)],
+    confirmLabel: "Delete", danger: true, trigger,
+  })) return;
+  const url = `/api/videos/${encodeURIComponent(item.camera)}/${item.type}`
+            + `/${encodeURIComponent(item.label)}.mp4`;
+  let res, data;
+  try {
+    res = await fetch(url, {method: "DELETE"});
+    data = await res.json();
+  } catch (e) { toast("error", "Delete failed: " + e); return; }
+  if (res.status === 401) {
+    toast("error", "Deleting a video needs the Config-page passcode — open the Config tab and sign in first.");
+    return;
+  }
+  if (data.error) { toast("error", "Delete failed: " + data.error); return; }
+  toast("success", `Deleted ${item.camera} ${item.label}.`);
+  if (data.warning) toast("warning", data.warning);
+  state.videos = state.videos.filter(x => !sameVideo(x, item));
+  closePlayer();
+  renderVideos({keep: true});
+}
+
+(function wirePlayerDialog() {
+  const dlg = playerDialog();
+  if (!dlg) return;
+  dlg.oncancel = e => { e.preventDefault(); closePlayer(); };          // Escape
+  dlg.onclick = e => {                                                   // the backdrop
+    if (e.target !== dlg) return;
+    const r = dlg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) closePlayer();
+  };
+  // Keys work only while the player is open: this listener sits on the dialog, and
+  // the confirm dialog above it is a different element.
+  dlg.addEventListener("keydown", e => {
+    if (!dlg.open || e.altKey || e.ctrlKey || e.metaKey) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "ArrowLeft") { e.preventDefault(); stepPlayer("older"); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); stepPlayer("newer"); }
+    else if (e.key === " " && tag !== "BUTTON" && tag !== "A") {
+      e.preventDefault();
+      const video = dlg.querySelector("video");
+      if (video) { if (video.paused) { const p = video.play(); if (p && p.catch) p.catch(() => {}); } else video.pause(); }
+    }
+  });
+}());
+
+// A hash that names the Videos view (typed, followed, or Back/Forward).
+async function applyVideosHash(parsed) {
+  if (state.type !== "videos") {
+    if (!await confirmDiscardConfig("Leave Config")) {
+      history.pushState(null, "", M.hashForSection(state.configSection));
       return;
     }
-    if (data.error) { toast("error", "Delete failed: " + data.error); return; }
-    toast("success", `Deleted ${v.camera} ${v.label}.`);
-    if (data.warning) toast("warning", data.warning);
-    state.videos = state.videos.filter(
-      x => !(x.camera === v.camera && x.type === v.type && x.label === v.label));
-    renderList();
-  };
+    state.type = "videos";
+    G.filters = parsed.filters;
+    G.want = parsed.v ? {key: parsed.v, play: false} : null;
+    syncNav();
+    refresh();
+    return;
+  }
+  const changed = M.videosHash(G.filters) !== M.videosHash(parsed.filters);
+  G.filters = parsed.filters;
+  if (!parsed.v) {
+    closePlayer({fromHash: true});
+  } else if (!sameVideo(G.player && G.player.key, parsed.v)) {
+    const found = state.videos.find(v => sameVideo(v, parsed.v));
+    if (found) openPlayer(found, {replace: true});
+  }
+  if (changed) renderVideos();
 }
 
 // What deleting each video type actually costs. The rules differ: yearly
@@ -1162,7 +1522,9 @@ async function startBuild(label, camera, btn, kind = "daily") {
   if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
   const body = kind === "yearly"
     ? {kind: "yearly", year: Number(label), camera: camera || null}
-    : {kind: "daily", date: label, camera: camera || null};
+    : kind === "thumbs"
+      ? {kind: "thumbs", redo: true, camera: camera || null}
+      : {kind: "daily", date: label, camera: camera || null};
   let res, data;
   try {
     res = await fetch("/api/build", {
@@ -1189,7 +1551,8 @@ async function startBuild(label, camera, btn, kind = "daily") {
     toast("error", "Could not start the build: " + (data.error || res.status));
     return false;
   }
-  toast("success", `Build started${label ? " for " + label : ""}.`);
+  toast("success", kind === "thumbs" ? "Remaking the hover previews. Progress shows in the header."
+                                      : `Build started${label ? " for " + label : ""}.`);
   pollBuildStatus();   // surface it in the header without waiting for the next tick
   return true;
 }
@@ -1377,6 +1740,7 @@ async function renderConfig() {
   state.mqttPasswordVars = data.mqtt_password_vars || [];
   state.detectedTimezone = data.detected_timezone || null;
   state.webappLimits = data.webapp_limits || {};
+  state.spriteRedo = data.sprite_redo || {queued: false};
   renderConfigForm(area);
 }
 
@@ -1562,6 +1926,23 @@ function selectField(path, options, opts) {
     const o = document.createElement("option");
     o.value = value;
     o.textContent = value;
+    if (value === current) o.selected = true;
+    select.appendChild(o);
+  });
+  select.onchange = () => cfgSet(path, select.value);
+  return selectWrap(select);
+}
+
+// A select whose options show a label but store a value: [[value, label], ...].
+function labelledSelectField(path, options, opts) {
+  opts = opts || {};
+  const select = document.createElement("select");
+  select.dataset.path = path;
+  const current = cfgGet(path, opts.default);
+  options.forEach(([value, label]) => {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = label;
     if (value === current) o.selected = true;
     select.appendChild(o);
   });
@@ -2883,18 +3264,84 @@ function buildStorageSection() {
     + "long for a running build to finish before giving up. A build you start by hand from a terminal "
     + "doesn't wait unless you pass --wait.",
     numberField("storage.build_lock_wait_minutes", {default: 360, min: 1, max: 1440})));
+  sec.appendChild(spriteDetailRow());
+  sec.appendChild(spriteRedoRow());
   return sec;
+}
+
+// storage.sprite_detail (G13a). The cost is always visible under the select, not
+// folded away: it is the reason to choose Fast.
+const SPRITE_DETAIL_HINT = "Exact decodes every frame: about 2 min per long daily video on a 2-core host, "
+  + "vs about 4 s with Fast. Applies to videos built from now on; use Redo to remake existing previews.";
+function spriteDetailRow() {
+  const row = fieldRow("Hover-preview detail", "",
+    labelledSelectField("storage.sprite_detail",
+      [["fast", "Fast (keyframes)"], ["exact", "Exact (every frame)"]], {default: "fast"}));
+  row.querySelector(".field-body .field").append(h("p", {class: "help cfg-sprite-hint", text: SPRITE_DETAIL_HINT}));
+  return row;
+}
+
+// G13b: remake the hover preview of every existing video, now or tonight.
+function spriteRedoBody(count) {
+  const what = count ? `all ${count} videos` : "all videos";
+  return [`Remakes the hover preview of ${what} with the current detail setting, and makes any missing poster. Measured on a 2-core host: `
+    + "about 30 min for 311 videos with Fast; Exact can take hours.",
+    "It uses the saved setting, so save any change to the detail setting first."];
+}
+function spriteRedoRow() {
+  const queued = !!(state.spriteRedo && state.spriteRedo.queued);
+  const count = state.videosLoaded ? state.videos.length : 0;
+  const now = h("button", {type: "button", class: "button is-small", text: "Redo previews now"});
+  const tonight = h("button", {type: "button", class: "button is-small", text: "Redo tonight"});
+  const cancel = queued ? h("button", {type: "button", class: "button is-small", text: "Cancel"}) : null;
+  const status = queued ? h("p", {class: "help", text: "Preview redo queued for tonight"}) : null;
+  now.onclick = async () => {
+    if (!await confirmDialog({title: "Remake all previews now?", body: spriteRedoBody(count),
+                              confirmLabel: "Redo previews now", trigger: now})) return;
+    await startBuild("", null, now, "thumbs");
+  };
+  tonight.onclick = async () => {
+    if (!await confirmDialog({title: "Remake all previews tonight?", body: spriteRedoBody(count),
+                              confirmLabel: "Redo tonight", trigger: tonight})) return;
+    await changeSpriteRedo("POST", tonight);
+  };
+  if (cancel) cancel.onclick = () => changeSpriteRedo("DELETE", cancel);
+  const control = h("div", {class: "cfg-redo"},
+    h("div", {class: "buttons"}, now, tonight, cancel), status);
+  return fieldRow("Remake existing previews", "", control, true);
+}
+async function changeSpriteRedo(method, btn) {
+  btn.disabled = true;
+  let res, data;
+  try {
+    res = await fetch("/api/sprite-redo", {method, headers: {"Content-Type": "application/json"},
+                                           body: method === "POST" ? "{}" : undefined});
+    data = await res.json().catch(() => ({}));
+  } catch (e) {
+    btn.disabled = false;
+    toast("error", "Could not reach the server.");
+    return;
+  }
+  btn.disabled = false;
+  if (res.status === 401) {
+    toast("error", "This needs the Config-page passcode — sign in again.");
+    return;
+  }
+  if (!res.ok || data.error) {
+    toast("error", data.error || "The request failed.");
+    return;
+  }
+  state.spriteRedo = data;
+  toast("success", data.queued ? "Preview redo queued for tonight." : "Queued preview redo cancelled.");
+  if (state.type === "config" && state.configSection === "storage") renderConfigSection();
 }
 
 function buildWebSection() {
   const sec = sectionBox("web");
   sec.appendChild(buildAccessGroup());
 
-  const playback = groupBox("Playback");
-  playback.appendChild(fieldRow("Autoplay videos",
-    "Start the newest video as soon as you open Daily, Yearly or Events. Off: it loads paused.",
-    checkboxField("webapp.autoplay", {default: false})));
-  sec.appendChild(playback);
+  // RL-25: no Config control for webapp.autoplay. The gallery never autoplays on
+  // opening; the key, its validation and M.shouldAutoplay stay for later use.
 
   const lim = key => (state.webappLimits || {})[key] || {};
   const range = key => {
@@ -2966,7 +3413,7 @@ function buildWebSection() {
   });
   sec.appendChild(fieldRow("Accent color", null, swatchGroup, true));
 
-  sec.appendChild(explain("Accent color and autoplay change as soon as you save. Sign-in settings apply as soon "
+  sec.appendChild(explain("Accent color changes as soon as you save. Sign-in settings apply as soon "
     + "as you save (session length, to new sign-ins).", "cfg-gap"));
 
   return sec;
@@ -3227,20 +3674,20 @@ function homePanel(id, title, link, linkLabel) {
 // Home -> another view. Config needs no guard here: Home has no unsaved edits.
 function homeGo(type) {
   state.type = type;
-  if (M.isVideoView(type)) state.lastVideoView = type;
   if (type === "config") state.before = "home";
   syncNav();
   refresh();
 }
 
-// Home -> one video (or the newest of a type), with its camera selected.
-function homeOpenVideo(type, camera, label, explicit) {
-  state.type = type;
-  state.lastVideoView = type;
-  if (camera && state.cameras.includes(camera)) state.camera = camera;
-  state.want = label || null;
-  state.wantExplicit = !!explicit;
-  mountCameraPicker();
+// Home -> the Videos view with a camera and type chosen; with a label, that video
+// opens in the player and plays (Home's Play and card links are deliberate choices).
+function homeOpenVideo(type, camera, label) {
+  state.type = "videos";
+  G.filters = Object.assign({}, M.DEFAULT_VIDEO_FILTERS,
+    {type, camera: camera && state.cameras.includes(camera) ? camera : ""});
+  G.want = label && state.videos.some(v => sameVideo(v, {camera, type, label}))
+    ? {key: {camera, type, label}, play: true} : null;
+  syncNav();
   refresh();
 }
 
@@ -3380,7 +3827,7 @@ const HOME_RENDER = {
       }
       const v = r.video;
       const play = h("button", {type: "button", class: "button is-small", text: "Play"});
-      play.onclick = () => homeOpenVideo(v.type, v.camera, v.label, true);
+      play.onclick = () => homeOpenVideo(v.type, v.camera, v.label);
       const shown = (v.type === "events" && M.formatEventLabel(v.label)) || v.label;
       return h("tr", null,
         h("td", {class: "mono", text: v.camera}),
@@ -3547,8 +3994,8 @@ function updateCamCard(card, c) {
     return a;
   };
   card.links.replaceChildren(
-    link("Yesterday", () => homeOpenVideo("daily", c.name, yesterday, true)),
-    link("Yearly", () => homeOpenVideo("yearly", c.name, null, true)),
+    link("Yesterday", () => homeOpenVideo("daily", c.name, yesterday)),
+    link("Yearly", () => homeOpenVideo("yearly", c.name)),
     link(events == null ? "Events" : `Events · ${events}`, () => homeOpenVideo("events", c.name)));
 }
 
@@ -3596,9 +4043,12 @@ async function showBuildFailure(entry, opts) {
   // Home passes readOnly: it shows what failed and why, and offers no rebuild.
   const readOnly = !!(opts && opts.readOnly);
   const kind = last.kind || "build";
+  // The hover-preview redo (G13) is not a video build: no date, its own title.
+  const previews = kind === "thumbs";
   const facts = h("ul", {class: "dialog-facts"}, ...[
-    `Kind: ${kind}`,
-    last.label ? `${kind === "yearly" ? "Year" : "Date"}: ${last.label}` : null,
+    previews ? `Job: remake hover previews (${last.label || "all cameras"})` : `Kind: ${kind}`,
+    last.camera ? `Camera: ${last.camera}` : null,
+    last.label && !previews ? `${kind === "yearly" ? "Year" : "Date"}: ${last.label}` : null,
     last.reason ? `Reason: ${last.reason}` : null,
     last.finished_at ? `Finished: ${last.finished_at}` : null,
     last.seconds != null ? `Ran for: ${fmtDuration(last.seconds)}` : null,
@@ -3607,13 +4057,16 @@ async function showBuildFailure(entry, opts) {
   const rebuildable = !readOnly && (kind === "daily" || kind === "yearly") && last.label;
   const trigger = (opts && opts.trigger) || document.getElementById("build-indicator");
   const again = await confirmDialog({
-    title: `The last ${kind} build failed`,
+    // A gallery card can open a failure from weeks ago: name its day, don't call it "the last".
+    title: previews ? "Remaking the hover previews failed"
+      : opts && opts.dated && last.label ? `The ${kind} build for ${last.label} failed`
+      : `The last ${kind} build failed`,
     body: [facts, logs],
     confirmLabel: rebuildable ? `Rebuild ${last.label}` : "Close",
     cancelLabel: rebuildable ? "Close" : null,
     trigger,
   });
-  if (again && rebuildable) await startBuild(last.label, "", null, kind);
+  if (again && rebuildable) await startBuild(last.label, last.camera || "", null, kind);
 }
 (function wireBuildIndicator() {
   const el = document.getElementById("build-indicator");
@@ -3646,7 +4099,7 @@ async function pollBuildStatus() {
       const kind = s.kind ? s.kind + " " : "";
       el.textContent = "";
       el.appendChild(h("span", {class: "build-dot", "aria-hidden": "true"}));
-      el.append(`Building ${kind}videos`);
+      el.append(s.kind === "thumbs" ? "Remaking hover previews" : `Building ${kind}videos`);
       if (s.detail) el.append(` — ${s.detail}`);
       el.append("…");
       el.title = el.textContent.trim();   // full text when the header truncates
@@ -3682,6 +4135,15 @@ setInterval(pollBuildStatus, 8000);
 
 // A link or reload on #config/<section> opens straight onto that section.
 (function routeFromHash() {
+  const legacy = M.legacyVideosHash(location.hash);
+  if (legacy) history.replaceState(null, "", legacy);
+  const videos = M.parseVideosHash(location.hash);
+  if (videos) {
+    state.type = "videos";
+    G.filters = videos.filters;
+    G.want = videos.v ? {key: videos.v, play: false} : null;   // a followed link opens paused
+    return;
+  }
   const section = M.sectionFromHash(location.hash);
   if (section) { state.type = "config"; state.configSection = section; }
 }());
@@ -3689,10 +4151,15 @@ setInterval(pollBuildStatus, 8000);
 buildNav();
 syncNav();
 // Home draws its panels (each with its own placeholder) straight away instead of
-// waiting for the video list; Config and the rest still start from load().
+// waiting for the video list, and so does Videos (it pages from the server; the
+// full list only feeds a linked video and the player's nearby strip). Config
+// and the rest still start from load().
 if (state.type === "home") {
   refresh();
   load().catch(homeVideosFailed);
+} else if (state.type === "videos") {
+  refresh();
+  load();
 } else {
   load();
 }

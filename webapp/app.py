@@ -40,9 +40,11 @@ from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_DAYS,  # noqa: E402
                     BUILD_LOCK_WAIT_MINUTES, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
-                    camera_events_enabled, check_storage_writable, load_config, read_capture_config,
+                    camera_events_enabled, check_storage_writable, clear_sprite_redo_request,
+                    load_config, read_capture_config, read_sprite_redo_request,
+                    write_sprite_redo_request,
                     local_today, mp4_duration_seconds, newest_frame, read_build_history,
-                    read_build_status,
+                    read_build_status, remove_video_files, sidecar_path, sidecar_suffix,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_autoplay, webapp_setting, webapp_setting_valid, write_config_text)
 from config_validation import (ACCENT_COLORS, CAMERA_NAME_RE, ENV_VAR_RE,  # noqa: E402,F401
@@ -106,6 +108,193 @@ def video_path(cfg, camera, vtype, name):
     root = videos_dir(cfg).resolve()
     path = (root / camera / vtype / name).resolve()
     return path if path.is_relative_to(root) else None
+
+
+def media_path(cfg, camera, vtype, name):
+    """Resolved path for anything served under /videos/: a video, or one of its
+    sidecars (poster, hover sprite, frame clock). A sidecar is served only
+    beside a video that exists, and only after the same checks as the video
+    itself, applied to the mp4 it belongs to; no other suffix is ever served."""
+    if name.endswith(".mp4"):
+        return video_path(cfg, camera, vtype, name)
+    suffix = sidecar_suffix(name)
+    if suffix is None or name != Path(name).name:
+        return None
+    video = video_path(cfg, camera, vtype, name[:-len(suffix)] + ".mp4")
+    if video is None or not video.is_file():
+        return None
+    side = sidecar_path(video, suffix)
+    return side if side.is_file() and not side.is_symlink() else None
+
+
+VIDEO_PAGE_SIZES = (24, 48, 96)
+DEFAULT_VIDEO_PAGE_SIZE = 48
+WHEN_RE = re.compile(r"^(?:\d{4}(?:-\d{2})?)$")
+PAGED_VIDEO_ARGS = ("type", "camera", "tag", "when", "page", "per")
+
+
+def _video_date(vtype, label):
+    """The calendar day a video belongs to, for ordering and the month facet. A
+    yearly video has no day: it sorts as the last day of its year."""
+    if vtype == "yearly":
+        return f"{label}-12-31"
+    return label[:10]
+
+
+def _event_tag(label):
+    """'2026-11-02_storm-2' -> 'storm'."""
+    rest = label[11:] if len(label) > 11 else ""
+    return re.sub(r"-\d+$", "", rest) or None
+
+
+def scan_videos(cfg, camera=None):
+    """Every finished video as a light dict (no header reads)."""
+    root = videos_dir(cfg)
+    found = []
+    if not root.exists():
+        return found
+    for cam_dir in sorted(root.iterdir()):
+        if not cam_dir.is_dir() or (camera and cam_dir.name != camera):
+            continue
+        for vtype in VIDEO_TYPES:
+            type_dir = cam_dir / vtype
+            if not type_dir.is_dir():
+                continue
+            for f in type_dir.glob("*.mp4"):
+                found.append({"camera": cam_dir.name, "type": vtype, "label": f.stem,
+                              "path": f, "date": _video_date(vtype, f.stem)})
+    return found
+
+
+def read_events_index(cfg):
+    """events.jsonl by clip path ('cam/events/name.mp4'); unreadable lines skipped."""
+    out = {}
+    try:
+        text = (cfg["storage"]["root"] / "events.jsonl").read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+            out[str(entry["video"])] = entry
+        except (ValueError, KeyError, TypeError):
+            continue
+    return out
+
+
+def archived_days(cfg, camera, year):
+    """Distinct days that have an archived frame for one camera and year (the
+    yearly card's "340 of 365 days"). 0 for anything unreadable."""
+    if not CAMERA_NAME_RE.match(camera) or not re.fullmatch(r"\d{4}", year):
+        return 0
+    folder = cfg["storage"]["root"] / "yearly_frames" / camera / year
+    try:
+        return len({e.name[:5] for e in os.scandir(folder) if e.name.endswith(".jpg")})
+    except OSError:
+        return 0
+
+
+def spans_by_day(events_index):
+    """events.jsonl spans grouped by (camera, date), sorted by start: built once
+    per request so describing N videos is not N passes over every event."""
+    out = {}
+    for e in events_index.values():
+        out.setdefault((e.get("camera"), e.get("date")), []).append(
+            {k: e.get(k) for k in ("tag", "start", "end")})
+    for spans in out.values():
+        spans.sort(key=lambda s: str(s.get("start")))
+    return out
+
+
+def describe_video(v, events_index, cfg=None, spans=None):
+    f = v["path"]
+    stat = f.stat()
+    base = f"/videos/{v['camera']}/{v['type']}/"
+    item = {
+        "camera": v["camera"],
+        "type": v["type"],
+        "label": v["label"],
+        "date": v["date"],
+        "url": f"{base}{f.name}",
+        "size_mb": round(stat.st_size / 1e6, 1),
+        # Read from the MP4 header; None for a file that is not (yet) a
+        # complete MP4.
+        "duration_s": mp4_duration_seconds(f),
+        "built_at": dt.datetime.fromtimestamp(stat.st_mtime)
+                      .astimezone().isoformat(timespec="seconds"),
+    }
+    # Sidecars (RL-19): a URL only when the file exists, so the UI never asks
+    # for a poster that is not there.
+    for key, suffix in (("poster", ".jpg"), ("sprite", ".sprite.jpg"),
+                        ("frames", ".frames.json")):
+        if sidecar_path(f, suffix).is_file():
+            item[key] = f"{base}{f.stem}{suffix}"
+    if v["type"] == "events":
+        item["tag"] = _event_tag(v["label"])
+        entry = events_index.get(f"{v['camera']}/events/{f.name}")
+        if entry:
+            item["event"] = {k: entry.get(k) for k in ("tag", "start", "end", "frames")}
+            item["tag"] = entry.get("tag") or item["tag"]
+    if v["type"] in ("daily", "events"):
+        # Every recorded span for this camera and day: the player draws them on
+        # its timeline (clamped to what the video holds).
+        if spans is None:
+            spans = spans_by_day(events_index)
+        day_spans = spans.get((v["camera"], v["date"]))
+        if day_spans:
+            item["spans"] = [dict(s) for s in day_spans]
+    if v["type"] == "yearly" and cfg is not None:
+        item["days_archived"] = archived_days(cfg, v["camera"], v["label"])
+    return item
+
+
+def failed_build_cards(cfg, videos, kinds_wanted, camera, tag, when):
+    """Failed builds with no video to show for them (RL-25 / G9), one card per
+    camera that lacks the video. Built from build_history.jsonl, so only as far
+    back as that file goes. Reasons are the fixed phrases the history already
+    holds; no exception text exists here to leak."""
+    if tag:
+        return []
+    have = {(v["camera"], v["type"], v["label"]) for v in videos}
+    have_event_days = {(v["camera"], v["label"][:10]) for v in videos if v["type"] == "events"}
+    cams = [str((c or {}).get("name")) for c in cfg.get("cameras") or []]
+    seen, cards = set(), []
+    try:
+        history = read_build_history(cfg)
+    except Exception:
+        log.exception("build history unreadable (failed-build cards skipped)")
+        return []
+    for entry in history:      # newest first
+        if entry.get("ok"):
+            continue
+        kind, label = entry.get("kind"), str(entry.get("label") or "")
+        vtype = {"daily": "daily", "yearly": "yearly", "event": "events"}.get(kind)
+        if vtype is None or (kinds_wanted and vtype not in kinds_wanted):
+            continue
+        day = _video_date(vtype, label)
+        if not re.match(r"^\d{4}(-\d{2}-\d{2})?$", label):
+            continue
+        for cam in entry.get("cameras") or cams:
+            if camera and cam != camera:
+                continue
+            key = (cam, vtype, label)
+            if key in seen:
+                continue
+            seen.add(key)
+            if vtype == "events":
+                if (cam, label) in have_event_days:
+                    continue
+            elif key in have:
+                continue
+            if when != "newest" and (not day.startswith(when)
+                                     or (len(when) == 7 and vtype == "yearly")):
+                continue
+            cards.append({"camera": cam, "type": vtype, "label": label, "date": day,
+                          "kind": "daily" if vtype == "events" else kind,
+                          "reason": entry.get("reason") or "",
+                          "finished_at": entry.get("finished_at")})
+    return cards
+
 
 # --- Config-page authentication --------------------------------------------
 # A single optional passcode (no username) gates the Config page and its
@@ -653,31 +842,22 @@ def create_app(cfg, config_path=None):
 
     @app.get("/api/videos")
     def list_videos():
+        try:
+            return list_videos_inner()
+        except Exception:
+            # Public route: the cause goes to the log, never into the response.
+            log.exception("video list failed")
+            return jsonify({"error": "video list unavailable, see the web service log"}), 500
+
+    def list_videos_inner():
         cfg = state["cfg"]
-        video_root = videos_dir(cfg)
-        videos = []
-        if video_root.exists():
-            for cam_dir in sorted(video_root.iterdir()):
-                if not cam_dir.is_dir():
-                    continue
-                for vtype in VIDEO_TYPES:
-                    type_dir = cam_dir / vtype
-                    if not type_dir.is_dir():
-                        continue
-                    for f in type_dir.glob("*.mp4"):
-                        stat = f.stat()
-                        videos.append({
-                            "camera": cam_dir.name,
-                            "type": vtype,
-                            "label": f.stem,
-                            "url": f"/videos/{cam_dir.name}/{vtype}/{f.name}",
-                            "size_mb": round(stat.st_size / 1e6, 1),
-                            # Read from the MP4 header; None for a file that is
-                            # not (yet) a complete MP4. RL-24 / RL-25 show both.
-                            "duration_s": mp4_duration_seconds(f),
-                            "built_at": dt.datetime.fromtimestamp(stat.st_mtime)
-                                          .astimezone().isoformat(timespec="seconds"),
-                        })
+        if any(a in request.args for a in PAGED_VIDEO_ARGS):
+            return list_videos_paged(cfg)
+        # Without query parameters: the whole list, as before (Home and the MQTT
+        # callers use it). Poster/sprite/frames URLs ride along when they exist.
+        index = read_events_index(cfg)
+        spans = spans_by_day(index)
+        videos = [describe_video(v, index, cfg, spans) for v in scan_videos(cfg)]
         videos.sort(key=lambda v: (v["camera"], v["type"], v["label"]), reverse=True)
         return jsonify({
             "cameras": sorted({v["camera"] for v in videos}),
@@ -686,6 +866,102 @@ def create_app(cfg, config_path=None):
             "version": APP_VERSION,
             # Public (the video pages have no login); a plain boolean.
             "autoplay": webapp_autoplay(cfg),
+        })
+
+    def list_videos_paged(cfg):
+        """The Videos gallery's query (RL-25): filter, order newest first, page.
+        `facets` feed the selects: months/years/tags count what matches the OTHER
+        filters, so choosing a month never empties its own list."""
+        args = request.args
+        vtype = (args.get("type") or "all").strip()
+        if vtype not in ("all",) + VIDEO_TYPES:
+            return jsonify({"error": "type must be all, daily, yearly or events"}), 400
+        camera = (args.get("camera") or "").strip() or None
+        tag = (args.get("tag") or "").strip() or None
+        when = (args.get("when") or "newest").strip()
+        if when != "newest" and not WHEN_RE.match(when):
+            when = "newest"
+        try:
+            per = int(args.get("per", DEFAULT_VIDEO_PAGE_SIZE))
+        except (TypeError, ValueError):
+            per = DEFAULT_VIDEO_PAGE_SIZE
+        if per not in VIDEO_PAGE_SIZES:
+            per = DEFAULT_VIDEO_PAGE_SIZE
+        try:
+            page = max(1, int(args.get("page", 1)))
+        except (TypeError, ValueError):
+            page = 1
+
+        everything = scan_videos(cfg)
+        index = read_events_index(cfg)
+        spans = spans_by_day(index)
+        for v in everything:
+            v["tag"] = _event_tag(v["label"]) if v["type"] == "events" else None
+
+        def wanted(v, ignore_when=False, ignore_tag=False, ignore_type=False,
+                   ignore_camera=False):
+            if not ignore_type and vtype != "all" and v["type"] != vtype:
+                return False
+            if not ignore_camera and camera and v["camera"] != camera:
+                return False
+            if not ignore_tag and tag and v["tag"] != tag:
+                return False
+            if not ignore_when and when != "newest":
+                if len(when) == 4:
+                    if not v["date"].startswith(when):
+                        return False
+                elif v["type"] == "yearly" or not v["date"].startswith(when):
+                    return False
+            return True
+
+        matched = [v for v in everything if wanted(v)]
+        # With every type selected the yearly videos are their own strip above
+        # the months (page 1), not part of the paging: one card per camera for
+        # the newest year only ("2026 so far"). Past years are under Yearly.
+        yearly = []
+        if vtype == "all":
+            yearly = [v for v in matched if v["type"] == "yearly"]
+            newest_year = max((v["label"] for v in yearly), default=None)
+            yearly = sorted((v for v in yearly if v["label"] == newest_year),
+                            key=lambda v: v["camera"])
+            matched = [v for v in matched if v["type"] != "yearly"]
+        matched.sort(key=lambda v: (v["date"], v["camera"], v["type"], v["label"]), reverse=True)
+        total = len(matched)
+        pages = max(1, -(-total // per))
+        page = min(page, pages)
+        window = matched[(page - 1) * per: page * per]
+
+        facet_base = [v for v in everything if wanted(v, ignore_when=True)]
+        months, years = {}, {}
+        for v in facet_base:
+            years[v["date"][:4]] = years.get(v["date"][:4], 0) + 1
+            if v["type"] != "yearly":
+                months[v["date"][:7]] = months.get(v["date"][:7], 0) + 1
+        tags = sorted({v["tag"] for v in everything
+                       if v["tag"] and wanted(v, ignore_tag=True, ignore_when=True)})
+        failed = failed_build_cards(
+            cfg, everything, None if vtype == "all" else {vtype}, camera, tag, when)
+        # A failed card belongs in its month; only the months on this page are
+        # drawn, so keep the ones inside the page's date range (open-ended on
+        # the first and last page).
+        if window:
+            hi, lo = window[0]["date"], window[-1]["date"]
+            failed = [c for c in failed
+                      if (page == 1 or c["date"] <= hi) and (page == pages or c["date"] >= lo)]
+        elif page != 1:
+            failed = []
+        return jsonify({
+            "items": [describe_video(v, index, cfg, spans) for v in window],
+            "yearly": [describe_video(v, index, cfg, spans) for v in yearly],
+            "failed": failed,
+            "total": total, "page": page, "pages": pages, "per": per,
+            "facets": {
+                "months": [{"ym": k, "count": months[k]} for k in sorted(months, reverse=True)],
+                "years": [{"year": k, "count": years[k]} for k in sorted(years, reverse=True)],
+                "cameras": sorted({v["camera"] for v in everything}),
+                "tags": tags,
+            },
+            "version": APP_VERSION,
         })
 
     @app.get("/api/build-status")
@@ -861,8 +1137,15 @@ def create_app(cfg, config_path=None):
             # --force: someone asking for this year by hand has already
             # decided it is worth rendering, however few days it holds.
             args = ["yearly", "--year", label, "--force"]
+        elif kind == "thumbs":
+            # Not a video build: remakes the hover previews (sprites) of every
+            # existing video with the current storage.sprite_detail.
+            if payload.get("redo") is not True:
+                return jsonify({"error": "thumbs builds need redo: true"}), 400
+            label = "previews"
+            args = ["thumbs", "--redo"]
         else:
-            return jsonify({"error": "kind must be daily or yearly"}), 400
+            return jsonify({"error": "kind must be daily, yearly or thumbs"}), 400
         names = [c["name"] for c in cfg.get("cameras") or []]
         if camera and camera not in names:
             return jsonify({"error": f"unknown camera: {camera}"}), 400
@@ -889,14 +1172,41 @@ def create_app(cfg, config_path=None):
             subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                              start_new_session=True)
-        except Exception as exc:
+        except Exception:
             log.exception("failed to launch %s build for %s", kind, label)
-            return jsonify({"error": f"could not start the build: {exc}"}), 500
+            return jsonify({"error": "could not start the build, see the web service log"}), 500
         log.info("manual %s build started for %s (%s)", kind, label,
                  camera or "all cameras")
         return jsonify({"started": True, "kind": kind, "label": label,
                         "date": label if kind == "daily" else None,
                         "camera": camera})
+
+    @app.post("/api/sprite-redo")
+    @require_config_auth
+    def queue_sprite_redo():
+        """Queue "remake every hover preview" for tonight's nightly maintenance
+        (a request file in the storage root; the build deletes it once done)."""
+        payload = request.get_json(silent=True) or {}
+        camera = (str(payload.get("camera") or "")).strip() or None
+        cfg = state["cfg"]
+        if camera and camera not in [c["name"] for c in cfg.get("cameras") or []]:
+            return jsonify({"error": "unknown camera"}), 400
+        try:
+            write_sprite_redo_request(cfg, camera)
+        except Exception:
+            log.exception("could not queue the preview redo")
+            return jsonify({"error": "could not queue the preview redo, see the web service log"}), 500
+        return jsonify(read_sprite_redo_request(cfg))
+
+    @app.delete("/api/sprite-redo")
+    @require_config_auth
+    def cancel_sprite_redo():
+        try:
+            clear_sprite_redo_request(state["cfg"])
+        except Exception:
+            log.exception("could not cancel the preview redo")
+            return jsonify({"error": "could not cancel the preview redo, see the web service log"}), 500
+        return jsonify(read_sprite_redo_request(state["cfg"]))
 
     @app.get("/api/config")
     @require_config_auth
@@ -928,6 +1238,7 @@ def create_app(cfg, config_path=None):
             "password_vars": available_password_vars(),
             "mqtt_password_vars": available_mqtt_password_vars(),
             "detected_timezone": detected_tz,
+            "sprite_redo": read_sprite_redo_request(state["cfg"]),
             # The ranges for the webapp: settings, so the Config page never
             # hard-codes them (common.WEBAPP_SETTINGS is the one source).
             "webapp_limits": {k: {"default": d, "min": lo, "max": hi}
@@ -1191,7 +1502,7 @@ def create_app(cfg, config_path=None):
 
     @app.get("/videos/<camera>/<vtype>/<name>")
     def serve_video(camera, vtype, name):
-        path = video_path(state["cfg"], camera, vtype, name)
+        path = media_path(state["cfg"], camera, vtype, name)
         if path is None:
             abort(404)
         # send_from_directory handles Range requests, which <video> seeking needs.
@@ -1240,9 +1551,10 @@ def create_app(cfg, config_path=None):
         if path is None or not path.is_file():
             return jsonify({"error": "no such video"}), 404
         try:
-            path.unlink()
-        except OSError as exc:
-            return jsonify({"error": f"failed to delete {path.name}: {exc}"}), 500
+            remove_video_files(path)
+        except OSError:
+            log.exception("failed to delete %s", path.name)
+            return jsonify({"error": f"failed to delete {path.name}; see the web service log"}), 500
 
         result = {"ok": True, "deleted": f"{camera}/{vtype}/{name}"}
         if vtype == "events":

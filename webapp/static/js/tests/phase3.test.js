@@ -17,7 +17,7 @@ const INDEX = fs.readFileSync(path.join(__dirname, "..", "..", "index.html"), "u
 // the slider presets. `${i}` (a camera index) becomes `*`.
 function renderedPaths() {
   const found = new Set();
-  const helper = /\b(?:textField|numberField|intField|selectField|checkboxField|passwordField|tagCheckGroup)\(\s*[`"]([^`"]+)[`"]/g;
+  const helper = /\b(?:textField|numberField|intField|selectField|labelledSelectField|checkboxField|passwordField|tagCheckGroup)\(\s*[`"]([^`"]+)[`"]/g;
   const setter = /\bcfgSet\(\s*"([^"]+)"/g;
   for (const re of [helper, setter]) {
     for (const m of APP_JS.matchAll(re)) found.add(m[1].replace(/\$\{i\}/g, "*"));
@@ -44,7 +44,9 @@ test.describe("applies-map (P3-4)", () => {
 
   test("the map names nothing the page does not render (except storage.root, which only restarts)", () => {
     const rendered = renderedPaths();
-    const stale = Object.keys(M.APPLIES).filter(p => !rendered.has(p) && p !== "storage.root" && p !== "cameras.*");
+    // webapp.autoplay: RL-25 hid its Config checkbox; the key and its rule stay (see the RL-31 tests).
+    const stale = Object.keys(M.APPLIES).filter(p => !rendered.has(p) && p !== "storage.root" && p !== "cameras.*"
+      && p !== "webapp.autoplay");
     assert.deepEqual(stale, []);
   });
 
@@ -219,12 +221,13 @@ test.describe("toasts (P3-1)", () => {
 });
 
 test.describe("header nav (D9, P3-6)", () => {
-  test("eight plain views in order, Home first; the camera picker belongs to the three video views", () => {
+  test("six plain views in order, Home first; Videos is the one video view (RL-25)", () => {
     assert.deepEqual(M.NAV_ITEMS.map(i => i.label),
-      ["Home", "Daily", "Yearly", "Events", "Forecast", "Storage", "Capture health", "Config"]);
-    assert.deepEqual(M.NAV_ITEMS.filter(i => M.isVideoView(i.type)).map(i => i.type),
-      ["daily", "yearly", "events"]);
-    assert.ok(!M.isVideoView("home"), "Home has no camera picker");
+      ["Home", "Videos", "Forecast", "Storage", "Capture health", "Config"]);
+    assert.deepEqual(M.NAV_ITEMS.filter(i => M.isVideoView(i.type)).map(i => i.type), ["videos"]);
+    assert.ok(!M.isVideoView("home"));
+    for (const old of ["daily", "yearly", "events"]) assert.ok(!M.isVideoView(old), old);
+    assert.ok(!INDEX.includes("camera-group"), "the header camera picker is gone: the gallery has its own");
   });
   test("the page has one <nav aria-label=Main> and no leftover pills or view select", () => {
     assert.match(INDEX, /<nav class="main-nav" id="types" aria-label="Main">/);
@@ -311,7 +314,7 @@ test.describe("event labels", () => {
     assert.equal(M.formatEventLabel("2026-12-06_wind-3_0905"), "Wind 3 · 09:05");
     assert.equal(M.formatEventLabel("not an event"), null);
     assert.equal(M.formatEventLabel(undefined), null);
-    assert.match(APP_JS, /title: v\.label \+ "\.mp4"/);
+    assert.match(APP_JS, /title: `\$\{item\.label\}\.mp4`/);
   });
 });
 
@@ -365,53 +368,56 @@ test("RL-31: shouldAutoplay truth table", () => {
   assert.equal(f("yes", false), false);
 });
 
-test("RL-31: webapp.autoplay applies now, and has a Config control", () => {
+test("RL-31 / RL-25 G12: webapp.autoplay still applies now, but Config no longer renders a control for it", () => {
   assert.equal((M.appliesFor("webapp.autoplay") || {}).when, "now");
   assert.equal(M.appliesTag("webapp.autoplay"), null);
-  assert.ok(renderedPaths().has("webapp.autoplay"), "no control renders webapp.autoplay");
-});
-
-test("RL-31: play() decides by shouldAutoplay and sets preload by it", () => {
-  const body = APP_JS.slice(APP_JS.indexOf("function play(v, itemEl, opts)"));
-  const fn = body.slice(0, body.indexOf("\n}\n"));
-  assert.ok(fn.length > 200, "play() not found");
-  assert.ok(!/autoplay:\s*true/.test(fn), "play() still hard-codes autoplay: true");
-  assert.match(fn, /M\.shouldAutoplay\(\{explicit: !!\(opts && opts\.explicit\), setting: state\.autoplay\}\)/);
-  assert.match(fn, /autoplay: playNow/);
-  assert.match(fn, /preload: playNow \? "auto" : "metadata"/);
-  assert.match(fn, /if \(playNow\) \{\s*const started = video\.play\(\)/);
-});
-
-test("RL-31: list clicks and Home's Play/card links are explicit; opening a view is not", () => {
-  assert.match(APP_JS, /div\.onclick = \(\) => play\(v, div, \{explicit: true\}\)/);
-  assert.match(APP_JS, /homeOpenVideo\(v\.type, v\.camera, v\.label, true\)/);               // Play button
-  assert.match(APP_JS, /homeOpenVideo\("daily", c\.name, yesterday, true\)/);
-  assert.match(APP_JS, /homeOpenVideo\("yearly", c\.name, null, true\)/);
-  assert.doesNotMatch(APP_JS, /homeOpenVideo\("events", c\.name[^)]*true/);   // Events card just opens
-  // The only other play() call is renderList's, passing the flag from Home's request.
-  const calls = [...APP_JS.matchAll(/\bplay\(([^)]*)\)/g)].map(m => m[1]).filter(a => /^\w+, \w+/.test(a) && a !== "v, itemEl, opts");   // not the definition
-  assert.deepEqual(calls.sort(), ["pick, pickEl, {explicit}", "v, div, {explicit: true}"].sort());
-});
-
-test("RL-31: load() re-reads the setting and a refresh keeps the playing video", () => {
+  assert.ok(!renderedPaths().has("webapp.autoplay"), "a control still renders webapp.autoplay");
+  assert.doesNotMatch(APP_JS, /checkboxField\("webapp\.autoplay"/);
+  assert.doesNotMatch(APP_JS, /Autoplay videos/);
+  // ...while the kept pieces are all still there.
   assert.match(APP_JS, /state\.autoplay = data\.autoplay === true/);
-  assert.match(APP_JS, /else refresh\(\{keep: true\}\)/);
-  const fn = APP_JS.slice(APP_JS.indexOf("function renderList(opts)"));
-  const body = fn.slice(0, fn.indexOf("\n}\n"));
-  const keepAt = body.indexOf("if (keepEl)");
-  const playAt = body.indexOf("play(pick, pickEl");
-  assert.ok(keepAt > 0 && playAt > keepAt, "the keep-current return must come before play()");
-  assert.match(body.slice(keepAt, playAt), /return;/);
-  // Only a refresh asks to keep; navigation and delete call refresh()/renderList() bare.
-  assert.equal([...APP_JS.matchAll(/keep: true/g)].length, 1);
+  assert.equal(typeof M.shouldAutoplay, "function");
 });
 
-test("a refresh keeps the player only while the watched file is unchanged, and reopens a rebuilt one", () => {
-  const body = APP_JS.slice(APP_JS.indexOf("function renderList(opts)"), APP_JS.indexOf("function play(v, itemEl, opts)"));
-  assert.ok(body.length > 0);
-  assert.match(body, /same\.built_at === cur\.built_at && same\.size_mb === cur\.size_mb/);
-  assert.match(body, /const rebuiltEl = opts && opts\.keep && !want && same/);
-  assert.match(body, /pick = same;/);
+test("RL-25 G12: the player loads metadata only until playback starts, and no card or view autoplays", () => {
+  const body = APP_JS.slice(APP_JS.indexOf("function openPlayer(item, opts)"));
+  const fn = body.slice(0, body.indexOf("\n}\n"));
+  assert.ok(fn.length > 500, "openPlayer() not found");
+  assert.match(fn, /preload: "metadata"/);
+  assert.match(fn, /video\.addEventListener\("play", \(\) => \{ video\.preload = "auto"; \}, \{once: true\}\)/);
+  assert.ok(!/autoplay:\s*true/.test(fn), "openPlayer() hard-codes autoplay");
+  // It plays only when asked to: a card click, Home's Play link, stepping. A followed link does not.
+  assert.match(fn, /if \(opts\.play\) \{\s*const started = video\.play\(\)/);
+  assert.match(APP_JS, /card\.onclick = \(\) => openPlayer\(item, \{trigger: card, play: true\}\)/);
+  assert.match(APP_JS, /G\.want = videos\.v \? \{key: videos\.v, play: false\} : null;/);
+  assert.match(APP_JS, /G\.want = parsed\.v \? \{key: parsed\.v, play: false\} : null;/);
+  assert.match(APP_JS, /\{key: \{camera, type, label\}, play: true\}/);   // Home's Play
+  assert.doesNotMatch(APP_JS, /\.autoplay\s*=\s*true|autoplay: true/);
+});
+
+test("RL-25: a build-finished refresh redraws the gallery but never closes or restarts an open player", () => {
+  assert.match(APP_JS, /else refresh\(\{keep: true\}\)/);
+  const fn = APP_JS.slice(APP_JS.indexOf("async function renderVideos(opts)"));
+  const body = fn.slice(0, fn.indexOf("\n}\n"));
+  assert.ok(body.length > 300, "renderVideos() not found");
+  assert.doesNotMatch(body, /closePlayer|openPlayer\(.*G\.player|PLAYER\./, "a refresh must not touch the player");
+  // Only a pending link (G.want) opens a player from a render, and a refresh has none.
+  assert.equal([...body.matchAll(/openPlayer\(/g)].length, 1);
+  assert.match(body, /const keep = !!\(opts && opts\.keep\) && !!G\.data;/);
+  // The only other place that closes the player on a refresh is leaving the view.
+  const refresh = APP_JS.slice(APP_JS.indexOf("function refresh(opts)"), APP_JS.indexOf("document.getElementById(\"types\").addEventListener"));
+  assert.match(refresh, /if \(!M\.isVideoView\(state\.type\)\) closePlayer\(\{fromHash: true\}\);/);
+  // Only load() (the build-finished poll) and a delete's own redraw ask to keep.
+  assert.equal([...APP_JS.matchAll(/keep: true/g)].length, 2);
+});
+
+test("RL-25: the player's keys (arrows, Space) live on the dialog itself, so only an open player hears them", () => {
+  assert.match(APP_JS, /dlg\.addEventListener\("keydown", e => \{\s*if \(!dlg\.open/);
+  assert.match(APP_JS, /e\.key === "ArrowLeft"/);
+  assert.match(APP_JS, /e\.key === "ArrowRight"/);
+  assert.match(APP_JS, /e\.key === " "/);
+  assert.match(APP_JS, /dlg\.oncancel = e => \{ e\.preventDefault\(\); closePlayer\(\); \};/);   // Escape
+  assert.equal([...APP_JS.matchAll(/ArrowLeft/g)].length, 1, "arrow keys are handled in one place only");
 });
 
 test("a successful Config save applies autoplay to this page at once, like the accent", () => {

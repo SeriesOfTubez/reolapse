@@ -10,6 +10,10 @@ Specific date / camera:
 Yearly video (rebuild any time; uses frames archived by the daily build):
     python build_timelapse.py yearly --year 2026
 
+Thumbnails (poster + hover sprite) for videos built before they existed; the
+nightly daily build does this by itself, this is the manual form:
+    python build_timelapse.py thumbs
+
 Only one build runs at a time (a lock file in the storage root). A second one
 exits 75 unless given --wait, which waits for the running build.
 """
@@ -38,8 +42,11 @@ import events
 from common import (build_lock_wait_minutes, build_status_path, camera_events_enabled,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
-                    local_today, probe_frame_count, read_build_status, record_build_history,
-                    snapshots_dir, tzinfo_for, videos_dir, yearly_frames_dir)
+                    local_today, mp4_duration_seconds, probe_frame_count, read_build_status,
+                    record_build_history, remove_video_files, sidecar_path, snapshots_dir,
+                    sprite_detail as sprite_detail_setting, sweep_orphan_sidecars,
+                    clear_sprite_redo_request, read_sprite_redo_request,
+                    tzinfo_for, videos_dir, yearly_frames_dir)
 
 log = logging.getLogger("timelapse")
 
@@ -69,6 +76,8 @@ def holder_text(holder):
 def describe_command(args):
     """The command line as shown in the lock file and the refusal message."""
     parts = [args.command]
+    if getattr(args, "redo", False):
+        parts.append("--redo")
     for flag, attr in (("--date", "date"), ("--year", "year"), ("--camera", "camera")):
         value = getattr(args, attr, None)
         if value is not None:
@@ -162,15 +171,27 @@ def _acquire(fd, path, wait_seconds, poll_seconds):
 
 
 @contextlib.contextmanager
-def build_status(cfg, kind, label):
+def build_status(cfg, kind, label, history=True):
     """Mark a build running in data/build_status.json for the duration, then
     idle, so the web UI can show a "building…" indicator. Best-effort — a
     status-write failure never affects the build itself.
 
     Yields a heartbeat callable; call it as work completes so a build that runs
-    for hours is not mistaken for one that died."""
+    for hours is not mistaken for one that died.
+
+    `history=False` is for work that is not a video build (the hover-preview
+    redo): it writes no build-history line (so it can never become a gallery
+    "Build failed" card), and when it succeeds it hands back the previous
+    `last` record, so it does not hide the failure of the daily build that ran
+    just before it."""
     path = build_status_path(cfg)
     started = time.time()
+    previous_last = None
+    if not history:
+        try:
+            previous_last = json.loads(path.read_text(encoding="utf-8")).get("last")
+        except (OSError, ValueError, AttributeError):
+            previous_last = None
 
     def _write(payload):
         try:
@@ -187,7 +208,9 @@ def build_status(cfg, kind, label):
                 "started_epoch": started,
                 "heartbeat_epoch": time.time(),
                 "detail": detail,
-                "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                # When the build STARTED (MQTT publishes it): from `started`,
+                # not the clock at this heartbeat.
+                "started_at": dt.datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S")})
 
     # The caller fills these in as it learns them: which cameras the build
     # covers, and which of them failed. They only feed the history line.
@@ -202,12 +225,16 @@ def build_status(cfg, kind, label):
         raise
     finally:
         seconds = round(time.time() - started, 1)
-        _write({"state": "idle", "last": {
-            "kind": kind, "label": str(label), "ok": ok,
-            "seconds": seconds,
-            "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}})
-        record_history(cfg, kind, label, heartbeat.cameras, ok, seconds,
-                       None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"))
+        if not history and ok and isinstance(previous_last, dict):
+            _write({"state": "idle", "last": previous_last})
+        else:
+            _write({"state": "idle", "last": {
+                "kind": kind, "label": str(label), "ok": ok,
+                "seconds": seconds,
+                "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}})
+        if history:
+            record_history(cfg, kind, label, heartbeat.cameras, ok, seconds,
+                           None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"))
 
 
 def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None):
@@ -274,7 +301,7 @@ def cleanup_stale_build_files(cfg, now=None):
             for p in type_dir.iterdir():
                 if p.name.startswith(WORKDIR_PREFIX) and p.is_dir() and not p.is_symlink():
                     candidates.append(p)
-                elif p.name.endswith(".mp4.part") and p.is_file():
+                elif p.name.endswith((".mp4.part", ".jpg.part")) and p.is_file():
                     candidates.append(p)
     yroot = yearly_frames_dir(cfg)
     if yroot.is_dir():
@@ -347,6 +374,299 @@ def run_ffmpeg(cmd, total=None, progress=None, interval=5.0):
         raise subprocess.CalledProcessError(rc, cmd)
 
 
+# --- Sidecars: poster, hover sprite, frame clock (RL-19) ----------------------
+POSTER_WIDTH = 640
+SPRITE_FRAMES = 12
+SPRITE_FRAME_WIDTH = 240
+SIDECAR_TIMEOUT_SECONDS = 300
+FRAMES_FILE_VERSION = 1
+
+
+def _ffmpeg_image(cmd, dest: Path):
+    """Run an ffmpeg that writes one JPEG, via `<dest>.part` and a rename so a
+    reader never sees half a file. The command is an argument list (never a
+    shell) and the output path is always derived from the validated video path
+    by the callers. Returns True when a non-empty file ended up at `dest`."""
+    part = dest.with_name(dest.name + ".part")
+    try:
+        subprocess.run(cmd + ["-f", "image2", "-update", "1", str(part)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=SIDECAR_TIMEOUT_SECONDS)
+        if not part.is_file() or part.stat().st_size == 0:
+            return False
+        os.replace(part, dest)
+        return True
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        log.warning("thumbnail for %s failed: %s", dest.name,
+                    (getattr(exc, "stderr", None) or b"").decode("utf-8", "replace").strip()[-300:] or exc)
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            part.unlink()
+
+
+# A sprite is read keyframes-only when the video has at least this many
+# keyframes, so at least half of its 12 tiles show different moments.
+SPRITE_MIN_KEYFRAMES = SPRITE_FRAMES // 2
+
+
+def keyframe_count(video: Path):
+    """Keyframes in the video, from the packet flags (no decoding: ~1 s for an
+    896 MB daily on the 2-core VM). 0 when it can't be read."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0",
+                              "-show_entries", "packet=flags", "-of", "csv=p=0", str(video)],
+                             check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, timeout=SIDECAR_TIMEOUT_SECONDS).stdout
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError):
+        return 0
+    return sum(1 for line in out.splitlines() if "K" in line)
+
+
+def _thumb_image(video: Path, dest: Path, before_input, after_input, keyframes_only=True):
+    """Make one sidecar image, reading keyframes only (`-skip_frame nokey`) when
+    asked. Decoding every frame of a long timelapse is what costs: on the 2-core
+    VM a 250 s / 896 MB daily took 119 s for its sprite, keyframes only 4 s.
+    A clip with ONE keyframe (most event clips) gives keyframes-only nothing to
+    show and ffmpeg still exits 0 without writing a file: then, and whenever
+    keyframes-only is not asked for, the video is decoded in full (such clips
+    are short, so that is cheap)."""
+    base = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    tail = ["-i", str(video)] + after_input
+    if keyframes_only and _ffmpeg_image(base + ["-skip_frame", "nokey"] + before_input + tail, dest):
+        return True
+    return _ffmpeg_image(base + before_input + tail, dest)
+
+
+def make_poster(video: Path):
+    """`<name>.jpg`: the first keyframe at or after half the video's length
+    (the exact frame there when the video has no keyframe after it), 640 px wide."""
+    duration = mp4_duration_seconds(video)
+    at = max(0.0, duration * 0.5) if duration else 0.0
+    return _thumb_image(video, sidecar_path(video, ".jpg"), ["-ss", f"{at:.3f}"],
+                        ["-frames:v", "1", "-vf", f"scale={POSTER_WIDTH}:-2", "-q:v", "4"])
+
+
+def make_sprite(video: Path, detail="fast"):
+    """`<name>.sprite.jpg`: 12 frames evenly spaced over the video, 240 px wide
+    each, in one row (`fps` picks the frame nearest each 1/12 of the way). Needs
+    the length from the MP4 header; without it no sprite is made (the card
+    simply has no hover scrub).
+
+    `tpad` holds the last frame to the video's end: keyframes-only input stops
+    at the last keyframe, and without it `fps` ran out early and the tile filter
+    padded the last tiles with black (seen on a real 70 s daily). Videos with
+    fewer than SPRITE_MIN_KEYFRAMES keyframes are decoded in full, since
+    keyframes-only would repeat one or two moments across most tiles.
+
+    detail="exact" (storage.sprite_detail) always decodes every frame: no
+    keyframe probe and no `-skip_frame`. Anything else is the fast behaviour."""
+    duration = mp4_duration_seconds(video)
+    if not duration or duration <= 0:
+        log.warning("no readable duration for %s, skipping its hover sprite", video.name)
+        return False
+    vf = (f"tpad=stop_mode=clone:stop_duration={duration:.3f},"
+          f"fps={SPRITE_FRAMES / duration:.6f},scale={SPRITE_FRAME_WIDTH}:-2,"
+          f"tile={SPRITE_FRAMES}x1")
+    return _thumb_image(video, sidecar_path(video, ".sprite.jpg"), [],
+                        ["-vf", vf, "-frames:v", "1", "-q:v", "5"],
+                        keyframes_only=detail != "exact"
+                        and keyframe_count(video) >= SPRITE_MIN_KEYFRAMES)
+
+
+def frame_times(frames):
+    """Seconds since local midnight for each frame, from its HHMMSS file name, in
+    the order given. None when any name is not HHMMSS (nothing is guessed)."""
+    out = []
+    for f in frames:
+        stem = Path(f).stem
+        if len(stem) != 6 or not stem.isdigit():
+            return None
+        out.append(frame_seconds_of(stem))
+    return out
+
+
+def write_frames_file(video: Path, frames, frame_clock):
+    times = frame_times(frames)
+    if times is None:
+        return False
+    dest = sidecar_path(video, ".frames.json")
+    part = dest.with_name(dest.name + ".part")
+    try:
+        part.write_text(json.dumps({"v": FRAMES_FILE_VERSION, "date": frame_clock["date"],
+                                    "tz": frame_clock.get("tz"), "times": times},
+                                   separators=(",", ":")), encoding="utf-8")
+        os.replace(part, dest)
+        return True
+    except OSError:
+        log.warning("could not write %s", dest.name, exc_info=True)
+        with contextlib.suppress(OSError):
+            part.unlink()
+        return False
+
+
+def finish_sidecars(video: Path, frames, frame_clock=None, sprite_detail="fast"):
+    """After a (re)build: drop the previous sidecars so a stale poster never sits
+    beside a new video, then make the new ones. Never raises."""
+    try:
+        for suffix in (".jpg", ".sprite.jpg", ".frames.json"):
+            sidecar_path(video, suffix).unlink(missing_ok=True)
+        make_poster(video)
+        make_sprite(video, sprite_detail)
+        if frame_clock:
+            write_frames_file(video, frames, frame_clock)
+    except Exception:
+        log.exception("sidecar files for %s failed (the video itself is fine)", video.name)
+
+
+def iter_videos(cfg, camera=None):
+    root = videos_dir(cfg)
+    if not root.is_dir():
+        return
+    for cam_dir in sorted(root.iterdir()):
+        if not cam_dir.is_dir() or (camera and cam_dir.name != camera):
+            continue
+        for kind in ("daily", "yearly", "events"):
+            kind_dir = cam_dir / kind
+            if kind_dir.is_dir() and not kind_dir.is_symlink():
+                yield from sorted(kind_dir.glob("*.mp4"))
+
+
+def backfill_sidecars(cfg, camera=None, detail=None):
+    """Make the poster and sprite for every existing video that lacks one.
+    Idempotent: a video that has both is left alone. The frame-clock file is
+    NOT backfilled (the frames it needs are usually pruned by now). Returns
+    (videos_touched, files_made). `detail` is storage.sprite_detail unless given."""
+    touched = made = 0
+    if detail is None:
+        detail = sprite_detail_setting(cfg, warn=log.warning)
+    for video in iter_videos(cfg, camera):
+        todo = [(s, fn) for s, fn in ((".jpg", make_poster),
+                                      (".sprite.jpg", lambda v: make_sprite(v, detail)))
+                if not sidecar_path(video, s).is_file()]
+        if not todo:
+            continue
+        touched += 1
+        for _suffix, fn in todo:
+            try:
+                made += 1 if fn(video) else 0
+            except Exception:
+                log.exception("thumbnail backfill failed for %s", video.name)
+    return touched, made
+
+
+def redo_sprites(cfg, camera=None, progress=None):
+    """Remake the hover-preview sprite of every existing video with the current
+    storage.sprite_detail, and make the poster of any video that has none (a
+    redo is what someone presses to get previews, so a card must not be left
+    blank; an existing poster is kept: the detail setting does not change it).
+    Frames files are not touched. Each image is written through `<name>.….part`
+    and renamed into place only once it exists, so a failure leaves the old
+    sprite in place. `progress(done, total, camera_name)` is called before each
+    video. Returns (videos, remade, failed) for the sprites."""
+    detail = sprite_detail_setting(cfg, warn=log.warning)
+    videos = list(iter_videos(cfg, camera))
+    remade = failed = posters = 0
+    for done, video in enumerate(videos, start=1):
+        if progress:
+            progress(done, len(videos), video.parent.parent.name)
+        if not sidecar_path(video, ".jpg").is_file():
+            try:
+                posters += 1 if make_poster(video) else 0
+            except Exception:
+                log.exception("poster for %s failed during the preview redo", video.name)
+        try:
+            if make_sprite(video, detail):
+                remade += 1
+            else:
+                failed += 1
+        except Exception:
+            failed += 1
+            log.exception("preview redo failed for %s", video.name)
+    if posters:
+        log.info("preview redo also made %d missing poster(s)", posters)
+    return len(videos), remade, failed
+
+
+class PreviewRedoFailed(Exception):
+    """A redo that had videos to do and remade none of them: something
+    systematic (ffmpeg missing or broken), not one bad video."""
+
+
+def _redo_with_status(cfg, camera):
+    """redo_sprites under a build-status indicator ("12 of 311 · front"), with
+    no build-history line: this is not a video build. Remaking NONE of the
+    videos it had is a failure (the header shows it, a queued request stays for
+    the next night, the CLI exits non-zero); a few videos failing is not (each
+    keeps its old sprite and is logged)."""
+    with build_status(cfg, "thumbs", camera or "all cameras", history=False) as heartbeat:
+        def beat(done, total, cam):
+            heartbeat(f"{done} of {total} · {cam}")
+        total, remade, failed = redo_sprites(cfg, camera, progress=beat)
+        if total and not remade:
+            raise PreviewRedoFailed(f"no hover preview could be remade ({failed} of {total} failed)")
+        return total, remade, failed
+
+
+def run_requested_sprite_redo(cfg):
+    """The queued "redo tonight" request, if any: run it, and delete the request
+    only after it has run to the end (an exception leaves it for the next night).
+    A video whose sprite could not be remade is logged and keeps its old sprite;
+    it does not keep the request alive forever."""
+    request = read_sprite_redo_request(cfg)
+    if not request["queued"]:
+        return
+    camera = request.get("camera")
+    names = [c["name"] for c in cfg.get("cameras") or []]
+    if camera and camera not in names:
+        log.warning("queued preview redo names a camera that is not configured; redoing all cameras")
+        camera = None
+    total, remade, failed = _redo_with_status(cfg, camera)
+    log.info("preview redo: %d video(s), %d remade, %d failed", total, remade, failed)
+    clear_sprite_redo_request(cfg)
+
+
+def nightly_maintenance(cfg):
+    """Housekeeping that rides at the end of the nightly daily build, inside its
+    build lock: backfill missing thumbnails, run a queued preview redo, sweep
+    orphaned sidecars. A failure is logged and never changes the build's
+    outcome. (RL-30's "retry days that have frames but no video" belongs here
+    too.)"""
+    try:
+        touched, made = backfill_sidecars(cfg)
+        if touched:
+            log.info("thumbnail backfill: %d video(s) needed files, %d file(s) made",
+                     touched, made)
+    except Exception:
+        log.exception("thumbnail backfill failed (the daily build is unaffected)")
+    try:
+        run_requested_sprite_redo(cfg)
+    except Exception:
+        log.exception("queued preview redo failed; the request stays for the next night "
+                      "(the daily build is unaffected)")
+    try:
+        swept = sweep_orphan_sidecars(cfg)
+        if swept:
+            log.info("removed %d orphaned thumbnail file(s)", swept)
+    except Exception:
+        log.exception("orphan sidecar sweep failed (the daily build is unaffected)")
+
+
+def cmd_thumbs(cfg, args):
+    if getattr(args, "redo", False):
+        try:
+            total, remade, failed = _redo_with_status(cfg, args.camera)
+        except PreviewRedoFailed as exc:
+            log.error("preview redo failed: %s", exc)
+            sys.exit(1)
+        log.info("preview redo: %d video(s), %d remade, %d failed", total, remade, failed)
+        return
+    touched, made = backfill_sidecars(cfg, args.camera)
+    swept = sweep_orphan_sidecars(cfg)
+    log.info("thumbnails: %d video(s) needed files, %d file(s) made, %d orphan(s) removed",
+             touched, made, swept)
+
+
 DEFAULT_MAX_BITRATE_MBPS = 30
 
 X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast",
@@ -354,7 +674,8 @@ X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast",
 
 
 def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=0,
-                max_bitrate_mbps=0, metadata=None, preset="medium", progress=None):
+                max_bitrate_mbps=0, metadata=None, preset="medium", progress=None,
+                frame_clock=None, sprite_detail="fast"):
     """Encode an ordered list of JPEGs into an mp4.
 
     Frames are hardlinked (copy fallback) into a temp dir as a numbered
@@ -378,6 +699,14 @@ def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=
     Timelapse frames change everywhere at once -- clouds, foliage, light -- so
     CRF alone puts a high-resolution camera at 100+ Mbps, far more than the
     web UI can stream to a browser without stalling and dropping frames.
+
+    `frame_clock` ({"date": "YYYY-MM-DD", "tz": name-or-None}) makes the build
+    write `<name>.frames.json` (the local clock time of every frame, in video
+    order) beside the video; yearly videos pass nothing and get none. The poster
+    and hover sprite (RL-19) are always made once the mp4 is in place; a sidecar
+    failure is logged and never fails the build. `sprite_detail` ("fast" or
+    "exact", storage.sprite_detail) is passed in by the caller, as `frame_clock`
+    is, so this function never reads the config itself.
     """
     if preset not in X264_PRESETS:
         log.warning("unknown preset %r, falling back to medium", preset)
@@ -454,6 +783,7 @@ def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=
             part_path.unlink(missing_ok=True)
             raise
     log.info("wrote %s (%d frames, %.1f MB)", out_path, len(frames), size_mb)
+    finish_sidecars(out_path, frames, frame_clock, sprite_detail)
 
 
 def max_bitrate_mbps(cfg):
@@ -661,6 +991,9 @@ def cmd_daily(cfg, args):
         # frozen on stale numbers for as long as builds keep failing -- exactly
         # when accurate free space matters most.
         elapsed = time.time() - start
+        # After `elapsed` is taken, so a night of thumbnail backfill never
+        # inflates the recorded build time. Still inside the build lock.
+        nightly_maintenance(cfg)
         log.info("daily build for %s finished in %.1f min%s", date, elapsed / 60,
                  f" ({len(failed)} camera(s) failed)" if failed else "")
         try:
@@ -713,6 +1046,8 @@ def build_camera_day(cfg, cam, date, season, progress=None):
             preset=d.get("preset", "medium"),
             metadata=season,
             progress=progress,
+            frame_clock={"date": date.isoformat(), "tz": events.resolve_timezone(cfg)},
+            sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
         )
     archive_yearly_frames(cfg, cam["name"], date, frames)
 
@@ -752,7 +1087,7 @@ def prune_daily_videos(cfg, cam_name):
         except ValueError:
             continue
         if file_date < cutoff:
-            f.unlink()
+            remove_video_files(f)
             log.info("%s: pruned daily video %s (older than %d days)",
                       cam_name, f.name, days)
 
@@ -777,7 +1112,7 @@ def prune_yearly_videos(cfg, cam_name):
         except ValueError:
             continue
         if year < cutoff_year:
-            f.unlink()
+            remove_video_files(f)
             log.info("%s: pruned yearly video %s (older than %d years; frames are "
                       "kept forever — rebuild any time with `yearly --year %d`)",
                       cam_name, f.name, years, year)
@@ -800,7 +1135,7 @@ def prune_event_videos(cfg):
                 except ValueError:
                     continue
                 if file_date < cutoff:
-                    f.unlink()
+                    remove_video_files(f)
                     log.info("%s: pruned event video %s (older than %d days)",
                               cam["name"], f.name, days)
 
@@ -1021,6 +1356,8 @@ def build_event_videos(cfg, date, camera=None):
                     max_bitrate_mbps=max_bitrate_mbps(cfg),
                     preset=ev.get("preset", "medium"),
                     metadata=season,
+                    frame_clock={"date": date.isoformat(), "tz": events.resolve_timezone(cfg)},
+                    sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
                 )
                 index.append({
                     "date": date.isoformat(), "tag": tag, "camera": cam["name"],
@@ -1106,6 +1443,7 @@ def build_camera_year(cfg, cam, year, args, progress=None):
         max_bitrate_mbps=max_bitrate_mbps(cfg),
         preset=y.get("preset", "medium"),
         progress=progress,
+        sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
     )
     try:
         prune_yearly_videos(cfg, cam["name"])
@@ -1171,6 +1509,14 @@ def main():
                           help="YYYY-MM-DD, 'today', or 'yesterday' (default)")
     p_events.add_argument("--camera", default=None, help="only this camera")
 
+    p_thumbs = sub.add_parser("thumbs", parents=[shared],
+                              help="make missing poster/sprite thumbnails for every "
+                                   "existing video (idempotent; also runs after each daily build)")
+    p_thumbs.add_argument("--camera", default=None, help="only this camera")
+    p_thumbs.add_argument("--redo", action="store_true",
+                          help="remake the hover-preview sprite of every existing video with "
+                               "the current storage.sprite_detail, and make any missing poster")
+
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
@@ -1192,6 +1538,8 @@ def main():
                 cmd_daily(cfg, args)
             elif args.command == "events":
                 cmd_events(cfg, args)
+            elif args.command == "thumbs":
+                cmd_thumbs(cfg, args)
             else:
                 cmd_yearly(cfg, args)
     except BuildLocked as exc:

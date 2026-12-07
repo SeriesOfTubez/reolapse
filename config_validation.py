@@ -5,7 +5,7 @@ Flask, no I/O, so capture can import it without pulling in the web stack.
 
 import re
 
-from common import (BUILD_LOCK_WAIT_MINUTES, WEBAPP_SETTINGS,
+from common import (BUILD_LOCK_WAIT_MINUTES, SPRITE_DETAILS, WEBAPP_SETTINGS,
                     build_lock_wait_minutes_valid, tzinfo_for, webapp_setting_valid)
 
 ENV_VAR_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
@@ -207,6 +207,9 @@ def validate_config(cfg):
         problems.append("storage.build_lock_wait_minutes must be a whole number of "
                         f"minutes between {BUILD_LOCK_WAIT_MINUTES[1]} and "
                         f"{BUILD_LOCK_WAIT_MINUTES[2]}")
+    detail = (cfg.get("storage") or {}).get("sprite_detail")
+    if detail is not None and (not isinstance(detail, str) or detail not in SPRITE_DETAILS):
+        problems.append("storage.sprite_detail must be one of: " + ", ".join(SPRITE_DETAILS))
     problems += validate_mqtt(cfg.get("mqtt"))
 
     # Minimum poll interval — faster than this risks overloading the camera/NVR.

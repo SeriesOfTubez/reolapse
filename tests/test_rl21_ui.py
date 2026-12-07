@@ -575,7 +575,10 @@ class Phase3Shell(Env):
 
     def test_served_page_has_the_dialog_the_toast_stack_and_one_main_nav(self):
         html = self.client().get("/").get_data(as_text=True)
-        self.assertEqual(html.count("<dialog"), 1)
+        # The shared confirm dialog, plus the video player (RL-25), which has to
+        # stay open underneath a confirm (Delete asks first).
+        self.assertEqual(html.count("<dialog"), 2)
+        self.assertIn('<dialog id="player-dialog"', html)
         self.assertIn('id="toasts"', html)
         self.assertIn('role="region"', html)
         self.assertEqual(len(re.findall(r'<nav[^>]*aria-label="Main"', html)), 1)

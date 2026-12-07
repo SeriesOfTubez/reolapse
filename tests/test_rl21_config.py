@@ -125,7 +125,8 @@ class ConfigPageSource(unittest.TestCase):
 
     def test_save_is_the_pages_one_primary_button_and_starts_disabled(self):
         primaries = [m.start() for m in re.finditer(r"is-primary", self.js)]
-        self.assertEqual(len(primaries), 2, "the Unlock button on the locked screen and Save")
+        self.assertEqual(len(primaries), 3, "the Unlock button on the locked screen, Save, and the "
+                                            "player's Download button (RL-25)")
         save = function_text(self.js, "renderConfigForm")
         self.assertEqual(save.count("is-primary"), 1)
         m = re.search(r'const saveBtn = h\("button", \{([^}]*)\}\)', save)

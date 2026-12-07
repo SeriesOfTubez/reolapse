@@ -378,8 +378,6 @@ header {
 }
 .help-dropdown a:hover { background: var(--surface-2); color: var(--text-1); }
 
-.nav-group { display: flex; align-items: center; gap: var(--space-2); }
-.nav-group[hidden] { display: none; }
 .nav-label { color: var(--text-3); font-size: var(--fs-xs); }
 .cam-select select { background: var(--surface-1); color: var(--text-2); }
 .cam-select select:hover { color: var(--text-1); }
@@ -387,7 +385,6 @@ header {
 
 @media (max-width: 1023px) {
   .main-nav { order: 3; flex: 1 0 100%; overflow-x: auto; scrollbar-width: thin; padding-bottom: var(--space-1); }
-  .nav-group { order: 4; }
 }
 
 /* ---------------------------------------------------------------- layout */
@@ -1080,6 +1077,119 @@ details.more[open] { flex: 1 0 100%; }
 
 /* RL-26: one quiet line of fine print in the Config footer. */
 .cfg-footnote { color: var(--text-2); font-size: var(--fs-xs); flex-basis: 100%; }
+
+/* ------------------------------------------------- videos gallery (RL-25) */
+/* The gallery fills the content column; the other views keep #player-area's
+   centred layout. The accent appears only on the primary Download button, focus
+   rings and the selected-state wash, like the rest of the page. */
+#player-area.is-gallery { align-items: stretch; }
+.gallery { width: 100%; max-width: 1600px; margin: 0 auto; }
+
+.vf-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+.vf-seg.buttons { margin: 0; }
+.vf-seg .button { margin: 0; }
+.buttons.has-addons .button.vf-type,
+.button.vp-num { color: var(--text-2); font-weight: var(--fw-regular); background: var(--surface-1); font-variant-numeric: tabular-nums; }
+.buttons.has-addons .button.vf-type:hover,
+.button.vp-num:hover { color: var(--text-1); }
+.buttons.has-addons .button.vf-type.is-selected,
+.button.vp-num.is-selected { background: var(--accent-quiet); color: var(--text-1); font-weight: var(--fw-medium); border-color: var(--border-strong); }
+.vf-select select { background: var(--surface-1); color: var(--text-2); }
+.vf-select select:hover { color: var(--text-1); }
+
+.vg-section { margin-bottom: var(--space-6); }
+/* Month headings stay under the top edge while their cards scroll past. */
+.vg-head {
+  /* Sticky offsets count from inside #player-area's padding (the gutter):
+     top: 0 left a gutter-tall gap above the stuck heading with cards
+     scrolling through it (seen on the VM). Pull it up flush with the edge. */
+  position: sticky; top: calc(-1 * var(--gutter)); z-index: 1;
+  display: flex; align-items: baseline; gap: var(--space-2);
+  margin: 0 0 var(--space-3); padding: var(--space-2) 0;
+  background: var(--surface-0); border-bottom: 1px solid var(--border);
+  font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text-1);
+}
+.vg-count { color: var(--text-3); font-size: var(--fs-xs); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.vg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(224px, 1fr)); gap: var(--space-4); }
+
+.vcard {
+  display: flex; flex-direction: column; min-width: 0; padding: 0; text-align: left;
+  background: var(--surface-1); color: var(--text-1); font: inherit;
+  border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+.vcard:hover { border-color: var(--border-strong); background: var(--surface-2); }
+.vcard.is-failed { border-color: var(--danger); }
+.vcard.is-skeleton { cursor: default; padding: var(--space-3); gap: var(--space-2); pointer-events: none; }
+.vc-poster { position: relative; display: block; width: 100%; aspect-ratio: 16 / 9; background: var(--surface-2); overflow: hidden; }
+.vc-poster img, .vc-sprite { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+.vc-poster img { object-fit: cover; }
+.vc-poster.is-empty { display: flex; align-items: center; justify-content: center; color: var(--text-3); }
+.vc-sprite { background-size: 1200% 100%; background-repeat: no-repeat; opacity: 0; pointer-events: none; }
+.vc-sprite.is-on { opacity: 1; }
+.vc-chip {
+  position: absolute; top: var(--space-2); left: var(--space-2);
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  background: rgba(10, 12, 18, 0.74); border-color: transparent; color: var(--text-1);
+}
+.vc-chip .ico { width: 12px; height: 12px; }
+.vc-dur {
+  position: absolute; right: var(--space-2); bottom: var(--space-2); padding: 0 var(--space-1);
+  background: rgba(10, 12, 18, 0.74); border-radius: var(--radius-xs); color: var(--text-1); font-size: var(--fs-xs);
+}
+.vc-fail-text { color: var(--danger); font-size: var(--fs-sm); }
+.vc-body { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-3); }
+.vc-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+.vc-date { font-size: var(--fs-sm); font-weight: var(--fw-medium); }
+.vc-size { color: var(--text-2); font-size: var(--fs-xs); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.vc-cam { color: var(--text-2); font-size: var(--fs-xs); }
+.vc-tag { color: var(--text-2); font-size: var(--fs-xs); }
+/* Neutral, not the accent. */
+.vc-progress { display: block; height: 4px; background: var(--surface-2); border-radius: var(--radius-xs); overflow: hidden; }
+.vc-progress-fill { display: block; height: 100%; background: var(--text-2); }
+
+.vp { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin-top: var(--space-6); font-size: var(--fs-sm); }
+.vp-showing { color: var(--text-2); font-variant-numeric: tabular-nums; }
+.vp-pages { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); }
+.vp-gap { color: var(--text-3); padding: 0 var(--space-1); }
+.vp-per { display: flex; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--fs-xs); }
+
+/* The player: the confirm dialog's surface and motion, wider. */
+.dialog.player-dialog { width: min(960px, calc(100vw - var(--space-8))); padding: var(--space-4) var(--space-6); }
+.player-dialog[open] { display: flex; flex-direction: column; gap: var(--space-3); }
+.player-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.player-title { margin: 0; }
+.player-meta { margin: 0; color: var(--text-2); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.player-stage { position: relative; display: flex; justify-content: center; background: #000; border-radius: var(--radius-md); overflow: hidden; }
+.player-stage video { display: block; width: 100%; max-width: 100%; max-height: 62vh; border-radius: 0; }
+.player-clock {
+  position: absolute; top: var(--space-2); left: var(--space-2); padding: 0 var(--space-2);
+  background: rgba(10, 12, 18, 0.74); border-radius: var(--radius-xs); color: var(--text-1);
+  font-size: var(--fs-sm); pointer-events: none; font-variant-numeric: tabular-nums;
+}
+.player-clock[hidden], .player-spans[hidden] { display: none; }
+.player-spans { position: relative; height: var(--space-2); background: var(--surface-2); border-radius: var(--radius-xs); }
+.player-span { position: absolute; top: 0; bottom: 0; min-width: 2px; background: var(--text-3); border-radius: var(--radius-xs); }
+.player-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); }
+.player-controls .buttons { margin: 0; }
+.player-controls .buttons .button { margin: 0; }
+.player-nav { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.player-strip { display: flex; gap: var(--space-2); margin-left: auto; max-width: 100%; overflow-x: auto; }
+.ps-item {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-1); width: 72px; flex: none;
+  padding: var(--space-1); background: none; color: var(--text-2); font: inherit;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer;
+}
+.ps-item:hover { border-color: var(--border-strong); color: var(--text-1); }
+.ps-item.is-current { background: var(--surface-2); border-color: var(--text-2); color: var(--text-1); }
+.ps-item img, .ps-blank { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: var(--surface-2); border-radius: var(--radius-xs); }
+.ps-label { font-size: var(--fs-xs); white-space: nowrap; }
+
+@media (max-width: 700px) {
+  .dialog.player-dialog { padding: var(--space-3); }
+  .vf-bar { gap: var(--space-2); }
+  .player-strip { margin-left: 0; flex-basis: 100%; }
+}
 
 /* ------------------------------------------------------------------ home */
 /* RL-24. Status colours are the semantic tokens (success, warning, danger) or
