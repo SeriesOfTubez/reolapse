@@ -237,6 +237,28 @@ def season_for_date(date, cache_dir, lat=None):
     return names[current]
 
 
+# Equinoxes and solstices by almanac.seasons() event code.
+SEASON_EVENT_KINDS = {0: "equinox", 1: "solstice", 2: "equinox", 3: "solstice"}
+
+
+def next_season_boundary(today, cache_dir, lat=None):
+    """The next equinox or solstice on or after `today` (a local date), named for
+    the season it starts in the hemisphere `lat` is in (north when unknown):
+    {"date", "name", "kind", "days_away"}, or None if none can be found.
+    Display only; it is not a recording tag."""
+    bounds = (_season_boundaries(today.year, cache_dir)
+              + _season_boundaries(today.year + 1, cache_dir))
+    names = SOUTHERN_SEASON_NAMES if (lat is not None and lat < 0) else NORTHERN_SEASON_NAMES
+    for boundary_date, code in sorted((_local_date(t), code) for code, t in bounds):
+        if boundary_date >= today:
+            kind = SEASON_EVENT_KINDS[code]
+            return {"date": boundary_date.isoformat(),
+                    "name": f"{names[code].capitalize()} {kind}",
+                    "kind": kind,
+                    "days_away": (boundary_date - today).days}
+    return None
+
+
 def sunrise_sunset(date, lat, lon, cache_dir, tz=None):
     """Local (sunrise, sunset) times as datetime.time for a given date and
     location. Either may be None during polar day/night, when the sun

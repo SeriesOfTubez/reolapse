@@ -37,10 +37,12 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, BUILD_LOCK_WAIT_MINUTES,  # noqa: E402
+from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_DAYS,  # noqa: E402
+                    BUILD_LOCK_WAIT_MINUTES, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
                     camera_events_enabled, check_storage_writable, load_config, read_capture_config,
-                    local_today, newest_frame, read_build_status,
+                    local_today, mp4_duration_seconds, newest_frame, read_build_history,
+                    read_build_status,
                     read_config_text, snapshots_dir, tzinfo_for, videos_dir,
                     webapp_setting, webapp_setting_valid, write_config_text)
 from config_validation import (ACCENT_COLORS, CAMERA_NAME_RE, ENV_VAR_RE,  # noqa: E402,F401
@@ -429,6 +431,95 @@ def recording_view(cfg):
     }
 
 
+# --- Latest-frame thumbnails (RL-24) ------------------------------------------
+# Only the width the Home cards use. The route is public, and every distinct
+# width means a new ffmpeg run, so an open range would let anyone keep the
+# server re-encoding by alternating values.
+THUMB_WIDTHS = (480,)
+THUMB_TIMEOUT_SECONDS = 20
+_THUMB_LOCKS = {}
+_THUMB_LOCKS_GUARD = threading.Lock()
+
+
+def _thumb_lock(camera):
+    with _THUMB_LOCKS_GUARD:
+        return _THUMB_LOCKS.setdefault(camera, threading.Lock())
+
+
+def make_thumbnail(cfg, camera, source, width):
+    """The camera's newest frame as a `width`-px JPEG under
+    <storage root>/thumbs/latest/<camera>.jpg, made once per new frame: the key
+    (width, frame name, mtime) sits beside it, and a request that finds the same
+    key serves the file as it is. Returns the thumbnail's path, or None when
+    ffmpeg is missing or fails (the caller then serves the full-size frame).
+    Written to a temp file and renamed, so two workers never leave half a JPEG."""
+    out_dir = Path(cfg["storage"]["root"]) / "thumbs" / "latest"
+    thumb = out_dir / f"{camera}.jpg"
+    key_file = out_dir / f"{camera}.key"
+    try:
+        stat = source.stat()
+    except OSError:
+        return None
+    key = f"{width}|{source.parent.name}/{source.name}|{stat.st_mtime_ns}"
+
+    def fresh():
+        try:
+            return thumb.is_file() and key_file.read_text(encoding="utf-8") == key
+        except OSError:
+            return False
+
+    if fresh():
+        return thumb
+    with _thumb_lock(camera):
+        if fresh():                      # another thread made it while this one waited
+            return thumb
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            log.warning("ffmpeg not found; serving the full-size frame for %s", camera)
+            return None
+        tmp = out_dir / f"{camera}.{os.getpid()}.{threading.get_ident()}.tmp.jpg"
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+            subprocess.run(
+                [ffmpeg, "-v", "error", "-y", "-i", str(source),
+                 "-vf", f"scale='min({width},iw)':-2", "-frames:v", "1", "-q:v", "4", str(tmp)],
+                check=True, capture_output=True, timeout=THUMB_TIMEOUT_SECONDS)
+            if not tmp.is_file() or tmp.stat().st_size == 0:
+                raise OSError("ffmpeg wrote no thumbnail")
+            os.replace(tmp, thumb)
+            key_tmp = out_dir / f"{camera}.key.{os.getpid()}.{threading.get_ident()}.tmp"
+            key_tmp.write_text(key, encoding="utf-8")
+            os.replace(key_tmp, key_file)
+        except (subprocess.SubprocessError, OSError) as exc:
+            log.warning("thumbnail for %s failed (%s); serving the full-size frame",
+                        camera, getattr(exc, "stderr", None) or exc)
+            return None
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return thumb
+
+
+def build_schedule_view(cfg):
+    """What the Home page's "Coming up" footer says about builds: when the
+    scheduled daily build runs (the shipped schedule: the same 00:10 in the
+    systemd timer and in scheduler.py), how many cameras are night-mode (their
+    build runs when the night ends, not at that time) and whether event clips
+    are on. Nothing secret."""
+    from scheduler import DAILY_AT
+    cams = [c for c in cfg.get("cameras") or [] if isinstance(c, dict) and c.get("name")]
+    night = 0
+    for cam in cams:
+        dl = camera_daylight_config(cfg, cam)
+        if dl.get("enabled") and str(dl.get("mode") or "day").strip().lower() == "night":
+            night += 1
+    import events
+    return {"daily_build_at": DAILY_AT.strftime("%H:%M"), "cameras": len(cams),
+            "night_cameras": night, "event_clips": bool(events.effective_tags(cfg, "video_tags"))}
+
+
 def create_app(cfg, config_path=None):
     app = Flask(__name__, static_folder="static")
     # Mutable so a config change can update what every route sees without
@@ -581,6 +672,11 @@ def create_app(cfg, config_path=None):
                             "label": f.stem,
                             "url": f"/videos/{cam_dir.name}/{vtype}/{f.name}",
                             "size_mb": round(stat.st_size / 1e6, 1),
+                            # Read from the MP4 header; None for a file that is
+                            # not (yet) a complete MP4. RL-24 / RL-25 show both.
+                            "duration_s": mp4_duration_seconds(f),
+                            "built_at": dt.datetime.fromtimestamp(stat.st_mtime)
+                                          .astimezone().isoformat(timespec="seconds"),
                         })
         videos.sort(key=lambda v: (v["camera"], v["type"], v["label"]), reverse=True)
         return jsonify({
@@ -595,6 +691,33 @@ def create_app(cfg, config_path=None):
         # Polled by the UI to show a "building videos…" indicator. Cheap: reads
         # one small JSON file the build process writes.
         return jsonify(read_build_status(state["cfg"]))
+
+    @app.get("/api/builds")
+    def builds():
+        """Finished builds from build_history.jsonl for the Home page: the lines
+        (newest first) and their totals. `recorded` is whether the history has
+        ever held a line, so "nothing in 7 days" and "never recorded" read
+        differently. Reasons are fixed phrases, never exception text."""
+        try:
+            days = max(1, min(BUILD_HISTORY_DAYS, int(request.args.get("days", 7))))
+        except (TypeError, ValueError):
+            days = 7
+        try:
+            everything = read_build_history(state["cfg"])
+            recent = read_build_history(state["cfg"], days)
+        except Exception:
+            log.exception("build history unreadable")
+            return jsonify({"error": "build history unavailable", "builds": []}), 503
+        ok = [b for b in recent if b.get("ok")]
+        seconds = [b["seconds"] for b in ok if isinstance(b.get("seconds"), (int, float))]
+        return jsonify({
+            "days": days,
+            "builds": recent,
+            "built": len(ok),
+            "failed": len(recent) - len(ok),
+            "avg_seconds": round(sum(seconds) / len(seconds), 1) if seconds else None,
+            "recorded": bool(everything),
+        })
 
     @app.get("/api/forecast")
     def forecast_upcoming():
@@ -620,6 +743,11 @@ def create_app(cfg, config_path=None):
             # trigger a recording. Nothing secret: tag lists, thresholds and
             # camera names, all of which /api/videos and the page already show.
             payload["recording"] = recording_view(cfg)
+            try:
+                payload["schedule"] = build_schedule_view(cfg)
+            except Exception:
+                log.exception("build schedule summary failed")
+                payload["schedule"] = None      # the footer just omits it
             return jsonify(payload)
         except Exception:
             # Only reached when there's nothing cached to fall back on either.
@@ -655,9 +783,9 @@ def create_app(cfg, config_path=None):
         try:
             import storage_stats
             storage_stats.write_stats(state["cfg"])
-        except Exception as exc:
+        except Exception:
             log.exception("manual storage stats refresh failed")
-            return jsonify({"error": f"could not refresh storage stats: {exc}"}), 500
+            return jsonify({"error": "could not refresh storage stats, see the web service log"}), 500
         return storage()
 
     def resolved_tz():
@@ -684,9 +812,11 @@ def create_app(cfg, config_path=None):
         try:
             import availability
             return jsonify(availability.report(cfg, days=days, tz=resolved_tz()))
-        except Exception as exc:
+        except Exception:
+            # No login on this route: the cause goes to the log, not the page.
             log.exception("availability report failed")
-            return jsonify({"error": str(exc), "days": []}), 500
+            return jsonify({"error": "availability unavailable, see the web service log",
+                            "days": []}), 500
 
     @app.post("/api/build")
     @require_config_auth
@@ -1081,6 +1211,21 @@ def create_app(cfg, config_path=None):
         path = found.resolve()
         if not path.is_relative_to(root):
             abort(404)
+        raw_width = request.args.get("w")
+        if raw_width is not None:
+            # A downscaled copy for the Home page's camera cards (RL-24): made
+            # once per new frame, ~40-80 KB instead of 0.4-1.35 MB.
+            width = next((w for w in THUMB_WIDTHS if raw_width == str(w)), None)
+            if width is None:
+                return jsonify({"error": "w must be "
+                                + " or ".join(str(w) for w in THUMB_WIDTHS)}), 400
+            thumb = make_thumbnail(cfg, camera, path, width)
+            if thumb is not None:
+                # no-cache, not no-store: the file is revalidated (ETag) on each
+                # use, and the page adds &f=<frame> when the frame changes.
+                resp = send_from_directory(thumb.parent, thumb.name, mimetype="image/jpeg")
+                resp.headers["Cache-Control"] = "no-cache"
+                return resp
         resp = send_from_directory(path.parent, path.name, mimetype="image/jpeg")
         resp.headers["Cache-Control"] = "no-store"
         return resp

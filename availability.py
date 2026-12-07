@@ -10,10 +10,13 @@ frames themselves establish *that* they are.
 """
 
 import datetime as dt
+import hashlib
+import json
 import logging
+import os
 
-from common import (camera_interval_seconds, probe_frame_count,
-                    read_capture_misses, snapshots_dir, videos_dir)
+from common import (camera_daylight_config, camera_interval_seconds, newest_frame,
+                    probe_frame_count, read_capture_misses, snapshots_dir, videos_dir)
 
 log = logging.getLogger("availability")
 
@@ -144,67 +147,208 @@ def hourly_misses(gaps, interval):
     return hours
 
 
+def camera_day_report(cfg, cam, date, tz=None, now=None, misses=None):
+    """Availability for one camera on one local date."""
+    if misses is None:
+        misses = read_capture_misses(cfg, date)
+    name = cam["name"]
+    interval = camera_interval_seconds(cfg, cam)
+    expected, first_sec, last_sec = expected_ticks(
+        cfg, cam, date, tz, now, as_bounds=True)
+    day_dir = snapshots_dir(cfg) / name / date.isoformat()
+    video = videos_dir(cfg) / name / "daily" / (date.isoformat() + ".mp4")
+
+    gaps, hours, source = [], [0] * 24, "frames"
+    if day_dir.is_dir():
+        times = frame_seconds(day_dir)
+        captured = len(times)
+        gaps = find_gaps(times, interval, first_sec, last_sec)
+        hours = hourly_misses(gaps, interval)
+    elif video.exists():
+        # Frames already pruned. The built video is the next best witness,
+        # but it undercounts whenever event-burst frames were left out of
+        # it, so it is reported as a weaker source rather than as fact.
+        captured = probe_frame_count(video)
+        source = "video" if captured is not None else "unknown"
+    else:
+        captured = None
+        source = "unknown"
+
+    cam_misses = [m for m in misses if m.get("camera") == name]
+    reasons = {}
+    for miss in cam_misses:
+        reason = miss.get("reason") or "error"
+        reasons[reason] = reasons.get(reason, 0) + 1
+
+    pct = None
+    if captured is not None and expected > 0:
+        pct = round(min(100.0, 100.0 * captured / expected), 1)
+
+    return {
+        "camera": name,
+        "interval_seconds": interval,
+        "expected": expected,
+        "captured": captured,
+        "missed": None if captured is None else max(0, expected - captured),
+        "availability_pct": pct,
+        "source": source,
+        "gaps": gaps,
+        "longest_gap_seconds": max((g["end"] - g["start"] for g in gaps), default=0),
+        "hourly_missed": hours,
+        "reasons": reasons,
+    }
+
+
 def day_report(cfg, date, tz=None, now=None):
     """Availability for every camera on one local date."""
     misses = read_capture_misses(cfg, date)
-    cameras = []
+    return {"date": date.isoformat(),
+            "cameras": [camera_day_report(cfg, cam, date, tz, now, misses)
+                        for cam in cfg.get("cameras") or []]}
+
+
+# --- Closed-day cache (RL-24) -------------------------------------------------
+# A day before today no longer changes, but rebuilding its report is not free:
+# once the frames are pruned the only witness is the daily video, and counting
+# its frames means a subprocess per camera per day (a 14-day report took 5-6 s
+# on a three-camera host). So past days are cached on disk next to
+# build_status.json. Today is always computed live.
+CACHE_NAME = "availability_cache.json"
+CACHE_KEEP_DAYS = 70          # past the longest report (60 days) plus a margin
+
+
+def cache_path(cfg):
+    return cfg["storage"]["root"] / CACHE_NAME
+
+
+def _stat_part(path):
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return [st.st_mtime_ns, st.st_size]
+
+
+def fingerprint(cfg, cam, date):
+    """What a closed day's report was computed from: the snapshot folder and
+    the daily video as they are on disk, and the schedule they are judged
+    against (interval, capture window, camera overrides, location). Any change to those
+    is a cache miss; nothing else can change the answer."""
+    day_dir = snapshots_dir(cfg) / cam["name"] / date.isoformat()
+    video = videos_dir(cfg) / cam["name"] / "daily" / (date.isoformat() + ".mp4")
+    ev = cfg.get("events") or {}
+    place = {k: ev.get(k) for k in ("zip", "zip_code", "latitude", "longitude")}
+    schedule = json.dumps(
+        [camera_interval_seconds(cfg, cam), cfg.get("capture"),
+         camera_daylight_config(cfg, cam), place], sort_keys=True, default=str)
+    return {"dir": _stat_part(day_dir), "video": _stat_part(video),
+            "schedule": hashlib.sha1(schedule.encode("utf-8")).hexdigest()[:12]}
+
+
+def _read_cache(cfg):
+    """The cache as a dict, {} when absent. An unreadable or corrupt file is a
+    miss, logged and then overwritten by the next write; it is never an error."""
+    path = cache_path(cfg)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            return data["entries"]
+        raise ValueError("unexpected layout")
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log.warning("availability cache %s is unreadable (%s); recomputing", path, exc)
+        return {}
+
+
+def _write_cache(cfg, fresh, today):
+    """Merge `fresh` into what is on disk (another worker may have added to it
+    since this one read it) and replace the file atomically."""
+    path = cache_path(cfg)
+    keep_from = (today - dt.timedelta(days=CACHE_KEEP_DAYS)).isoformat()
+    entries = _read_cache(cfg)
+    entries.update(fresh)
+    entries = {k: v for k, v in entries.items() if k.split("|", 1)[0] >= keep_from}
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        log.warning("could not write the availability cache %s: %s", path, exc)
+    finally:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+
+
+def latest_frames(cfg, now=None, tz=None):
+    """Per camera: the newest frame's name and age, and whether the camera is
+    inside its capture window right now. Lets the page say Online / Offline
+    without guessing whether a quiet camera is supposed to be capturing."""
+    import capture
+    from common import local_now
+    # The capture loop's clock: local time in the capture timezone (which can
+    # differ from the host's, e.g. a UTC container), so "in its window" here
+    # means what it means to capture.
+    now = now or local_now(tz)
+    out = {}
     for cam in cfg.get("cameras") or []:
         name = cam["name"]
-        interval = camera_interval_seconds(cfg, cam)
-        expected, first_sec, last_sec = expected_ticks(
-            cfg, cam, date, tz, now, as_bounds=True)
-        day_dir = snapshots_dir(cfg) / name / date.isoformat()
-        video = videos_dir(cfg) / name / "daily" / (date.isoformat() + ".mp4")
-
-        gaps, hours, source = [], [0] * 24, "frames"
-        if day_dir.is_dir():
-            times = frame_seconds(day_dir)
-            captured = len(times)
-            gaps = find_gaps(times, interval, first_sec, last_sec)
-            hours = hourly_misses(gaps, interval)
-        elif video.exists():
-            # Frames already pruned. The built video is the next best witness,
-            # but it undercounts whenever event-burst frames were left out of
-            # it, so it is reported as a weaker source rather than as fact.
-            captured = probe_frame_count(video)
-            source = "video" if captured is not None else "unknown"
-        else:
-            captured = None
-            source = "unknown"
-
-        cam_misses = [m for m in misses if m.get("camera") == name]
-        reasons = {}
-        for miss in cam_misses:
-            reason = miss.get("reason") or "error"
-            reasons[reason] = reasons.get(reason, 0) + 1
-
-        pct = None
-        if captured is not None and expected > 0:
-            pct = round(min(100.0, 100.0 * captured / expected), 1)
-
-        cameras.append({
-            "camera": name,
-            "interval_seconds": interval,
-            "expected": expected,
-            "captured": captured,
-            "missed": None if captured is None else max(0, expected - captured),
-            "availability_pct": pct,
-            "source": source,
-            "gaps": gaps,
-            "longest_gap_seconds": max((g["end"] - g["start"] for g in gaps), default=0),
-            "hourly_missed": hours,
-            "reasons": reasons,
-        })
-    return {"date": date.isoformat(), "cameras": cameras}
+        found = newest_frame(cfg, name)
+        age = frame = None
+        if found is not None:
+            try:
+                age = max(0, int(now.timestamp() - found.stat().st_mtime))
+                frame = f"{found.parent.name}/{found.name}"
+            except OSError:
+                pass
+        try:
+            in_window = bool(capture.within_window(
+                now, cfg["capture"], capture.DaylightWindow(cfg, tz, cam)))
+        except Exception:
+            log.exception("%s: capture window check failed", name)
+            in_window = True            # fail open, as capture itself does
+        out[name] = {"frame": frame, "age_seconds": age, "in_window": in_window,
+                     "interval_seconds": camera_interval_seconds(cfg, cam)}
+    return out
 
 
 def report(cfg, days=14, tz=None, today=None):
-    """Rolling availability, newest day first."""
+    """Rolling availability, newest day first. Days before today come from the
+    closed-day cache when the folder and video they were computed from are
+    unchanged; today is always computed from the frames."""
     from common import local_today
     today = today or local_today(tz)
     now = dt.datetime.now()
+    cached = _read_cache(cfg)
+    fresh = {}
     out = []
     for back in range(days):
         date = today - dt.timedelta(days=back)
-        out.append(day_report(cfg, date, tz, now if date == today else None))
-    return {"days": out, "generated_at": now.strftime("%Y-%m-%d %H:%M:%S")}
+        if date >= today:
+            out.append(day_report(cfg, date, tz, now if date == today else None))
+            continue
+        misses = None
+        cams = []
+        for cam in cfg.get("cameras") or []:
+            key = f"{date.isoformat()}|{cam['name']}"
+            fp = fingerprint(cfg, cam, date)
+            hit = cached.get(key)
+            if hit and hit.get("fp") == fp:
+                cams.append(hit["report"])
+                continue
+            if misses is None:
+                misses = read_capture_misses(cfg, date)
+            entry = camera_day_report(cfg, cam, date, tz, None, misses)
+            cams.append(entry)
+            # A day with neither frames nor a video has nothing worth keeping,
+            # and no witness to notice it changing.
+            if fp["dir"] is not None or fp["video"] is not None:
+                fresh[key] = {"fp": fp, "report": entry}
+        out.append({"date": date.isoformat(), "cameras": cams})
+    if fresh:
+        _write_cache(cfg, fresh, today)
+    return {"days": out, "generated_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "latest": latest_frames(cfg, tz=tz)}

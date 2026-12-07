@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import yaml
@@ -585,6 +585,182 @@ def read_build_status(cfg, stale_seconds=3 * 3600) -> dict:
         if time.time() - last_seen > stale_seconds:
             return {"state": "idle", "last": data.get("last")}
     return data
+
+
+# --- Build history (RL-24) ---------------------------------------------------
+# One line per finished build, appended by build_timelapse.py (which holds the
+# build lock, so there is one writer) and read by the web app's GET /api/builds.
+# Lines older than BUILD_HISTORY_DAYS are dropped on write. A constant for now;
+# promoting it to a setting is tracked as RL-27.
+BUILD_HISTORY_DAYS = 90
+BUILD_HISTORY_KINDS = ("daily", "yearly", "event")
+# The only reasons a history line can carry. The file is served to anyone who
+# can reach the web app, so exception text never goes in it (it can quote paths
+# and camera hosts); the full detail stays in the service log.
+BUILD_REASONS = {
+    "cameras_failed": "One or more cameras failed to build",
+    "interrupted": "The build stopped before it finished",
+    "events_failed": "Event clips failed to build",
+    "failed": "The build failed",
+}
+
+
+def build_history_path(cfg) -> Path:
+    return cfg["storage"]["root"] / "build_history.jsonl"
+
+
+def _history_time(value):
+    try:
+        return datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        return None
+
+
+def read_build_history(cfg, days=None, now=None):
+    """History lines, newest first, optionally only the last `days` days.
+    Unparseable lines are skipped: an interrupted append must not cost the file."""
+    try:
+        text = build_history_path(cfg).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    cutoff = None
+    if days is not None:
+        cutoff = (now or datetime.now()) - timedelta(days=days)
+    out = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        finished = _history_time(entry.get("finished_at"))
+        if finished is None or (cutoff is not None and finished < cutoff):
+            continue
+        out.append(entry)
+    out.sort(key=lambda e: e["finished_at"], reverse=True)
+    return out
+
+
+def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None):
+    """Append one finished build and prune lines past BUILD_HISTORY_DAYS.
+
+    `reason_key` is a key of BUILD_REASONS (anything else becomes "failed"); a
+    successful build carries an empty reason. The file is rewritten through a
+    temp file and os.replace, so a reader never sees half of it.
+    """
+    now = now or datetime.now()
+    entry = {
+        "kind": kind if kind in BUILD_HISTORY_KINDS else "daily",
+        "label": str(label),
+        "cameras": [str(c) for c in cameras or []],
+        "ok": bool(ok),
+        "seconds": round(float(seconds), 1),
+        "finished_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "reason": "" if ok else BUILD_REASONS.get(reason_key, BUILD_REASONS["failed"]),
+    }
+    path = build_history_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    keep = [json.dumps(e) for e in reversed(read_build_history(cfg, BUILD_HISTORY_DAYS, now))]
+    keep.append(json.dumps(entry))
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text("\n".join(keep) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+    return entry
+
+
+# --- MP4 duration (RL-24) ----------------------------------------------------
+_MP4_DURATION_CACHE = {}
+_MP4_CACHE_MAX = 4096
+
+
+def _mp4_duration_uncached(path):
+    """Seconds from the movie header (moov/mvhd), read in pure Python: walk the
+    top-level boxes by size (seeking over mdat), then the boxes inside moov.
+    None for anything that is not a complete MP4 with a usable header."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        end = f.tell()
+
+        def boxes(start, stop):
+            pos = start
+            for _ in range(256):
+                if pos + 8 > stop:
+                    return
+                f.seek(pos)
+                head = f.read(8)
+                if len(head) < 8:
+                    return
+                size = int.from_bytes(head[:4], "big")
+                kind = head[4:8]
+                header = 8
+                if size == 1:
+                    ext = f.read(8)
+                    if len(ext) < 8:
+                        return
+                    size = int.from_bytes(ext, "big")
+                    header = 16
+                elif size == 0:
+                    size = stop - pos
+                if size < header or pos + size > stop:
+                    return              # truncated or nonsense: stop here
+                yield kind, pos + header, pos + size
+                pos += size
+
+        for kind, body, box_end in boxes(0, end):
+            if kind != b"moov":
+                continue
+            for inner, inner_body, inner_end in boxes(body, box_end):
+                if inner != b"mvhd":
+                    continue
+                f.seek(inner_body)
+                version = f.read(1)
+                f.read(3)               # flags
+                if version == b"\x01":
+                    raw = f.read(28)    # created, modified (8 each), timescale, duration (8)
+                    if len(raw) < 28:
+                        return None
+                    timescale = int.from_bytes(raw[16:20], "big")
+                    duration = int.from_bytes(raw[20:28], "big")
+                elif version == b"\x00":
+                    raw = f.read(16)    # created, modified, timescale, duration (4 each)
+                    if len(raw) < 16:
+                        return None
+                    timescale = int.from_bytes(raw[8:12], "big")
+                    duration = int.from_bytes(raw[12:16], "big")
+                else:
+                    return None
+                if timescale <= 0:
+                    return None
+                return round(duration / timescale, 2)
+    return None
+
+
+def mp4_duration_seconds(path):
+    """Length of an MP4 in seconds, or None if it cannot be read. No ffprobe, no
+    dependency. Cached per process by (path, mtime, size), so a rebuilt file is
+    re-read and an unchanged one costs a stat."""
+    try:
+        st = os.stat(path)
+        key = (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+    if key in _MP4_DURATION_CACHE:
+        return _MP4_DURATION_CACHE[key]
+    try:
+        value = _mp4_duration_uncached(path)
+    except (OSError, ValueError):
+        value = None
+    if len(_MP4_DURATION_CACHE) >= _MP4_CACHE_MAX:
+        _MP4_DURATION_CACHE.clear()
+    _MP4_DURATION_CACHE[key] = value
+    return value
 
 
 def snapshots_dir(cfg) -> Path:

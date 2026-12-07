@@ -38,7 +38,7 @@ import events
 from common import (build_lock_wait_minutes, build_status_path, camera_events_enabled,
                     camera_include_events_in_daily, camera_interval_seconds,
                     event_gap_minutes, event_min_frames, load_config,
-                    local_today, probe_frame_count, read_build_status,
+                    local_today, probe_frame_count, read_build_status, record_build_history,
                     snapshots_dir, tzinfo_for, videos_dir, yearly_frames_dir)
 
 log = logging.getLogger("timelapse")
@@ -189,6 +189,10 @@ def build_status(cfg, kind, label):
                 "detail": detail,
                 "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
 
+    # The caller fills these in as it learns them: which cameras the build
+    # covers, and which of them failed. They only feed the history line.
+    heartbeat.cameras = []
+    heartbeat.failed = []
     heartbeat()
     ok = True
     try:
@@ -197,10 +201,23 @@ def build_status(cfg, kind, label):
         ok = False
         raise
     finally:
+        seconds = round(time.time() - started, 1)
         _write({"state": "idle", "last": {
             "kind": kind, "label": str(label), "ok": ok,
-            "seconds": round(time.time() - started, 1),
+            "seconds": seconds,
             "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}})
+        record_history(cfg, kind, label, heartbeat.cameras, ok, seconds,
+                       None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"))
+
+
+def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None):
+    """Append to the build history (RL-24). Best-effort, like the status file: a
+    history write must never turn a finished build into a failed one. Only a
+    fixed reason phrase is stored (common.BUILD_REASONS); the cause is logged."""
+    try:
+        record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key)
+    except Exception:
+        log.exception("could not record the build history")
 
 
 WORKDIR_PREFIX = "timelapse_"           # build_video's TemporaryDirectory prefix
@@ -596,6 +613,8 @@ def cmd_daily(cfg, args):
     try:
         with build_status(cfg, "daily", date) as heartbeat:
             cameras = selected_cameras(cfg, args.camera)
+            heartbeat.cameras = [c["name"] for c in cameras]
+            heartbeat.failed = failed
             for index, cam in enumerate(cameras, start=1):
                 # Reported as "2 of 3 · front-yard · 640/785 (82%)". The
                 # camera counter is the coarse progress; ffmpeg's own frame
@@ -619,10 +638,13 @@ def cmd_daily(cfg, args):
                                   "the remaining cameras)", cam["name"], date)
                     failed.append(cam["name"])
 
+            events_started = time.time()
             try:
                 build_event_videos(cfg, date, args.camera)
             except Exception:
                 log.exception("event video build failed (daily videos are unaffected)")
+                record_history(cfg, "event", date.isoformat(), heartbeat.cameras, False,
+                               time.time() - events_started, "events_failed")
 
             try:
                 for cam in selected_cameras(cfg, args.camera):
@@ -1013,7 +1035,16 @@ def build_event_videos(cfg, date, camera=None):
 
 
 def cmd_events(cfg, args):
-    build_event_videos(cfg, resolve_date(args.date, build_timezone(cfg)), args.camera)
+    date = resolve_date(args.date, build_timezone(cfg))
+    started = time.time()
+    cameras = [c["name"] for c in selected_cameras(cfg, args.camera)]
+    try:
+        build_event_videos(cfg, date, args.camera)
+    except BaseException:
+        record_history(cfg, "event", date.isoformat(), cameras, False,
+                       time.time() - started, "failed")
+        raise
+    record_history(cfg, "event", date.isoformat(), cameras, True, time.time() - started)
 
 
 def cmd_yearly(cfg, args):
@@ -1025,6 +1056,8 @@ def cmd_yearly(cfg, args):
     failed = []
     with build_status(cfg, "yearly", year) as heartbeat:
         cameras = selected_cameras(cfg, args.camera)
+        heartbeat.cameras = [c["name"] for c in cameras]
+        heartbeat.failed = failed
         for index, cam in enumerate(cameras, start=1):
             def beat(done=None, total=None, _cam=cam, _index=index):
                 detail = f"{_index} of {len(cameras)} · {_cam['name']}"

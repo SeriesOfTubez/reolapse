@@ -443,6 +443,21 @@ def _next_full_moon_beyond(last_date, cache_dir):
     return None
 
 
+def _next_season(today, cache_dir, events_cfg, lat):
+    """The next solstice or equinox for the Home page's "Coming up". Hemisphere
+    comes from the forecast's own coordinates, or from latitude when it is
+    configured directly; never from a ZIP lookup, which would be a network call
+    for the sake of one word. Unknown means north, like season tagging."""
+    if lat is None:
+        lat = events_cfg.get("latitude")
+        lat = float(lat) if isinstance(lat, (int, float)) and not isinstance(lat, bool) else None
+    try:
+        return events.next_season_boundary(today, cache_dir, lat)
+    except Exception as exc:
+        log.warning("next season lookup failed: %s", exc)
+        return None
+
+
 def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
     """Assemble the upcoming-events payload. Never raises for a source
     failure — a dead API becomes an entry in `sources` and a warning, so the
@@ -459,6 +474,7 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
     # and lunar_enabled: false must not trigger the ~17 MB ephemeris download.
     weather_on = bool(events_cfg.get("weather_enabled"))
     lunar_on = bool(events_cfg.get("lunar_enabled"))
+    season_on = bool(events_cfg.get("season_enabled"))
 
     lat = lon = None
     if not weather_on:
@@ -552,6 +568,10 @@ def build_forecast(cfg, cache_dir, days=DEFAULT_FORECAST_DAYS):
         "warnings": warnings,
         "has_location": lat is not None,
         "next_full_moon": _next_full_moon_beyond(last_date, cache_dir) if lunar_on else None,
+        # Only when lunar or season tagging is on, which is when the ephemeris
+        # is wanted anyway: this must never start the 17 MB download by itself.
+        "next_season": (_next_season(today, cache_dir, events_cfg, lat)
+                        if (lunar_on or season_on) else None),
         "stale": False,
     }
 

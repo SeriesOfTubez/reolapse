@@ -7,6 +7,33 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **A Home page** is now the landing view (the first item in the header). A
+  "needs attention" banner appears only when something does (a camera with no
+  frame for more than three intervals while it should be capturing, a gap of 30
+  minutes or more today, a failed last build, a disk 90% full); four stat tiles
+  (cameras online, captured today, disk, builds in the last 7 days); a card per
+  camera with its latest frame, a status badge, the last frame's time and a
+  14-day capture bar strip; the newest videos with their length and size, and
+  failed builds with a Details dialog; the next noteworthy forecast days, the
+  next solstice or equinox, the next daily build and a storage breakdown. Every
+  panel loads on its own and shows a short note with Retry if its request
+  fails; the page refreshes every minute while the tab is visible. Home is
+  public, like Videos, Forecast and Storage, and offers no Rebuild or Delete.
+- `GET /api/builds?days=7` (unauthenticated) returns the finished builds in
+  `build_history.jsonl` (one line per daily, yearly or event build, written by
+  `build_timelapse.py`, kept 90 days) with `built`, `failed` and `avg_seconds`.
+  A failed build's `reason` is a fixed phrase, never exception text.
+- `GET /api/cameras/<camera>/latest.jpg?w=480` returns a downscaled copy of the
+  newest frame (only `w=480`, so the public route can't be made to re-encode on demand), made with ffmpeg once per new frame and
+  kept under `<storage root>/thumbs/latest/` (about 40-80 KB instead of up to
+  1.4 MB). Without `w` the full-size frame is served as before; if ffmpeg is
+  missing or fails the full-size frame is served instead.
+- `GET /api/videos` now includes `duration_s` (read from the MP4 header, no
+  ffprobe) and `built_at` for each video. `GET /api/availability` includes a
+  `latest` entry per camera (newest frame, its age, whether the camera should
+  be capturing now). `GET /api/forecast` includes `next_season` (the next
+  solstice or equinox, named for the hemisphere; only when lunar or season
+  tagging is on, so it never starts the ephemeris download) and `schedule`.
 - **A "Records" chip on forecast storm, snow and wind events** (a button; hover,
   focus or tap shows why): when weather tagging is on and the event's tag is in
   your burst tags or event clip tags, it says what the event would trigger and
@@ -44,6 +71,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   tokens and failed-login timestamps. In Docker it lives in the data volume.
 
 ### Changed
+- **Past days in the capture availability report are cached** on disk
+  (`availability_cache.json` in the storage root, keyed by the day's snapshot
+  folder, its daily video and the capture schedule), so a 14-day report no
+  longer re-counts the frames of every pruned day. Today is always computed
+  live. On a three-camera host the 14-day report took 5-6 s before.
 - **The web UI's navigation, dialogs and other views follow the new design
   (RL-21 phase 3).** One header row (Daily, Yearly, Events, Forecast, Storage,
   Capture health, Config; the camera picker only on the three video views, and
@@ -115,6 +147,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are fine.
 
 ### Fixed
+- `GET /api/availability` and `POST /api/storage/refresh` no longer return
+  exception text in their error responses (it goes to the web service log).
 - **Only one build runs at a time.** Builds could overlap (two web requests,
   two cameras' night builds, the nightly timer during a manual build, or the
   three Docker containers). `build_timelapse.py` now takes a lock file in the

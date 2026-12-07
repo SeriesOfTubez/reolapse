@@ -2,8 +2,9 @@
 // lives in model.js so `node --test` can exercise it; this file is the DOM.
 const M = window.ReoModel;
 
-let state = { videos: [], cameras: [], camera: null, type: "daily", cfgConfirmSeq: 0,
-              lastVideoView: "daily", current: null,
+let state = { videos: [], cameras: [], camera: null, type: "home", cfgConfirmSeq: 0,
+              lastVideoView: "daily", before: "home", want: null, current: null,
+              videosLoaded: false,
               configSection: M.DEFAULT_SECTION, configCameraIndex: 0,
               cfgSnapshot: null };
 
@@ -201,6 +202,7 @@ async function load() {
   const res = await fetch("/api/videos");
   const data = await res.json();
   state.videos = data.videos;
+  state.videosLoaded = true;
   if (data.version) {
     const v = document.getElementById("version");
     if (v) {
@@ -227,7 +229,10 @@ async function load() {
   state.cameras = data.cameras || [];
   if (!state.cameras.includes(state.camera)) state.camera = state.cameras[0] || null;
   mountCameraPicker();
-  refresh();
+  // Home draws before this list arrives (and again each time a build finishes):
+  // update its video-driven panels in place instead of rebuilding the page.
+  if (state.type === "home" && homeMounted()) homeVideosChanged();
+  else refresh();
 }
 
 // --- Shared UI components ---
@@ -354,6 +359,7 @@ window.addEventListener("hashchange", async () => {
     // #config and #config/typo are rewritten to the section they opened.
     if (location.hash !== M.hashForSection(section)) history.replaceState(null, "", M.hashForSection(section));
     if (state.type !== "config") {
+      state.before = state.type;
       state.type = "config";
       syncNav();
       refresh();
@@ -368,7 +374,7 @@ window.addEventListener("hashchange", async () => {
       history.pushState(null, "", M.hashForSection(state.configSection));
       return;
     }
-    state.type = state.lastVideoView;
+    state.type = state.before || "home";
     syncNav();
     refresh();
   }
@@ -386,7 +392,8 @@ function refresh() {
   // an empty 260px column.
   sidebar.hidden = !M.isVideoView(state.type);
   sidebar.classList.toggle("is-config", state.type === "config");
-  if (state.type === "storage") renderStorage();
+  if (state.type === "home") renderHome();
+  else if (state.type === "storage") renderStorage();
   else if (state.type === "cameras") renderAvailability();
   else if (state.type === "forecast") renderForecast();
   else if (state.type === "config") renderConfig();
@@ -399,6 +406,7 @@ document.getElementById("types").addEventListener("click", async e => {
   e.preventDefault();
   const type = link.dataset.type;
   if (!await confirmDiscardConfig(type === "config" ? "Reload Config" : "Leave Config", link)) return;
+  if (type === "config" && state.type !== "config") state.before = state.type;
   state.type = type;
   if (M.isVideoView(type)) state.lastVideoView = type;
   syncNav();
@@ -407,8 +415,7 @@ document.getElementById("types").addEventListener("click", async e => {
 
 async function goHome() {
   if (!await confirmDiscardConfig("Leave Config")) return;
-  state.type = "daily";
-  state.lastVideoView = "daily";
+  state.type = "home";
   syncNav();
   refresh();
 }
@@ -557,6 +564,7 @@ function makeVidItem(v) {
     h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: shown})),
     h("span", {class: "size", text: `${v.size_mb} MB`}));
   div.onclick = () => play(v, div);
+  div.dataset.label = v.label;
   return div;
 }
 
@@ -565,6 +573,9 @@ function renderList() {
   const box = document.getElementById("sidebar");
   box.innerHTML = "";
   let firstEl = null;
+  // A video the Home page asked for (a Play link): select it instead of the newest.
+  const want = state.want;
+  state.want = null;
 
   // Daily/event labels start with YYYY-MM-DD, so they group naturally by
   // year and month. Yearly labels are just a year - nothing to group.
@@ -600,7 +611,19 @@ function renderList() {
   }
 
   if (list.length) {
-    play(list[0], firstEl);
+    let pick = list[0], pickEl = firstEl;
+    if (want) {
+      const found = list.find(v => v.label === want);
+      const el = found && [...box.querySelectorAll(".vid-item")].find(e => e.dataset.label === want);
+      if (found && el) {
+        pick = found;
+        pickEl = el;
+        // Its month and year may be folded shut.
+        for (let d = el.closest("details"); d; d = d.parentElement && d.parentElement.closest("details")) d.open = true;
+      }
+    }
+    play(pick, pickEl);
+    if (pickEl && want && pick.label === want) pickEl.scrollIntoView({block: "nearest"});
   } else {
     const area = document.getElementById("player-area");
     area.innerHTML = "";
@@ -963,6 +986,14 @@ async function renderForecast() {
   area.appendChild(view);
 }
 
+function retentionText(r) {
+  const forever = days => !days;
+  return `Retention: snapshots ${forever(r.snapshot_days) ? "forever" : r.snapshot_days + " days"}`
+    + ` \u00b7 daily video ${forever(r.daily_video_days) ? "forever" : r.daily_video_days + " days"}`
+    + ` \u00b7 yearly video ${forever(r.yearly_video_years) ? "forever" : r.yearly_video_years + " years"}`
+    + ` \u00b7 events ${forever(r.events_video_days) ? "forever" : r.events_video_days + " days"}`;
+}
+
 async function renderStorage() {
   document.getElementById("sidebar").innerHTML = "";
   const area = document.getElementById("player-area");
@@ -982,7 +1013,6 @@ async function renderStorage() {
   const r = s.retention || {};
   const f = s.forecast || {};
   const b = s.build_time || {};
-  const forever = days => !days;
 
   // Four cards. The retention policy lives in the line under them (not in the
   // card labels), and the build-time average is in the footnote.
@@ -1009,10 +1039,7 @@ async function renderStorage() {
     ? `Everything without a retention limit \u2014 always including the yearly archive frames, by design \u2014 grows at ${fmtGB(f.unbounded_gb_per_day)}/day (${fmtGB(f.unbounded_gb_per_year)}/year).`
     : `Every other tier has a retention limit, so total usage stops growing once each reaches it.`;
 
-  const retentionLine = `Retention: snapshots ${forever(r.snapshot_days) ? "forever" : r.snapshot_days + " days"}`
-    + ` \u00b7 daily video ${forever(r.daily_video_days) ? "forever" : r.daily_video_days + " days"}`
-    + ` \u00b7 yearly video ${forever(r.yearly_video_years) ? "forever" : r.yearly_video_years + " years"}`
-    + ` \u00b7 events ${forever(r.events_video_days) ? "forever" : r.events_video_days + " days"}`;
+  const retentionLine = retentionText(r);
 
   const num = text => h("td", {class: "num", text});
   const camRows = Object.entries(data.cameras).map(([name, c]) => h("tr", null,
@@ -3008,25 +3035,502 @@ function sensitivityGroup(opts) {
 }
 
 
+// ---------------------------------------------------------------------
+// Home (RL-24)
+// ---------------------------------------------------------------------
+// Every panel draws from the shared APIs as its own data arrives: a placeholder
+// while it waits, a short neutral line with Retry if its request fails, never a
+// page-wide spinner. All text from the server (camera names, labels, reasons) is
+// set through h()/textContent.
+const HOME_SOURCES = {
+  today: "/api/availability?days=1",       // status, last frame, today's counts (polled)
+  history: "/api/availability?days=14",    // the 14-day strips (once per load)
+  storage: "/api/storage",                 // once per load
+  status: "/api/build-status",             // polled
+  builds: "/api/builds?days=7",            // polled
+  forecast: "/api/forecast",               // once per load
+};
+// Which panels repaint when a source changes.
+const HOME_PANELS = {
+  today: ["banner", "tiles", "cams"], history: ["cams"], storage: ["banner", "tiles", "storage"],
+  status: ["banner", "tiles"], builds: ["tiles", "builds"], forecast: ["coming"],
+  videos: ["builds", "cams"],
+};
+const HOME_TILE_SOURCES = {cameras: ["today"], captured: ["today"], disk: ["storage"], builds: ["builds"]};
+const HOME_SOURCE_NAMES = {today: "camera status", history: "the 14-day history", storage: "storage",
+  status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list"};
+
+const HOME = {root: null, gen: 0, data: {}, errors: {}, panels: {}, cards: {}, tiles: {},
+              timer: null, lastPoll: 0};
+
+function homeMounted() { return !!(HOME.root && HOME.root.isConnected); }
+
+// "ready" | "loading" | "error" for the sources a panel needs.
+function homeStatus(keys) {
+  if (keys.some(k => !HOME.data[k] && HOME.errors[k])) return "error";
+  if (keys.some(k => !HOME.data[k])) return "loading";
+  return "ready";
+}
+
+async function homeFetch(key) {
+  const gen = HOME.gen;
+  try {
+    const res = await fetch(HOME_SOURCES[key]);
+    const data = await res.json();
+    if (!res.ok || !data || data.error) throw new Error("request failed");
+    if (gen !== HOME.gen) return;
+    HOME.data[key] = data;
+    delete HOME.errors[key];
+  } catch (e) {
+    if (gen !== HOME.gen) return;
+    HOME.errors[key] = true;      // an earlier answer, if any, stays on screen
+  }
+  homePaint(key);
+}
+
+function homePaint(key) {
+  if (!homeMounted()) return;
+  HOME_PANELS[key].forEach(panel => HOME_RENDER[panel]());
+}
+
+function homeRetry(keys) {
+  keys.forEach(k => {
+    if (HOME.data[k] || !HOME.errors[k]) return;
+    delete HOME.errors[k];
+    homePaint(k);                 // back to the placeholder while it reloads
+    if (k === "videos") load().catch(homeVideosFailed);
+    else homeFetch(k);
+  });
+}
+
+function homeVideosChanged() {
+  if (!homeMounted()) return;
+  HOME.data.videos = {videos: state.videos};
+  delete HOME.errors.videos;
+  homePaint("videos");
+}
+function homeVideosFailed() {
+  if (!state.videosLoaded && homeMounted()) { HOME.errors.videos = true; homePaint("videos"); }
+}
+
+// What changes minute to minute: the cheap, current numbers. The 14-day history,
+// storage and forecast are not re-read until the page is opened again.
+function homePoll() {
+  if (!homeMounted()) return;
+  HOME.lastPoll = Date.now();
+  ["today", "status", "builds"].forEach(homeFetch);
+}
+function homeTick() {
+  if (!homeMounted()) { clearInterval(HOME.timer); HOME.timer = null; return; }
+  if (document.visibilityState === "visible") homePoll();
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible" && homeMounted()
+      && Date.now() - HOME.lastPoll >= M.HOME_POLL_MS) homePoll();
+});
+
+function skel(...classes) { return h("div", {class: ["skel", ...classes].join(" ")}); }
+
+function homeError(keys, what) {
+  const retry = h("button", {type: "button", class: "button is-small is-text", text: "Retry"});
+  retry.onclick = () => homeRetry(keys);
+  return h("div", {class: "home-error", role: "status"},
+    h("span", {text: `Couldn't load ${what || keys.map(k => HOME_SOURCE_NAMES[k]).join(" and ")}.`}), retry);
+}
+
+function homePanel(id, title, link, linkLabel) {
+  const head = h("div", {class: "home-panel-head"}, h("h3", {class: "home-panel-title", text: title}));
+  if (link) {
+    const a = h("a", {href: "#", class: "home-panel-link", text: linkLabel});
+    a.onclick = e => { e.preventDefault(); homeGo(link); };
+    head.append(a);
+  }
+  const body = h("div", {class: "home-panel-body"});
+  const el = h("section", {class: "home-panel", id}, head, body);
+  return {el, body};
+}
+
+// Home -> another view. Config needs no guard here: Home has no unsaved edits.
+function homeGo(type) {
+  state.type = type;
+  if (M.isVideoView(type)) state.lastVideoView = type;
+  if (type === "config") state.before = "home";
+  syncNav();
+  refresh();
+}
+
+// Home -> one video (or the newest of a type), with its camera selected.
+function homeOpenVideo(type, camera, label) {
+  state.type = type;
+  state.lastVideoView = type;
+  if (camera && state.cameras.includes(camera)) state.camera = camera;
+  state.want = label || null;
+  mountCameraPicker();
+  refresh();
+}
+
+// Camera + cards data from the "today" answer: [{name, latest, today}].
+function homeCameras() {
+  const today = HOME.data.today;
+  if (!today) return null;
+  const row = (today.days && today.days[0] && today.days[0].cameras) || [];
+  // The days list keeps the config order; the `latest` object is sorted by name.
+  const names = row.length ? row.map(c => c.camera) : Object.keys(today.latest || {});
+  return names.map(name => ({
+    name, latest: (today.latest || {})[name], today: row.find(c => c.camera === name) || {}}));
+}
+
+const HOME_RENDER = {
+  banner() {
+    const box = HOME.panels.banner;
+    const items = M.attentionItems({cameras: homeCameras() || [], storage: HOME.data.storage,
+                                    buildStatus: HOME.data.status});
+    if (!items.length) { box.replaceChildren(); box.hidden = true; return; }
+    const worst = items[0];
+    const act = h("button", {type: "button", class: "button is-small", text:
+      worst.action === "storage" ? "Open Storage" : worst.action === "build-failure" ? "Details" : "Open Capture health"});
+    act.onclick = () => {
+      if (worst.action === "build-failure") {
+        const last = (HOME.data.status || {}).last;
+        showBuildFailure(last && Object.assign({}, last), {readOnly: true, trigger: act});
+      } else homeGo(worst.action);
+    };
+    box.className = `home-attention is-${worst.severity}`;
+    box.replaceChildren(
+      h("span", {class: "home-attention-dot", "aria-hidden": "true"}),
+      h("span", {class: "home-attention-text"},
+        h("strong", {text: worst.text}),
+        items.length > 1 ? h("span", {class: "home-attention-more", text: ` and ${items.length - 1} more`}) : null),
+      act);
+    box.hidden = false;
+  },
+
+  tiles() {
+    const grid = HOME.panels.tiles;
+    const cams = homeCameras();
+    const tiles = M.homeTiles({cameras: cams, storage: HOME.data.storage, builds: HOME.data.builds});
+    tiles.forEach(t => {
+      let tile = HOME.tiles[t.key];
+      if (!tile) {
+        const refs = {label: h("div", {class: "tile-label"}), value: h("div", {class: "tile-value"}),
+          fill: h("span", {class: "tile-fill"}), sub: h("div", {class: "tile-sub"})};
+        refs.el = h("div", {class: "home-tile"}, refs.label, refs.value,
+          h("div", {class: "tile-bar", "aria-hidden": "true"}, refs.fill), refs.sub);
+        grid.append(refs.el);
+        tile = HOME.tiles[t.key] = refs;
+      }
+      tile.label.textContent = t.label;
+      const status = t.value === null ? homeStatus(HOME_TILE_SOURCES[t.key]) : "ready";
+      tile.el.dataset.state = status;
+      tile.el.dataset.tone = t.tone || "neutral";
+      if (status === "loading") {
+        tile.value.replaceChildren(skel("skel-value"));
+        tile.sub.replaceChildren(skel("skel-line"));
+        tile.fill.style.width = "0%";
+      } else if (status === "error") {
+        const retry = h("button", {type: "button", class: "button is-small is-text", text: "Retry"});
+        retry.onclick = () => homeRetry(HOME_TILE_SOURCES[t.key]);
+        tile.value.textContent = "—";
+        tile.sub.replaceChildren("Couldn't load. ", retry);
+        tile.fill.style.width = "0%";
+      } else {
+        tile.value.textContent = t.value;
+        tile.sub.textContent = t.sub || "";
+        tile.fill.style.width = (t.pct == null ? 0 : Math.max(0, Math.min(100, t.pct))) + "%";
+      }
+    });
+  },
+
+  cams() {
+    const box = HOME.panels.cams;
+    const status = homeStatus(["today"]);
+    if (status === "loading") {
+      if (!box.querySelector(".cam-card")) {
+        box.replaceChildren(h("div", {class: "cam-grid"}, ...[0, 1, 2].map(() =>
+          h("div", {class: "cam-card"}, skel("skel-frame"), skel("skel-line"), skel("skel-line")))));
+      }
+      return;
+    }
+    if (status === "error") { HOME.cards = {}; box.replaceChildren(homeError(["today"], "the cameras")); return; }
+    const cams = homeCameras();
+    let grid = box.querySelector(".cam-grid[data-live]");
+    if (!grid) {
+      HOME.cards = {};
+      grid = h("div", {class: "cam-grid", "data-live": "1"});
+      box.replaceChildren(grid);
+    }
+    if (!cams.length) {
+      grid.replaceChildren(h("div", {class: "home-empty", text: "No cameras are configured yet."}));
+      HOME.cards = {};
+      return;
+    }
+    grid.querySelectorAll(".home-empty").forEach(e => e.remove());
+    Object.keys(HOME.cards).forEach(name => {
+      if (!cams.some(c => c.name === name)) { HOME.cards[name].el.remove(); delete HOME.cards[name]; }
+    });
+    cams.forEach(c => {
+      let card = HOME.cards[c.name];
+      if (!card) { card = HOME.cards[c.name] = makeCamCard(c.name); grid.append(card.el); }
+      updateCamCard(card, c);
+    });
+  },
+
+  builds() {
+    const body = HOME.panels.builds;
+    const status = homeStatus(["builds", "videos"]);
+    if (status === "loading") { body.replaceChildren(skel("skel-line"), skel("skel-line"), skel("skel-line")); return; }
+    if (status === "error") { body.replaceChildren(homeError(["builds", "videos"])); return; }
+    const hist = HOME.data.builds;
+    const rows = M.buildRows(state.videos, hist.builds, 6);
+    if (!rows.length) {
+      body.replaceChildren(h("div", {class: "home-empty", text: hist.recorded
+        ? "No videos yet." : "No builds recorded since this version was installed, and no videos yet."}));
+      return;
+    }
+    const now = Date.now();
+    const num = text => h("td", {class: "num", text});
+    const trs = rows.map(r => {
+      if (r.kind === "failed") {
+        const b = r.build;
+        const details = h("button", {type: "button", class: "button is-small", text: "Details"});
+        details.onclick = () => showBuildFailure(Object.assign({}, b), {readOnly: true, trigger: details});
+        const cams = (b.cameras || []).length === 1 ? b.cameras[0]
+          : `${(b.cameras || []).length || "All"} cameras`;
+        return h("tr", {class: "is-failed"},
+          h("td", {class: "mono", text: cams}),
+          h("td", null, h("span", {class: "type-chip is-danger", text: "Failed"}),
+            h("span", {class: "build-label", text: ` ${b.kind} ${b.label}`})),
+          num("—"), num("—"), h("td", {text: M.builtLabel(r.at, now)}),
+          h("td", {class: "num"}, details));
+      }
+      const v = r.video;
+      const play = h("button", {type: "button", class: "button is-small", text: "Play"});
+      play.onclick = () => homeOpenVideo(v.type, v.camera, v.label);
+      const shown = (v.type === "events" && M.formatEventLabel(v.label)) || v.label;
+      return h("tr", null,
+        h("td", {class: "mono", text: v.camera}),
+        h("td", null, h("span", {class: "type-chip", text: v.type[0].toUpperCase() + v.type.slice(1)}),
+          h("span", {class: "build-label", text: ` ${shown}`})),
+        num(M.lengthLabel(v.duration_s)), num(`${v.size_mb} MB`),
+        h("td", {text: M.builtLabel(r.at, now)}), h("td", {class: "num"}, play));
+    });
+    body.replaceChildren(h("div", {class: "table-scroll"}, h("table", {class: "stat-table home-table"},
+      h("thead", null, h("tr", null, ["Camera", "Video", "Length", "Size", "Built", ""].map((t, i) =>
+        h("th", {class: i >= 2 && i <= 3 ? "num" : null, text: t})))),
+      h("tbody", null, trs))));
+  },
+
+  coming() {
+    const body = HOME.panels.coming;
+    const status = homeStatus(["forecast"]);
+    if (status === "loading") { body.replaceChildren(skel("skel-line"), skel("skel-line"), skel("skel-line")); return; }
+    if (status === "error") { body.replaceChildren(homeError(["forecast"])); return; }
+    const data = HOME.data.forecast;
+    const kids = [];
+    if (data.stale) {
+      kids.push(h("div", {class: "home-note", text:
+        `The weather services aren't responding; this is about ${data.stale_minutes} minutes old.`}));
+    }
+    const days = M.noteworthyDays(data.days, 4);
+    if (days.length) {
+      kids.push(h("ul", {class: "home-days"}, days.map(day => {
+        const label = fcDayLabel(day.date, day.lead_days);
+        return h("li", null,
+          h("div", {class: "home-day-head"}, fcDateEl(label), h("span", {class: "fc-when", text: label.when})),
+          h("div", {class: "fc-chips"}, day.events.map(fcChip)));
+      })));
+    } else {
+      kids.push(h("div", {class: "home-empty", text: (data.days || []).length
+        ? `Nothing noteworthy in the next ${data.days.length} days.` : "No forecast days."}));
+    }
+    if (data.next_season) {
+      const [y, m, d] = data.next_season.date.split("-").map(Number);
+      kids.push(h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: data.next_season.name}),
+        h("span", {text: `${MONTH_NAMES[m - 1]} ${d}`
+          + (data.next_season.days_away ? ` · in ${data.next_season.days_away} days` : " · today")})));
+    }
+    const when = M.nextBuildLabel(data.schedule);
+    if (when) kids.push(h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Next daily build"}), h("span", {text: when})));
+    if (data.schedule) {
+      kids.push(h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Event clips"}),
+        h("span", {text: data.schedule.event_clips ? "On" : "Off"})));
+    }
+    body.replaceChildren(...kids);
+  },
+
+  storage() {
+    const body = HOME.panels.storage;
+    const status = homeStatus(["storage"]);
+    if (status === "loading") { body.replaceChildren(skel("skel-line"), skel("skel-bar"), skel("skel-line")); return; }
+    if (status === "error") { body.replaceChildren(homeError(["storage"])); return; }
+    const data = HOME.data.storage;
+    if (!data.generated_at) {
+      body.replaceChildren(h("div", {class: "home-empty", text:
+        "No storage stats yet. They are written after the first nightly build."}));
+      return;
+    }
+    const s = data.system || {};
+    const segs = M.storageSegments(s);
+    const f = s.forecast || {};
+    const bar = h("div", {class: "stack-bar", role: "img", "aria-label": "Storage by kind: "
+      + segs.map(g => `${g.label} ${fmtGB(g.gb)}`).join(", ")},
+      segs.filter(g => g.pct > 0).map(g => {
+        const part = h("span", {class: `stack-seg seg-${g.key}`, title: `${g.label}: ${fmtGB(g.gb)}`});
+        part.style.width = g.pct + "%";
+        return part;
+      }));
+    const legend = h("ul", {class: "stack-legend"}, segs.map(g =>
+      h("li", null, h("span", {class: `stack-swatch seg-${g.key}`, "aria-hidden": "true"}),
+        h("span", {class: "legend-label", text: g.label}), h("span", {class: "legend-gb", text: fmtGB(g.gb)}))));
+    const runway = f.verdict === "runway" && f.runway_label ? `Disk lasts ${f.runway_label}`
+      : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}`
+      : f.runway_label ? f.runway_label.replace(/^./, c => c.toUpperCase()) : null;
+    body.replaceChildren(bar, legend,
+      runway ? h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Runway"}), h("span", {text: runway})) : null,
+      h("div", {class: "home-retention", text: retentionText(s.retention || {})}));
+  },
+};
+
+function makeCamCard(name) {
+  const img = h("img", {class: "cam-img", alt: `Latest frame from ${name}`, loading: "lazy", decoding: "async"});
+  const none = h("div", {class: "cam-none", text: "No preview yet"});
+  const shot = h("div", {class: "cam-shot"}, img, none);
+  const badge = h("span", {class: "badge", "data-tone": "neutral"});
+  const last = h("div", {class: "cam-last"});
+  const strip = h("div", {class: "day-strip"});
+  const links = h("div", {class: "cam-links"});
+  const card = {
+    el: h("article", {class: "cam-card", "aria-label": name},
+      shot, h("div", {class: "cam-head"}, h("span", {class: "cam-name mono", text: name}), badge),
+      last, strip, links),
+    name, img, none, badge, last, strip, links, frame: null,
+  };
+  img.addEventListener("load", () => { shot.dataset.state = "ready"; });
+  img.addEventListener("error", () => { shot.dataset.state = "none"; });
+  shot.dataset.state = "none";
+  return card;
+}
+
+function updateCamCard(card, c) {
+  const state_ = M.cameraState(c.latest, c.today);
+  card.badge.textContent = M.CAMERA_STATE_LABELS[state_];
+  card.badge.dataset.tone = M.CAMERA_STATE_TONES[state_];
+
+  const frame = c.latest && c.latest.frame;
+  if (frame && frame !== card.frame) {
+    card.frame = frame;
+    // &f= changes only when the frame does, so the browser re-reads the picture
+    // exactly then; the server makes the 480 px copy once per frame.
+    card.img.src = `/api/cameras/${encodeURIComponent(c.name)}/latest.jpg?w=480&f=${encodeURIComponent(frame)}`;
+  }
+  const clock = frame && /^\d{6}\.jpg$/.test(frame.split("/")[1] || "")
+    ? frame.split("/")[1].replace(/^(\d\d)(\d\d)(\d\d)\.jpg$/, "$1:$2:$3") : null;
+  card.last.textContent = clock
+    ? `Last frame ${clock} · ${M.ageLabel(c.latest.age_seconds)}` : "No frames yet";
+
+  // The 14-day strip: oldest to newest, today's cell from the live answer.
+  const hist = HOME.data.history;
+  card.strip.replaceChildren();
+  if (!hist) {
+    if (HOME.errors.history) {
+      const retry = h("button", {type: "button", class: "button is-small is-text", text: "Retry"});
+      retry.onclick = () => homeRetry(["history"]);
+      card.strip.replaceChildren(h("span", {class: "strip-note", text: "Couldn't load the 14 days. "}), retry);
+      card.strip.removeAttribute("role");
+      card.strip.removeAttribute("aria-label");
+    } else {
+      card.strip.removeAttribute("role");
+      card.strip.removeAttribute("aria-label");
+      card.strip.replaceChildren(skel("skel-strip"));
+    }
+  } else {
+    const days = (hist.days || []).slice().reverse();
+    const cells = days.map((day, i) => {
+      let row = (day.cameras || []).find(x => x.camera === c.name) || {};
+      if (i === days.length - 1 && c.today && c.today.camera) row = c.today;
+      return {date: day.date, pct: row.availability_pct};
+    });
+    cells.forEach(cell => {
+      const level = M.dayLevel(cell.pct);
+      const bar = h("span", {class: `day-cell is-${level}`,
+        title: `${cell.date}: ${cell.pct == null ? "no data" : cell.pct + "%"}`});
+      bar.style.height = (cell.pct == null ? 8 : Math.max(8, Math.round(cell.pct))) + "%";
+      card.strip.append(bar);
+    });
+    card.strip.setAttribute("role", "img");
+    card.strip.setAttribute("aria-label", `Capture availability, last ${cells.length} days: `
+      + cells.map(x => x.pct == null ? "no data" : x.pct + "%").join(", "));
+  }
+
+  // Links. The day before comes from the history's own dates (the server's
+  // calendar), not the browser's.
+  const yesterday = hist && hist.days && hist.days[1] ? hist.days[1].date : null;
+  const events = state.videosLoaded ? state.videos.filter(v => v.camera === c.name && v.type === "events").length : null;
+  const link = (label, fn) => {
+    const a = h("a", {href: "#", class: "cam-link", text: label});
+    a.onclick = e => { e.preventDefault(); fn(); };
+    return a;
+  };
+  card.links.replaceChildren(
+    link("Yesterday", () => homeOpenVideo("daily", c.name, yesterday)),
+    link("Yearly", () => homeOpenVideo("yearly", c.name)),
+    link(events == null ? "Events" : `Events · ${events}`, () => homeOpenVideo("events", c.name)));
+}
+
+function renderHome() {
+  if (homeMounted()) { homePoll(); return; }       // the Home link while already there
+  document.getElementById("sidebar").innerHTML = "";
+  const area = document.getElementById("player-area");
+
+  HOME.gen += 1;
+  HOME.data = {}; HOME.errors = {}; HOME.panels = {}; HOME.cards = {}; HOME.tiles = {};
+  if (state.videosLoaded) HOME.data.videos = {videos: state.videos};
+
+  const banner = h("div", {class: "home-attention", id: "home-banner", hidden: true, role: "status"});
+  const tiles = h("div", {class: "home-tiles", id: "home-tiles"});
+  const cams = h("div", {id: "home-cams"});
+  const builds = homePanel("home-builds", "Latest builds", "daily", "All videos");
+  const coming = homePanel("home-coming", "Coming up", "forecast", "Forecast");
+  const storage = homePanel("home-storage", "Storage", "storage", "Storage");
+  HOME.panels = {banner, tiles, cams, builds: builds.body, coming: coming.body, storage: storage.body};
+  HOME.root = h("div", {id: "home-view"},
+    h("div", {class: "page-head"}, h("div", null,
+      h("h2", {class: "page-title", text: "Home"}),
+      h("div", {class: "page-sub", text: "How the cameras and builds are doing right now."}))),
+    banner, tiles, cams,
+    h("div", {class: "home-columns"}, builds.el, h("div", {class: "home-side"}, coming.el, storage.el)));
+  area.replaceChildren(HOME.root);
+
+  // Paint every panel once (placeholders), then ask for the data. The cheap
+  // current-state calls go first; the 14-day history is the slow one.
+  Object.keys(HOME_RENDER).forEach(p => HOME_RENDER[p]());
+  ["today", "status", "builds", "storage", "forecast", "history"].forEach(homeFetch);
+  HOME.lastPoll = Date.now();
+  if (!HOME.timer) HOME.timer = setInterval(homeTick, M.HOME_POLL_MS);
+}
+
 // Poll for video-build activity and show a header indicator while a build runs.
 let _lastBuildState = null;
 let _lastBuild = null;   // the `last` record from /api/build-status (kind, label, finished_at, seconds, ok)
 
 // The failed-build indicator is clickable: it says what failed and when, where
 // to look, and (for the two kinds a rebuild button exists for) offers to retry.
-async function showBuildFailure() {
-  const last = _lastBuild;
+async function showBuildFailure(entry, opts) {
+  const last = entry || _lastBuild;
   if (!last || last.ok !== false) return;
+  // Home passes readOnly: it shows what failed and why, and offers no rebuild.
+  const readOnly = !!(opts && opts.readOnly);
   const kind = last.kind || "build";
   const facts = h("ul", {class: "dialog-facts"}, ...[
     `Kind: ${kind}`,
     last.label ? `${kind === "yearly" ? "Year" : "Date"}: ${last.label}` : null,
+    last.reason ? `Reason: ${last.reason}` : null,
     last.finished_at ? `Finished: ${last.finished_at}` : null,
     last.seconds != null ? `Ran for: ${fmtDuration(last.seconds)}` : null,
   ].filter(Boolean).map(t => h("li", {text: t})));
   const logs = "Check the service logs for the reason: `journalctl -u reolapse-web`";
-  const rebuildable = (kind === "daily" || kind === "yearly") && last.label;
-  const trigger = document.getElementById("build-indicator");
+  const rebuildable = !readOnly && (kind === "daily" || kind === "yearly") && last.label;
+  const trigger = (opts && opts.trigger) || document.getElementById("build-indicator");
   const again = await confirmDialog({
     title: `The last ${kind} build failed`,
     body: [facts, logs],
@@ -3094,6 +3598,7 @@ async function pollBuildStatus() {
     // (skip while the user is on the Config page to avoid interrupting edits).
     if (_lastBuildState === "running" && !running && state.type !== "config") {
       load();
+      if (state.type === "home" && homeMounted()) homePoll();   // the new video, build and status
     }
     _lastBuildState = s.state;
   } catch (e) { /* transient; try again next tick */ }
@@ -3107,5 +3612,13 @@ setInterval(pollBuildStatus, 8000);
 }());
 
 buildNav();
-load();
+syncNav();
+// Home draws its panels (each with its own placeholder) straight away instead of
+// waiting for the video list; Config and the rest still start from load().
+if (state.type === "home") {
+  refresh();
+  load().catch(homeVideosFailed);
+} else {
+  load();
+}
 pollBuildStatus();

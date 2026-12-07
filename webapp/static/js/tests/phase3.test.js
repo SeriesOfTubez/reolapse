@@ -219,12 +219,12 @@ test.describe("toasts (P3-1)", () => {
 });
 
 test.describe("header nav (D9, P3-6)", () => {
-  test("seven plain views in order; the camera picker belongs to the first three", () => {
+  test("eight plain views in order, Home first; the camera picker belongs to the three video views", () => {
     assert.deepEqual(M.NAV_ITEMS.map(i => i.label),
-      ["Daily", "Yearly", "Events", "Forecast", "Storage", "Capture health", "Config"]);
+      ["Home", "Daily", "Yearly", "Events", "Forecast", "Storage", "Capture health", "Config"]);
     assert.deepEqual(M.NAV_ITEMS.filter(i => M.isVideoView(i.type)).map(i => i.type),
       ["daily", "yearly", "events"]);
-    assert.ok(!M.NAV_ITEMS.some(i => /home/i.test(i.label)), "no Home link yet");
+    assert.ok(!M.isVideoView("home"), "Home has no camera picker");
   });
   test("the page has one <nav aria-label=Main> and no leftover pills or view select", () => {
     assert.match(INDEX, /<nav class="main-nav" id="types" aria-label="Main">/);
@@ -314,3 +314,4 @@ test.describe("event labels", () => {
     assert.match(APP_JS, /title: v\.label \+ "\.mp4"/);
   });
 });
+
