@@ -26,11 +26,13 @@ import urllib3
 
 import events
 import update_check
-from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, camera_daylight_config,
+from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
+                    YEARLY_ARCHIVED_MARKER,
+                    camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
                     check_storage_writable, classify_capture_failure,
-                    config_signature, load_config, local_now,
-                    local_today, probe_frame_count, record_capture_miss,
+                    config_signature, daily_retry_attempts, load_config, local_now,
+                    local_today, probe_frame_count, read_daily_retries, record_capture_miss,
                     snapshots_dir, tzinfo_for, videos_dir, write_capture_config)
 from config_validation import validate_config
 
@@ -380,9 +382,29 @@ def prune_old_snapshots(cfg, tz=None):
                 continue
             video = videos_dir(cfg) / cam_dir.name / "daily" / f"{day_dir.name}.mp4"
             if not video.exists():
-                log.warning(
-                    "not pruning %s/%s: daily video was never built", cam_dir.name, day_dir.name
-                )
+                why = ("past video retention, yearly frames archived"
+                       if (day_dir / YEARLY_ARCHIVED_MARKER).exists() else
+                       "its daily video was deleted from the Videos page"
+                       if (day_dir / VIDEO_DELETED_MARKER).exists() else None)
+                if why:
+                    # By design no daily video will exist for this day: the
+                    # nightly maintenance archived its yearly frames (past
+                    # retention), or someone deleted the video.
+                    log.info("pruning %s/%s: %s", cam_dir.name, day_dir.name, why)
+                    shutil.rmtree(day_dir)
+                    log.info("pruned snapshots %s/%s", cam_dir.name, day_dir.name)
+                    continue
+                tries = read_daily_retries(cfg).get(f"{cam_dir.name}/{day_dir.name}", 0)
+                limit = daily_retry_attempts(cfg)
+                if tries >= limit:
+                    log.warning(
+                        "not pruning %s/%s: daily video was never built (gave up after %d "
+                        "retries; rebuild it from the Cameras tab)",
+                        cam_dir.name, day_dir.name, tries)
+                else:
+                    log.warning(
+                        "not pruning %s/%s: daily video was never built", cam_dir.name, day_dir.name
+                    )
                 continue
 
             # A file existing is not proof its encode finished. A video cut

@@ -144,6 +144,10 @@ storage:
                               # (30 min to make 311 videos' previews). exact = every
                               # frame: about 2 min per such video. Applies to videos
                               # built from now on; `thumbs --redo` remakes old ones.
+  # build_history_days: 90    # keep the build history (the Home "Builds" panel and
+  #                           # the gallery's "Build failed" cards) this many days,
+  #                           # 7-3650. Older lines are hidden at once and dropped
+  #                           # from the file at the next build.
 
 daily_video:
   fps: 30
@@ -165,6 +169,15 @@ daily_video:
                               # its date; 0 = keep forever. Unlike snapshots, a
                               # pruned daily video is NOT re-buildable — its
                               # source frames are already gone by then too.
+  # retry_attempts: 3         # a day with frames but no daily video (a build killed
+  #                           # out of memory, a full disk) is rebuilt by the nightly
+  #                           # maintenance at most this many times, 1-10; then it
+  #                           # is left for you to rebuild from the Cameras tab.
+  # retry_per_night: 1        # at most this many such retries per maintenance run,
+  #                           # 1-10 (night mode runs one per camera each morning).
+  #                           # A day older than retention_days is not rebuilt:
+  #                           # its yearly frames are archived and its snapshots
+  #                           # may then be pruned.
   include_events: false       # weave storm/snow BURST frames into the daily
                               # video. While a burst tag is active, capture drops
                               # to events.burst_interval_seconds, so those minutes
@@ -337,6 +350,11 @@ webapp:
   # session_hours: 12           # how long a login lasts, 1-720 (applies to new logins)
   # login_max_failures: 10      # failed logins allowed within the window, 1-100 (applies live)...
   # login_window_seconds: 300   # ...before the login locks out, 30-86400 (applies live)
+  # Home "Needs attention" thresholds (all apply live, an open Home picks them up within a minute):
+  # attention_offline_intervals: 3  # a camera counts as offline after this many missed capture intervals, 1-100
+  # attention_gap_minutes: 30       # a capture gap this long (minutes) is flagged, 5-1440
+  # attention_disk_pct: 90          # the storage banner appears at this % disk used, 50-99
+  # attention_disk_warn_pct: 80     # the storage tile turns to a warning at this % (below attention_disk_pct), 50-99
   # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the

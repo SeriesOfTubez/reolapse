@@ -5,8 +5,11 @@ Flask, no I/O, so capture can import it without pulling in the web stack.
 
 import re
 
-from common import (BUILD_LOCK_WAIT_MINUTES, SPRITE_DETAILS, WEBAPP_SETTINGS,
-                    build_lock_wait_minutes_valid, tzinfo_for, webapp_setting_valid)
+from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_RETRY_ATTEMPTS,
+                    DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, WEBAPP_SETTINGS,
+                    build_history_days_valid, build_lock_wait_minutes_valid,
+                    daily_retry_attempts_valid, daily_retry_per_night_valid, tzinfo_for,
+                    webapp_setting_valid)
 
 ENV_VAR_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 CAMERA_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -122,6 +125,19 @@ def validate_config(cfg):
         for key, (_default, lo, hi) in WEBAPP_SETTINGS.items():
             if key in web and not webapp_setting_valid(key, web[key]):
                 problems.append(f"webapp.{key} must be a whole number between {lo} and {hi}")
+        # The storage tile's warning tone must come before the disk-full banner.
+        # Compared as they will apply: an unset key counts as its default, so a
+        # lone attention_disk_pct: 70 (warn still 80) is caught here instead of
+        # the page quietly falling back to the defaults. A present-but-invalid
+        # value already has its own range problem above; no cross-check on top.
+        pair = []
+        for key in ("attention_disk_warn_pct", "attention_disk_pct"):
+            value = web.get(key, WEBAPP_SETTINGS[key][0])
+            pair.append(value if webapp_setting_valid(key, value) else None)
+        if None not in pair and pair[0] >= pair[1]:
+            problems.append(
+                f"webapp.attention_disk_warn_pct ({pair[0]}) must be lower than "
+                f"webapp.attention_disk_pct ({pair[1]}); an unset one counts as its default")
 
     autoplay = (web or {}).get("autoplay") if isinstance(web, dict) else None
     if autoplay is not None and not isinstance(autoplay, bool):
@@ -160,6 +176,13 @@ def validate_config(cfg):
             problems.append("daily_video.max_bitrate_mbps must be a number")
         elif bitrate < 0:
             problems.append("daily_video.max_bitrate_mbps must not be negative (0 = uncapped)")
+
+    # RL-30: retries of a camera-day that has frames but no daily video.
+    dv = cfg.get("daily_video") or {}
+    for key, spec, valid in (("retry_attempts", DAILY_RETRY_ATTEMPTS, daily_retry_attempts_valid),
+                             ("retry_per_night", DAILY_RETRY_PER_NIGHT, daily_retry_per_night_valid)):
+        if dv.get(key) is not None and not valid(dv[key]):
+            problems.append(f"daily_video.{key} must be a whole number between {spec[1]} and {spec[2]}")
 
     # events_video: only the new/changed keys — adding checks for pre-existing
     # fps/crf/preset would be scope creep, a behaviour change unrelated to
@@ -207,6 +230,10 @@ def validate_config(cfg):
         problems.append("storage.build_lock_wait_minutes must be a whole number of "
                         f"minutes between {BUILD_LOCK_WAIT_MINUTES[1]} and "
                         f"{BUILD_LOCK_WAIT_MINUTES[2]}")
+    history_days = (cfg.get("storage") or {}).get("build_history_days")
+    if history_days is not None and not build_history_days_valid(history_days):
+        problems.append("storage.build_history_days must be a whole number of days between "
+                        f"{BUILD_HISTORY_DAYS[1]} and {BUILD_HISTORY_DAYS[2]}")
     detail = (cfg.get("storage") or {}).get("sprite_detail")
     if detail is not None and (not isinstance(detail, str) or detail not in SPRITE_DETAILS):
         problems.append("storage.sprite_detail must be one of: " + ", ".join(SPRITE_DETAILS))

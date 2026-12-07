@@ -22,7 +22,9 @@ from webapp import app as webapp  # noqa: E402
 
 HASH = "pbkdf2:fake-hash-for-tests"
 VALID = {"workers": 3, "threads": 4, "session_hours": 24,
-         "login_max_failures": 5, "login_window_seconds": 600}
+         "login_max_failures": 5, "login_window_seconds": 600,
+         "attention_offline_intervals": 5, "attention_gap_minutes": 45,
+         "attention_disk_pct": 95, "attention_disk_warn_pct": 70}
 KEYS = tuple(common.WEBAPP_SETTINGS)
 
 
@@ -90,7 +92,7 @@ class LimitsEndpoint(Env):
         body = res.get_json()
         want = {k: {"default": d, "min": lo, "max": hi}
                 for k, (d, lo, hi) in common.WEBAPP_SETTINGS.items()}
-        self.assertEqual(len(want), 5)
+        self.assertEqual(len(want), 9)
         self.assertEqual(body["webapp_limits"], want)
         self.assertNotIn("config_passcode_hash", body["config"]["webapp"])
         # Precondition: the hash really is on disk, so its absence above means
@@ -166,7 +168,7 @@ class PageSource(Env):
         self.assertLess(start, end)
         return html, html[start:end]
 
-    def test_section_has_the_five_fields_and_reads_limits(self):
+    def test_section_has_the_nine_fields_and_reads_limits(self):
         html, sec = self.section()
         for k in KEYS:
             self.assertIn(f"webapp.{k}", sec)
