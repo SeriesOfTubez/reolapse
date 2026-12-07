@@ -208,7 +208,9 @@ def build_status(cfg, kind, label, history=True):
                 "started_epoch": started,
                 "heartbeat_epoch": time.time(),
                 "detail": detail,
-                "started_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+                # When the build STARTED (MQTT publishes it): from `started`,
+                # not the clock at this heartbeat.
+                "started_at": dt.datetime.fromtimestamp(started).strftime("%Y-%m-%d %H:%M:%S")})
 
     # The caller fills these in as it learns them: which cameras the build
     # covers, and which of them failed. They only feed the history line.
@@ -555,17 +557,24 @@ def backfill_sidecars(cfg, camera=None, detail=None):
 
 def redo_sprites(cfg, camera=None, progress=None):
     """Remake the hover-preview sprite of every existing video with the current
-    storage.sprite_detail. Posters and frames files are not touched. Each sprite
-    is written through `<name>.sprite.jpg.part` and renamed over the old one only
-    once it exists, so a failure leaves the old sprite in place.
-    `progress(done, total, camera_name)` is called before each video.
-    Returns (videos, remade, failed)."""
+    storage.sprite_detail, and make the poster of any video that has none (a
+    redo is what someone presses to get previews, so a card must not be left
+    blank; an existing poster is kept: the detail setting does not change it).
+    Frames files are not touched. Each image is written through `<name>.….part`
+    and renamed into place only once it exists, so a failure leaves the old
+    sprite in place. `progress(done, total, camera_name)` is called before each
+    video. Returns (videos, remade, failed) for the sprites."""
     detail = sprite_detail_setting(cfg, warn=log.warning)
     videos = list(iter_videos(cfg, camera))
-    remade = failed = 0
+    remade = failed = posters = 0
     for done, video in enumerate(videos, start=1):
         if progress:
             progress(done, len(videos), video.parent.parent.name)
+        if not sidecar_path(video, ".jpg").is_file():
+            try:
+                posters += 1 if make_poster(video) else 0
+            except Exception:
+                log.exception("poster for %s failed during the preview redo", video.name)
         try:
             if make_sprite(video, detail):
                 remade += 1
@@ -574,6 +583,8 @@ def redo_sprites(cfg, camera=None, progress=None):
         except Exception:
             failed += 1
             log.exception("preview redo failed for %s", video.name)
+    if posters:
+        log.info("preview redo also made %d missing poster(s)", posters)
     return len(videos), remade, failed
 
 
@@ -1504,7 +1515,7 @@ def main():
     p_thumbs.add_argument("--camera", default=None, help="only this camera")
     p_thumbs.add_argument("--redo", action="store_true",
                           help="remake the hover-preview sprite of every existing video with "
-                               "the current storage.sprite_detail (posters are left alone)")
+                               "the current storage.sprite_detail, and make any missing poster")
 
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")

@@ -125,7 +125,8 @@ python build_timelapse.py thumbs --camera front-yard
 
 Posters are the same either way. The setting applies to videos built from now on. To remake
 the previews of videos that already exist with the current setting (the old preview stays until
-its replacement is made, and a failure keeps it):
+its replacement is made, and a failure keeps it). A redo also makes the poster of any video that
+has none, so the cards have pictures too; existing posters are kept:
 
 ```bash
 python build_timelapse.py thumbs --redo                  # every camera

@@ -35,7 +35,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `python build_timelapse.py thumbs --redo [--camera X]`, `POST /api/build` with
   `{"kind": "thumbs", "redo": true}`, or a queued request (`POST` and `DELETE /api/sprite-redo`,
   a `sprite_redo.request` file in the storage root) that the nightly build runs and then deletes.
-  The old preview stays until its replacement exists. A redo shows in the header indicator and
+  The old preview stays until its replacement exists; a redo also makes any missing poster. A redo shows in the header indicator and
   writes no build-history line.
 - A failed `POST /api/build` launch no longer puts the exception text in the response.
 - **A clock readout and event spans in the player** for daily and event videos built from now
@@ -194,6 +194,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are fine.
 
 ### Fixed
+- `build_status.json` `started_at` (also published over MQTT) showed the time of the latest
+  heartbeat instead of when the build started.
 - `GET /api/availability` and `POST /api/storage/refresh` no longer return
   exception text in their error responses (it goes to the web service log).
 - **Only one build runs at a time.** Builds could overlap (two web requests,

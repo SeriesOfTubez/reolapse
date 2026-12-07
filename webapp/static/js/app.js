@@ -3284,7 +3284,7 @@ function spriteDetailRow() {
 // G13b: remake the hover preview of every existing video, now or tonight.
 function spriteRedoBody(count) {
   const what = count ? `all ${count} videos` : "all videos";
-  return [`Remakes the hover preview of ${what} with the current detail setting. Measured on a 2-core host: `
+  return [`Remakes the hover preview of ${what} with the current detail setting, and makes any missing poster. Measured on a 2-core host: `
     + "about 30 min for 311 videos with Fast; Exact can take hours.",
     "It uses the saved setting, so save any change to the detail setting first."];
 }

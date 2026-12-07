@@ -918,6 +918,21 @@ class SpriteRedo(Base):
             self.assertFalse(common.sidecar_path(v, ".frames.json").exists())
             self.assertFalse(common.sidecar_path(v, ".sprite.jpg.part").exists())
 
+    def test_redo_also_makes_a_missing_poster_and_keeps_existing_ones(self):
+        # Seen on the VM: a first "Redo previews now" made 311 sprites and 0 posters.
+        kept, _ = self.made("front", "daily", "2026-12-01")
+        bare = self.video("back", "daily", "2026-12-01")              # no sidecars at all
+        bare_poster = common.sidecar_path(bare, ".jpg")
+        self.assertFalse(bare_poster.exists())                         # precondition
+        kept_bytes = common.sidecar_path(kept, ".jpg").read_bytes()
+        rec = Recorder()
+        with mock.patch.object(bt.subprocess, "run", rec):
+            self.assertEqual(bt.redo_sprites(self.cfg), (2, 2, 0))
+        self.assertEqual(bare_poster.read_bytes(), JPEG, "the missing poster was made")
+        self.assertEqual(common.sidecar_path(kept, ".jpg").read_bytes(), kept_bytes, "kept")
+        posters = [c for c, _ in rec.calls if c[-1].endswith(".jpg.part") and "sprite" not in c[-1]]
+        self.assertEqual([Path(c[-1]).parent.parent.name for c in posters], ["back"], "only the missing one")
+
     def test_redo_uses_the_configured_detail(self):
         self.made()
         for detail, expect_skip in (("exact", False), ("fast", True)):
@@ -1245,6 +1260,23 @@ class SpriteRedoWeb(Base):
         self.assertNotIn("secret", res.get_data(as_text=True))
         self.assertNotIn("fire", res.get_data(as_text=True))
 
+
+
+class BuildStatusStartedAt(Base):
+    def test_started_at_is_when_the_build_started_not_the_last_heartbeat(self):
+        # Seen on the VM: started_at moved 12:04 -> 12:06 during one redo (MQTT publishes it).
+        start = dt.datetime(2026, 12, 7, 12, 4, 0).timestamp()
+        clock = [start]
+        path = common.build_status_path(self.cfg)
+        with mock.patch.object(bt.time, "time", lambda: clock[0]):
+            with bt.build_status(self.cfg, "thumbs", "all cameras", history=False) as beat:
+                first = json.loads(path.read_text())
+                clock[0] = start + 150                      # two and a half minutes later
+                beat("141 of 311 · front-yard")
+                later = json.loads(path.read_text())
+        self.assertEqual(later["heartbeat_epoch"], start + 150, "the heartbeat itself did move")
+        self.assertEqual(first["started_at"], "2026-12-07 12:04:00")
+        self.assertEqual(later["started_at"], "2026-12-07 12:04:00")
 
 if __name__ == "__main__":
     unittest.main()
