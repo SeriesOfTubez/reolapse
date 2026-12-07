@@ -161,8 +161,8 @@ class PageSource(Env):
 
     def section(self):
         html = (ROOT / "webapp" / "static" / "js" / "app.js").read_text(encoding="utf-8")
-        start = html.index("function buildWebappSection()")
-        end = html.index("function buildMqttSection()")
+        start = html.index("function buildWebSection()")
+        end = html.index("function buildHomeAssistantSection()")
         self.assertLess(start, end)
         return html, html[start:end]
 
