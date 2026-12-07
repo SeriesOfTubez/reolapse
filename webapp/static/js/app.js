@@ -85,6 +85,118 @@ function selectWrap(select, extraClass) {
   return h("div", {class: "select is-small" + (extraClass ? " " + extraClass : "")}, select);
 }
 
+// --- Dialogs, toasts, fold motion (RL-21 Phase 3) -----------------------------
+// Everything below builds text with textContent / elements only: dialog and toast
+// text carries camera names, labels and server errors.
+
+const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// A dialog or toast body: a string, a node, or an array of either (each string
+// becomes a paragraph; `code` spans are written as backticks, see richText).
+function bodyNodes(body) {
+  return [].concat(body == null ? [] : body).map(part =>
+    typeof part === "string" ? richText(h("p"), part) : part);
+}
+
+// Native <dialog>, one at a time. Resolves true on the confirm button, false on
+// Cancel, Escape or a click on the backdrop. It opens growing from `trigger` (the
+// element that opened it, by default the focused one), closes quickly, and puts
+// focus back on the trigger. `cancelLabel: null` makes it a notice (one button).
+let _dialogOpen = null;
+let _dialogGen = 0;   // which call owns the shared <dialog> right now
+function confirmDialog(opts) {
+  if (_dialogOpen) _dialogOpen(false);
+  const gen = ++_dialogGen;
+  const dlg = document.getElementById("dialog");
+  const trigger = opts.trigger || (document.activeElement !== document.body ? document.activeElement : null);
+  const ok = document.getElementById("dialog-ok");
+  const cancel = document.getElementById("dialog-cancel");
+  document.getElementById("dialog-title").textContent = opts.title;
+  document.getElementById("dialog-body").replaceChildren(...bodyNodes(opts.body));
+  ok.textContent = opts.confirmLabel || "OK";
+  ok.classList.toggle("is-danger", !!opts.danger);
+  cancel.textContent = opts.cancelLabel || "Cancel";
+  cancel.hidden = opts.cancelLabel === null;
+
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = answer => {
+      if (settled) return;
+      settled = true;
+      _dialogOpen = null;
+      ok.onclick = cancel.onclick = dlg.onclick = dlg.oncancel = null;
+      const done = () => {
+        // A newer call may already own the dialog (it replaced this one while
+        // it was closing): then leave the dialog and focus alone.
+        if (gen === _dialogGen) {
+          dlg.classList.remove("is-closing");
+          if (dlg.open) dlg.close();
+          if (trigger && trigger.isConnected) trigger.focus();
+        }
+        resolve(answer);
+      };
+      if (reducedMotion()) { done(); return; }
+      dlg.classList.add("is-closing");
+      setTimeout(done, 120);
+    };
+    _dialogOpen = finish;
+    ok.onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+    dlg.oncancel = e => { e.preventDefault(); finish(false); };       // Escape
+    dlg.onclick = e => {                                                // the backdrop
+      const r = dlg.getBoundingClientRect();
+      if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) finish(false);
+    };
+    dlg.classList.remove("is-closing");
+    if (!dlg.open) dlg.showModal();
+    // Grow from the trigger: transform-origin is relative to the dialog's own box.
+    if (trigger && trigger.getBoundingClientRect) {
+      const t = trigger.getBoundingClientRect(), d = dlg.getBoundingClientRect();
+      dlg.style.transformOrigin = `${t.left + t.width / 2 - d.left}px ${t.top + t.height / 2 - d.top}px`;
+    }
+    (opts.danger ? cancel : ok).focus();
+  });
+}
+
+// One stack, bottom-right. kind: "success" | "info" | "warning" | "error".
+// Errors stay until closed; the rest leave after 5 s (M.toastPlan).
+function toast(kind, text, opts) {
+  const plan = M.toastPlan(kind);
+  const close = h("button", {type: "button", class: "delete is-small", "aria-label": "Dismiss"});
+  const el = h("div", {class: `toast is-${kind}`, role: plan.role},
+    h("div", {class: "toast-text"},
+      opts && opts.title ? h("strong", {text: opts.title}) : null,
+      ...bodyNodes(text)),
+    close);
+  const remove = () => {
+    if (!el.isConnected) return;
+    if (reducedMotion()) { el.remove(); return; }
+    el.classList.add("is-leaving");
+    setTimeout(() => el.remove(), 120);
+  };
+  close.onclick = remove;
+  document.getElementById("toasts").append(el);
+  if (plan.autoDismissMs) setTimeout(remove, plan.autoDismissMs);
+  return el;
+}
+
+// <details> folds ease their height open (180 ms) and snap shut. The click's
+// default action opens the fold after this handler runs, so measure on the next frame.
+document.addEventListener("click", e => {
+  const summary = e.target.closest && e.target.closest("details > summary");
+  if (!summary || reducedMotion()) return;
+  const det = summary.parentElement;
+  if (det.open) return;
+  const from = det.getBoundingClientRect().height;
+  requestAnimationFrame(() => {
+    if (!det.open) return;
+    const to = det.getBoundingClientRect().height;
+    if (to <= from) return;
+    det.animate([{height: from + "px", overflow: "hidden"}, {height: to + "px", overflow: "hidden"}],
+                {duration: 180, easing: "ease-out"});
+  });
+});
+
 async function load() {
   const res = await fetch("/api/videos");
   const data = await res.json();
@@ -116,11 +228,6 @@ async function load() {
   if (!state.cameras.includes(state.camera)) state.camera = state.cameras[0] || null;
   mountCameraPicker();
   refresh();
-}
-
-function setActive(container, btn) {
-  container.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
-  btn.classList.add("active");
 }
 
 // --- Shared UI components ---
@@ -188,25 +295,24 @@ function mountCameraPicker() {
   syncNav();
 }
 
-// Keeps the header's controls consistent with state.type: the view <select>
-// shows the last video view even while a camera-independent tab is open, the
-// camera picker is disabled (but left visible, with an explanatory tooltip)
-// on those tabs since they never read state.camera, and exactly one #types
-// pill is active only when state.type is itself one of those tabs.
+// Keeps the header consistent with state.type: the one current view carries
+// aria-current, and the camera picker shows only on the three video views (the
+// other views never read state.camera).
 function syncNav() {
-  const viewSelect = document.getElementById("view-select");
-  if (viewSelect) viewSelect.value = state.lastVideoView;
-
-  const camSelect = document.getElementById("camera-select");
-  if (camSelect) {
-    const independent = !VIDEO_VIEWS.includes(state.type);
-    camSelect.disabled = independent || !state.cameras.length;
-    camSelect.title = independent ? "This view isn't camera-specific" : "";
-  }
-
-  document.querySelectorAll("#types .pill").forEach(p => {
-    p.classList.toggle("active", p.dataset.type === state.type);
+  document.querySelectorAll("#types a").forEach(a => {
+    if (a.dataset.type === state.type) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   });
+  document.getElementById("camera-group").hidden = !M.isVideoView(state.type);
+  const camSelect = document.getElementById("camera-select");
+  if (camSelect) camSelect.disabled = !state.cameras.length;
+}
+
+// The main nav: plain links built from M.NAV_ITEMS (Daily, Yearly, Events, Forecast,
+// Storage, Capture health, Config).
+function buildNav() {
+  document.getElementById("types").replaceChildren(...M.NAV_ITEMS.map(item =>
+    h("a", {href: "#", "data-type": item.type, text: item.label})));
 }
 
 // Unsaved Config edits live only in state.configData. Anything that would
@@ -214,9 +320,14 @@ function syncNav() {
 function configDirty() {
   return state.type === "config" && M.isDirty(state.cfgSnapshot, state.configData);
 }
-function confirmDiscardConfig(what) {
-  return !configDirty()
-    || confirm(`You have unsaved Config changes. ${what} and discard them?`);
+// Asks first (a dialog), so callers await it.
+async function confirmDiscardConfig(what, trigger) {
+  if (!configDirty()) return true;
+  return confirmDialog({
+    title: "Unsaved changes",
+    body: `You have unsaved Config changes. ${what} and discard them?`,
+    confirmLabel: "Discard changes", cancelLabel: "Keep editing", danger: true, trigger,
+  });
 }
 
 // The URL records which Config section is open (#config/capture), so Back and
@@ -236,7 +347,7 @@ function syncHash() {
   }
 }
 
-window.addEventListener("hashchange", () => {
+window.addEventListener("hashchange", async () => {
   const section = M.sectionFromHash(location.hash);
   if (section) {
     state.configSection = section;
@@ -253,7 +364,7 @@ window.addEventListener("hashchange", () => {
   }
   // Back past the Config entry, or the hash was cleared.
   if (state.type === "config") {
-    if (!confirmDiscardConfig("Leave Config")) {
+    if (!await confirmDiscardConfig("Leave Config")) {
       history.pushState(null, "", M.hashForSection(state.configSection));
       return;
     }
@@ -273,7 +384,7 @@ function refresh() {
   // The sidebar holds the video list on the video views and the section menu on
   // Config (renderConfigForm unhides it once the form exists); elsewhere it was
   // an empty 260px column.
-  sidebar.hidden = !VIDEO_VIEWS.includes(state.type);
+  sidebar.hidden = !M.isVideoView(state.type);
   sidebar.classList.toggle("is-config", state.type === "config");
   if (state.type === "storage") renderStorage();
   else if (state.type === "cameras") renderAvailability();
@@ -282,25 +393,20 @@ function refresh() {
   else renderList();
 }
 
-document.getElementById("view-select").addEventListener("change", e => {
-  if (!confirmDiscardConfig("Leave Config")) { syncNav(); return; }
-  state.type = e.target.value;
-  state.lastVideoView = e.target.value;
+document.getElementById("types").addEventListener("click", async e => {
+  const link = e.target.closest("a[data-type]");
+  if (!link) return;
+  e.preventDefault();
+  const type = link.dataset.type;
+  if (!await confirmDiscardConfig(type === "config" ? "Reload Config" : "Leave Config", link)) return;
+  state.type = type;
+  if (M.isVideoView(type)) state.lastVideoView = type;
   syncNav();
   refresh();
 });
 
-document.getElementById("types").addEventListener("click", e => {
-  if (!e.target.dataset.type) return;
-  if (!confirmDiscardConfig(e.target.dataset.type === "config" ? "Reload Config" : "Leave Config")) return;
-  state.type = e.target.dataset.type;
-  setActive(document.getElementById("types"), e.target);
-  syncNav();
-  refresh();
-});
-
-function goHome() {
-  if (!confirmDiscardConfig("Leave Config")) return;
+async function goHome() {
+  if (!await confirmDiscardConfig("Leave Config")) return;
   state.type = "daily";
   state.lastVideoView = "daily";
   syncNav();
@@ -441,14 +547,14 @@ function checkForUpdate() {
   }).catch(() => {});   // best-effort; a failed check just means no banner
 }
 
-const VIDEO_VIEWS = ["daily", "yearly", "events"];
 const MONTH_NAMES = M.MONTH_NAMES;
 
 function makeVidItem(v) {
   const parsed = v.type === "events" ? M.parseEventLabel(v.label) : null;
   const iconName = parsed ? M.tagIconName(parsed.tag) : null;
-  const div = h("div", {class: "vid-item"},
-    h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: v.label})),
+  const shown = (parsed && M.formatEventLabel(v.label)) || v.label;
+  const div = h("div", {class: "vid-item", title: v.label + ".mp4"},
+    h("span", {class: "vid-label"}, iconName ? icon(iconName) : null, h("span", {text: shown})),
     h("span", {class: "size", text: `${v.size_mb} MB`}));
   div.onclick = () => play(v, div);
   return div;
@@ -514,12 +620,14 @@ function play(v, itemEl) {
   const video = h("video", {controls: true, autoplay: true, muted: true});
   video.muted = true;   // the attribute alone doesn't always satisfy autoplay policy
   video.src = v.url;
+  // Playback speed: a Bulma addon group, the current speed marked is-selected.
   const speedBtns = [0.5, 1, 2, 4].map(s => {
-    const b = h("button", {class: "button is-small speed" + (s === 1 ? " active" : ""), text: `${s}\u00d7`});
+    const b = h("button", {type: "button", class: "button is-small speed" + (s === 1 ? " is-selected" : ""),
+                           "aria-pressed": s === 1 ? "true" : "false", text: `${s}\u00d7`});
     b.dataset.speed = String(s);
     return b;
   });
-  const dl = h("a", {class: "dl", download: true, text: "download"});
+  const dl = h("a", {class: "button is-small dl", download: true, text: "Download"});
   dl.href = v.url;
   // Daily videos carry their date as the label and yearly videos their year,
   // which is exactly what each build takes. Event videos are built per tag
@@ -527,49 +635,61 @@ function play(v, itemEl) {
   const rebuildTitle = {daily: "Re-encode this day from the frames still on disk",
                         yearly: "Re-encode this year from its archived frames"}[v.type];
   const rebuildBtn = rebuildTitle
-    ? h("button", {class: "button is-small is-ghost rebuild", title: rebuildTitle, text: "rebuild"}) : null;
-  const delBtn = h("button", {class: "button is-small is-ghost del",
-                              title: "Delete this video from disk", text: "delete"});
+    ? h("button", {type: "button", class: "button is-small rebuild", title: rebuildTitle, text: "Rebuild"}) : null;
+  const delBtn = h("button", {type: "button", class: "button is-small is-danger is-outlined del",
+                              title: "Delete this video from disk", text: "Delete"});
 
+  const nice = (v.type === "events" && M.formatEventLabel(v.label)) || v.label;
   const controls = h("div", {id: "controls"},
-    h("span", {class: "ctl-label", text: `${v.camera} \u00b7 ${v.label}`}),
-    h("span", {class: "ctl-label", text: "Speed:"}),
-    speedBtns, dl, rebuildBtn, delBtn);
+    h("span", {class: "ctl-label", title: v.label + ".mp4", text: `${v.camera} \u00b7 ${nice}`}),
+    h("span", {class: "ctl-size", text: `${v.size_mb} MB`}),
+    h("div", {class: "buttons has-addons ctl-speed", role: "group", "aria-label": "Playback speed"}, speedBtns),
+    h("div", {class: "buttons ctl-actions"}, dl, rebuildBtn),
+    h("span", {class: "ctl-sep", "aria-hidden": "true"}),
+    delBtn);
   area.innerHTML = "";
   area.appendChild(h("div", {class: "video-wrap"}, video, controls));
 
   speedBtns.forEach(b => {
     b.onclick = () => {
       video.playbackRate = parseFloat(b.dataset.speed);
-      speedBtns.forEach(x => x.classList.remove("active"));
-      b.classList.add("active");
+      speedBtns.forEach(x => { x.classList.remove("is-selected"); x.setAttribute("aria-pressed", "false"); });
+      b.classList.add("is-selected");
+      b.setAttribute("aria-pressed", "true");
     };
   });
   if (rebuildBtn) {
-    rebuildBtn.onclick = () => {
+    rebuildBtn.onclick = async () => {
       const source = v.type === "yearly" ? "its archived frames" : "the frames still on disk";
-      if (!confirm(`Rebuild ${v.camera} ${v.label} from ${source}? `
-                   + `The existing video is only replaced once the new encode is verified.`)) return;
+      if (!await confirmDialog({
+        title: `Rebuild ${v.camera} ${v.label}?`,
+        body: `Re-encodes it from ${source}. The existing video is only replaced once the new encode is verified.`,
+        confirmLabel: "Rebuild", trigger: rebuildBtn,
+      })) return;
       startBuild(v.label, v.camera, rebuildBtn, v.type);
     };
   }
 
   delBtn.onclick = async () => {
-    if (!confirm(`Delete ${v.camera} ${v.label} (${v.size_mb} MB) from disk?\n\n`
-                 + deleteHint(v))) return;
+    if (!await confirmDialog({
+      title: `Delete ${v.camera} ${v.label}?`,
+      body: [`This removes the ${v.size_mb} MB video from disk.`, deleteHint(v)],
+      confirmLabel: "Delete", danger: true, trigger: delBtn,
+    })) return;
     const url = `/api/videos/${encodeURIComponent(v.camera)}/${v.type}`
               + `/${encodeURIComponent(v.label)}.mp4`;
     let res, data;
     try {
       res = await fetch(url, {method: "DELETE"});
       data = await res.json();
-    } catch (e) { alert("Delete failed: " + e); return; }
+    } catch (e) { toast("error", "Delete failed: " + e); return; }
     if (res.status === 401) {
-      alert("Deleting a video needs the Config-page passcode — open the Config tab and sign in first.");
+      toast("error", "Deleting a video needs the Config-page passcode — open the Config tab and sign in first.");
       return;
     }
-    if (data.error) { alert("Delete failed: " + data.error); return; }
-    if (data.warning) alert(data.warning);
+    if (data.error) { toast("error", "Delete failed: " + data.error); return; }
+    toast("success", `Deleted ${v.camera} ${v.label}.`);
+    if (data.warning) toast("warning", data.warning);
     state.videos = state.videos.filter(
       x => !(x.camera === v.camera && x.type === v.type && x.label === v.label));
     renderList();
@@ -630,7 +750,8 @@ function fcChip(ev) {
   // predicted, so a probability would be a lie.
   span.append(label);
   if (ev.probability != null && !ev.certain) {
-    span.append(" ", h("span", {class: "pct", text: `${ev.probability}%`}));
+    // "60% chance of rain": says what the number is a chance of (P3-8).
+    span.append(" ", h("span", {class: "pct", text: M.chanceLabel(ev)}));
   }
   return span;
 }
@@ -725,9 +846,7 @@ function fcEventDetail(ev, recording) {
     wrap.appendChild(meter);
     const line = document.createElement("div");
     line.className = "fc-event-line";
-    // The APIs' number is the chance of precipitation; a storm's says "rain"
-    // so it never reads as "60% chance of a storm".
-    line.textContent = `${ev.probability}% chance of ${ev.probability_of || "precipitation"}`;
+    line.textContent = M.chanceLabel(ev);
     wrap.appendChild(line);
   }
   const agree = document.createElement("div");
@@ -775,6 +894,14 @@ async function renderForecast() {
     view.appendChild(note);
   }
   (data.warnings || []).forEach(w => {
+    if (M.isWeatherOffWarning(w)) {
+      // A neutral (info) note with a way to the setting, not an accent-coloured alert.
+      const open = h("button", {type: "button", class: "button is-small", text: "Open Location & weather"});
+      open.onclick = () => { location.hash = M.hashForSection("weather"); };
+      view.appendChild(h("div", {class: "notification is-info fc-note-info", role: "note"},
+        h("span", {text: w}), open));
+      return;
+    }
     const note = document.createElement("div");
     note.className = "fc-note";
     note.textContent = w;
@@ -783,19 +910,17 @@ async function renderForecast() {
 
   const list = document.createElement("div");
   list.className = "fc-days";
-  (data.days || []).forEach(day => {
+  M.collapseQuietDays(data.days || []).forEach(item => {
+    if (item.type === "quiet") {
+      // A run of days with nothing expected is one line, not one row per day.
+      list.appendChild(h("div", {class: "fc-day quiet"},
+        h("span", {class: "fc-nothing", text: M.quietRunLabel(item)})));
+      return;
+    }
+    const day = item.day;
     const label = fcDayLabel(day.date, day.lead_days);
     const when = label.when;
     const leadClass = day.lead_days <= 2 ? "lead-near" : day.lead_days <= 6 ? "lead-mid" : "lead-far";
-
-    if (!day.events.length) {
-      const row = document.createElement("div");
-      row.className = "fc-day quiet";
-      row.append(fcDateEl(label), h("span", {class: "fc-when", text: when}),
-                 h("span", {class: "fc-nothing", text: "nothing expected"}));
-      list.appendChild(row);
-      return;
-    }
 
     const det = document.createElement("details");
     det.className = `fc-day ${leadClass}`;
@@ -859,15 +984,18 @@ async function renderStorage() {
   const b = s.build_time || {};
   const forever = days => !days;
 
+  // Four cards. The retention policy lives in the line under them (not in the
+  // card labels), and the build-time average is in the footnote.
   const cards = [
     ["Disk used", `${s.disk_used_pct}%`, `${s.disk_free_gb} GB free of ${s.disk_total_gb} GB`],
     ["Snapshots (rolling)", fmtGB(s.snapshots_gb), `+${fmtGB(s.snapshots_gb_per_day)}/day`],
-    [`Daily videos (${forever(r.daily_video_days) ? "kept forever" : r.daily_video_days + "d retention"})`,
-     fmtGB(s.daily_video_gb_total), `+${fmtGB(s.daily_video_gb_per_day)}/day`],
-    ["Yearly archive frames (always kept forever)", fmtGB(s.yearly_frames_gb), `+${fmtGB(s.yearly_gb_per_day)}/day`],
-    ["Avg build time", b.avg_minutes != null ? `${b.avg_minutes} min` : "\u2014",
-     b.samples ? `last: ${(b.last_seconds / 60).toFixed(1)} min \u00b7 ${b.samples} build(s) tracked` : "no builds recorded yet"],
+    ["Daily videos", fmtGB(s.daily_video_gb_total), `+${fmtGB(s.daily_video_gb_per_day)}/day`],
+    ["Yearly archive frames", fmtGB(s.yearly_frames_gb), `+${fmtGB(s.yearly_gb_per_day)}/day`],
   ];
+  const buildTimeNote = b.avg_minutes != null
+    ? `Avg build time ${b.avg_minutes} min`
+      + (b.samples ? ` (last ${(b.last_seconds / 60).toFixed(1)} min, ${b.samples} build(s) tracked)` : "")
+    : "No builds recorded yet";
 
   const verdictText = {
     shortage: `Storage shortage: ${fmtGB(f.shortage_gb)} short`,
@@ -886,32 +1014,34 @@ async function renderStorage() {
     + ` \u00b7 yearly video ${forever(r.yearly_video_years) ? "forever" : r.yearly_video_years + " years"}`
     + ` \u00b7 events ${forever(r.events_video_days) ? "forever" : r.events_video_days + " days"}`;
 
+  const num = text => h("td", {class: "num", text});
   const camRows = Object.entries(data.cameras).map(([name, c]) => h("tr", null,
     h("td", {text: name}),
-    h("td", {text: `${c.avg_snapshot_kb} KB`}),
-    h("td", {text: `${fmtGB(c.snapshots_gb_per_day)}/day`}),
-    h("td", {text: `${c.daily_video_avg_mb} MB/day`}),
-    h("td", {text: `${fmtGB(c.yearly_gb_per_day)}/day`}),
-    h("td", {text: c.events_count ? fmtGB(c.events_gb_total) : "\u2014"})));
+    num(`${c.avg_snapshot_kb} KB`),
+    num(`${fmtGB(c.snapshots_gb_per_day)}/day`),
+    num(`${c.daily_video_avg_mb} MB/day`),
+    num(`${fmtGB(c.yearly_gb_per_day)}/day`),
+    num(c.events_count ? fmtGB(c.events_gb_total) : "\u2014")));
 
   const refreshBtn = h("button", {type: "button", id: "storage-refresh",
                                   class: "button is-small storage-refresh", text: "Refresh now"});
+  // The verdict comes first: it is the answer; the cards and table are the evidence.
   const view = h("div", {id: "storage-view"},
+    h("div", {class: `forecast-banner forecast-${M.storageTone(f)}`},
+      h("div", {class: "forecast-title", text: verdictText}),
+      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`})),
     h("div", {class: "stat-cards"}, cards.map(([label, val, sub]) =>
       h("div", {class: "stat-card"},
         h("div", {class: "stat-label", text: label}),
         h("div", {class: "stat-value", text: val}),
         h("div", {class: "stat-sub", text: sub})))),
     h("div", {class: "retention-line", text: retentionLine}),
-    h("div", {class: `forecast-banner forecast-${["shortage", "excess", "runway"].includes(f.verdict) ? f.verdict : "runway"}`},
-      h("div", {class: "forecast-title", text: verdictText}),
-      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`})),
-    h("table", {class: "stat-table"},
+    h("div", {class: "table-scroll"}, h("table", {class: "stat-table"},
       h("thead", null, h("tr", null, ["Camera", "Avg frame", "Snapshots", "Daily video", "Yearly archive", "Events"]
-        .map(t => h("th", {text: t})))),
-      h("tbody", null, camRows)),
+        .map((t, i) => h("th", {class: i ? "num" : null, text: t})))),
+      h("tbody", null, camRows))),
     h("div", {class: "stat-footnote"},
-      `Updated ${data.generated_at} \u00b7 refreshed after each nightly build `, refreshBtn));
+      `${buildTimeNote} \u00b7 Updated ${data.generated_at} \u00b7 refreshed after each nightly build `, refreshBtn));
   area.innerHTML = "";
   area.appendChild(view);
 
@@ -974,22 +1104,23 @@ async function startBuild(label, camera, btn, kind = "daily") {
     data = await res.json().catch(() => ({}));
   } catch (e) {
     if (btn) { btn.disabled = false; btn.textContent = original; }
-    alert("Could not start the build: " + e);
+    toast("error", "Could not start the build: " + e);
     return false;
   }
   if (btn) { btn.disabled = false; btn.textContent = original; }
   if (res.status === 401) {
-    alert("Starting a build needs the Config-page passcode — open the Config tab and sign in first.");
+    toast("error", "Starting a build needs the Config-page passcode — open the Config tab and sign in first.");
     return false;
   }
   if (res.status === 409) {
-    alert("A build is already running. Only one runs at a time — wait for the header indicator to clear, then try again.");
+    toast("error", "A build is already running. Only one runs at a time — wait for the header indicator to clear, then try again.");
     return false;
   }
   if (!res.ok || data.error) {
-    alert("Could not start the build: " + (data.error || res.status));
+    toast("error", "Could not start the build: " + (data.error || res.status));
     return false;
   }
+  toast("success", `Build started${label ? " for " + label : ""}.`);
   pollBuildStatus();   // surface it in the header without waiting for the next tick
   return true;
 }
@@ -1083,66 +1214,42 @@ async function renderAvailability() {
   area.innerHTML = `<div id="cameras-view"></div>`;
   const view = area.querySelector("#cameras-view");
 
-  const box = document.createElement("div");
-  box.className = "build-box";
-  const title = document.createElement("div");
-  title.className = "forecast-title";
-  title.textContent = "Build videos for a date";
-  const blurb = document.createElement("div");
-  blurb.className = "forecast-detail";
-  blurb.textContent = "Rebuilds the timelapse for a day from the frames still on disk. Only possible while "
-    + "those frames survive the snapshot retention window — past that, the day is gone. "
-    + "One build runs at a time.";
-  box.append(title, blurb);
-
-  const row = document.createElement("div");
-  row.className = "build-row";
-  const dateInput = document.createElement("input");
-  dateInput.className = "input is-small";
-  dateInput.type = "date";
+  // One Build control, in the page header: date + camera + Build.
+  const dateInput = h("input", {class: "input is-small", type: "date", "aria-label": "Date to build"});
   dateInput.value = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
   dateInput.max = new Date().toISOString().slice(0, 10);
-  const camSel = document.createElement("select");
-  camSel.setAttribute("aria-label", "Camera to build");
-  const anyOpt = document.createElement("option");
-  anyOpt.value = "";
-  anyOpt.textContent = "All cameras";
-  camSel.appendChild(anyOpt);
-  state.cameras.forEach(cam => {
-    const opt = document.createElement("option");
-    opt.value = cam;
-    opt.textContent = cam;
-    camSel.appendChild(opt);
-  });
-  const go = document.createElement("button");
-  go.className = "button is-small storage-refresh";
-  go.textContent = "Build";
+  const camSel = h("select", {"aria-label": "Camera to build"}, h("option", {value: "", text: "All cameras"}),
+    ...state.cameras.map(cam => h("option", {value: cam, text: cam})));
+  const go = h("button", {type: "button", class: "button is-small", text: "Build"});
   go.onclick = async () => {
-    if (!dateInput.value) { alert("Pick a date first."); return; }
+    if (!dateInput.value) { toast("error", "Pick a date first."); return; }
     if (await startBuild(dateInput.value, camSel.value, go)) {
       go.textContent = "Started";
       setTimeout(() => { go.textContent = "Build"; }, 2500);
     }
   };
-  row.append(dateInput, selectWrap(camSel), go);
-  box.appendChild(row);
-  view.appendChild(box);
+  view.appendChild(h("div", {class: "page-head"},
+    h("div", null,
+      h("h2", {class: "page-title", text: "Capture health"}),
+      h("div", {class: "page-sub", text: "Frames captured against the schedule, last 14 days."})),
+    h("div", {class: "build-row", role: "group", "aria-label": "Build videos for a date"},
+      dateInput, selectWrap(camSel), go)));
+  view.appendChild(explain("Build rebuilds the timelapse for a day from the frames still on disk. Only possible "
+    + "while those frames survive the snapshot retention window — past that, the day is gone. "
+    + "One build runs at a time.", "build-hint", "building videos"));
 
+  // The API's days are local dates; today's card has no Build (the day isn't over).
+  const now = new Date();
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   (data.days || []).forEach(day => {
-    const card = document.createElement("div");
-    card.className = "avail-day";
-    const head = document.createElement("div");
-    head.className = "avail-head";
-    const d = document.createElement("span");
-    d.className = "avail-date";
-    d.textContent = day.date;
-    head.appendChild(d);
-    const rebuild = document.createElement("button");
-    rebuild.className = "button is-small storage-refresh";
-    rebuild.textContent = "Build this day";
-    rebuild.onclick = () => startBuild(day.date, "", rebuild);
-    head.appendChild(rebuild);
-    card.appendChild(head);
+    const head = h("div", {class: "avail-head"}, h("span", {class: "avail-date", text: day.date}));
+    if (day.date !== today) {
+      const rebuild = h("button", {type: "button", class: "button is-small is-text", text: "Build",
+        title: `Build ${day.date} for every camera`});
+      rebuild.onclick = () => startBuild(day.date, "", rebuild);
+      head.appendChild(rebuild);
+    }
+    const card = h("div", {class: "avail-day"}, head);
     (day.cameras || []).forEach(c => card.appendChild(availCameraRow(c)));
     view.appendChild(card);
   });
@@ -1319,8 +1426,12 @@ function fieldRow(labelText, hintText, controlEl, wide) {
   }
   const field = h("div", {class: "field"}, h("div", {class: "control"}, controlEl));
   if (hintText) field.append(explain(hintText, "", labelText));
+  // A quiet tag for the two settings that do not apply at once (next build, restart).
+  const pathEl = controlEl.dataset.path ? controlEl : controlEl.querySelector("[data-path]");
+  const when = pathEl ? M.appliesTag(pathEl.dataset.path) : null;
   return h("div", {class: "field is-horizontal cfg-field" + (wide ? " is-wide" : "")},
-    h("div", {class: "field-label is-normal"}, label),
+    h("div", {class: "field-label is-normal"}, label,
+      when ? h("span", {class: `apply-tag is-${when.kind}`, title: when.title, text: when.text}) : null),
     h("div", {class: "field-body"}, field));
 }
 
@@ -1329,6 +1440,7 @@ function textField(path, opts) {
   const input = document.createElement("input");
   input.className = "input is-small";
   input.type = "text";
+  input.dataset.path = path;
   if (opts.mono) input.classList.add("is-mono");   // hosts, paths, ids: Geist Mono
   input.value = cfgGet(path, opts.default != null ? opts.default : "");
   if (opts.readonly) input.readOnly = true;
@@ -1342,6 +1454,7 @@ function numberField(path, opts) {
   const input = document.createElement("input");
   input.className = "input is-small";
   input.type = "number";
+  input.dataset.path = path;
   if (opts.step) input.step = opts.step;
   if (opts.min != null) input.min = opts.min;
   if (opts.max != null) input.max = opts.max;
@@ -1359,6 +1472,7 @@ function intField(path, limits) {
   const input = document.createElement("input");
   input.className = "input is-small";
   input.type = "number";
+  input.dataset.path = path;
   input.step = 1;
   if (limits.min != null) input.min = limits.min;
   if (limits.max != null) input.max = limits.max;
@@ -1373,6 +1487,7 @@ function intField(path, limits) {
 function selectField(path, options, opts) {
   opts = opts || {};
   const select = document.createElement("select");
+  select.dataset.path = path;
   const current = cfgGet(path, opts.default);
   options.forEach(value => {
     const o = document.createElement("option");
@@ -1392,6 +1507,7 @@ function checkboxField(path, opts) {
   opts = opts || {};
   const input = document.createElement("input");
   input.type = "checkbox";
+  input.dataset.path = path;
   input.checked = !!cfgGet(path, !!opts.default);
   input.onchange = () => cfgSet(path, input.checked);
   // Bulma styles a checkbox through its label; the label also widens the click target.
@@ -1412,6 +1528,7 @@ function tzOptions() {
 function timezoneField() {
   const wrap = document.createElement("div");
   wrap.className = "tz-field";
+  wrap.dataset.path = "capture.timezone";
   const detected = state.detectedTimezone;
 
   const toggle = document.createElement("label");
@@ -1474,6 +1591,7 @@ function passwordField(path, opts) {
   // browser). "Custom" covers a variable you haven't added to .env yet.
   const wrap = document.createElement("div");
   wrap.className = "pw-field";
+  wrap.dataset.path = path;
 
   const current = cfgGet(path, "");
   const currentVar = extractVarName(current);
@@ -1538,6 +1656,7 @@ function passwordField(path, opts) {
 function tagCheckGroup(path, allTags) {
   const group = document.createElement("div");
   group.className = "cfg-check-group";
+  group.dataset.path = path;
   const current = cfgGet(path, []) || [];
   allTags.forEach(tag => {
     const label = document.createElement("label");
@@ -1678,6 +1797,8 @@ function renderConfigForm(area) {
     problems.hidden = true;
     state.cfgSaving = true;
     saveBtn.disabled = true;
+    // What this save changes, judged against the snapshot taken before it (P3-2).
+    const changes = M.classifyChanges(state.cfgSnapshot, state.configData);
     try {
       const res = await fetch("/api/config", {
         method: "POST",
@@ -1693,20 +1814,25 @@ function renderConfigForm(area) {
         // Saved: what's on screen is now what's on disk.
         state.cfgSnapshot = M.snapshotConfig(state.configData);
         applyAccent(cfgGet("webapp.accent_color", null));
+        // The Restart button turns warning-coloured only while a restart is really pending.
+        const restart = data.restart_needed || [];
+        setRestartPending(M.restartServices(restart).length > 0);
+        state.cfgConfirmSeq++;   // a save that needs no capture poll still ends an older one
         if (warns.length) {
           msg.className = "cfg-msg error";
           msg.textContent = "Saved, but: " + warns.join(" ");
         } else {
-          const restart = data.restart_needed || [];
           const show = confirm => {
-            const m = M.savedMessage(restart, confirm);
+            const m = M.savedMessage(restart, confirm, changes);
             msg.className = "cfg-msg " + m.cls;
             // The server adds a sentence only for a storage.root change.
             msg.textContent = m.text + (data.note && data.note !== "Saved." ? " "
               + data.note.replace(/^Saved\.\s*/, "") : "");
           };
           show(null);
-          if (data.signature_key) confirmCaptureApplied(data.signature_key, show);
+          if (M.needsCaptureConfirm(changes) && data.signature_key) {
+            confirmCaptureApplied(data.signature_key, show);
+          }
         }
       }
     } catch (e) {
@@ -1743,14 +1869,28 @@ function renderConfigForm(area) {
     }
   }
 
-  const restartBtn = h("button", {type: "button", class: "button is-small", text: "Restart services",
-    title: "Restarts reolapse-capture and reolapse-web (systemd deployments only) "
-      + "so saved changes take effect without a manual restart"});
+  const restartBtn = h("button", {type: "button", id: "cfg-restart", class: "button is-small",
+    text: "Restart services",
+    title: "Restarts reolapse-capture and reolapse-web (systemd deployments only)"});
+  // Warning-coloured only while a saved setting is waiting on a restart; Save stays
+  // the page's one primary button. Cleared by a later save that needs none.
+  function setRestartPending(on) {
+    state.restartPending = on;
+    restartBtn.classList.toggle("is-warning", on);
+  }
+  setRestartPending(false);
   restartBtn.onclick = async () => {
     // A restart reloads the page, so unsaved edits would go with it.
-    if (configDirty() && !confirm("You have unsaved Config changes. A restart will not include them "
-                                  + "and they will be lost. Restart anyway?")) return;
-    if (!confirm("Restart the capture and web services now? The page will briefly disconnect.")) return;
+    if (configDirty() && !await confirmDialog({
+      title: "Restart without your changes?",
+      body: "You have unsaved Config changes. A restart will not include them and they will be lost.",
+      confirmLabel: "Restart anyway", danger: true, trigger: restartBtn,
+    })) return;
+    if (!await confirmDialog({
+      title: "Restart services?",
+      body: "Restarts the capture and web services now. The page will briefly disconnect.",
+      confirmLabel: "Restart", trigger: restartBtn,
+    })) return;
     restartBtn.disabled = true;
     restartBtn.textContent = "Restarting…";
     msg.className = "cfg-msg";
@@ -1893,11 +2033,12 @@ function buildAccessGroup() {
     "aria-label": enabled ? "New passcode" : "Passcode",
     placeholder: enabled ? "New passcode" : "Passcode (min 4 chars)"});
 
-  const post = async (payload, confirmText) => {
-    if (confirmText && !confirm(confirmText)) return;
+  // `ask`: {title, body, confirmLabel, danger, trigger} for a dialog before sending.
+  const post = async (payload, ask) => {
+    if (ask && !await confirmDialog(ask)) return;
     // Success re-fetches the config to show the new locked/open state, which
     // would drop any unsaved edits - so ask before sending, not after.
-    if (!confirmDiscardConfig("Continue")) return;
+    if (!await confirmDiscardConfig("Continue")) return;
     msg.className = "cfg-msg";
     msg.textContent = "Working…";
     try {
@@ -1928,8 +2069,9 @@ function buildAccessGroup() {
       msg.textContent = "Passcode must be at least 4 characters.";
       return;
     }
-    post({passcode: pwInput.value},
-         enabled ? "Change the passcode? All current sessions will be logged out." : null);
+    post({passcode: pwInput.value}, enabled ? {
+      title: "Change the passcode?", body: "All current sessions will be logged out.",
+      confirmLabel: "Change passcode", trigger: setBtn} : null);
   };
 
   const row = h("div", {class: "cfg-login-row"}, pwInput, setBtn);
@@ -1938,15 +2080,16 @@ function buildAccessGroup() {
     const lockBtn = h("button", {type: "button", class: "button is-small", text: "Lock now",
       title: "Log out this browser; you'll need the passcode again to reopen Config."});
     lockBtn.onclick = async () => {
-      if (!confirmDiscardConfig("Lock the page")) return;
+      if (!await confirmDiscardConfig("Lock the page", lockBtn)) return;
       try { await fetch("/api/auth/logout", {method: "POST"}); } catch (e) {}
       renderConfig();
     };
     const removeBtn = h("button", {type: "button", class: "button is-small is-danger is-outlined",
       text: "Remove passcode",
       title: "Disable the gate — the Config page becomes open to anyone on the LAN."});
-    removeBtn.onclick = () => post({clear: true},
-      "Remove the passcode? The Config page will be open to anyone on the LAN.");
+    removeBtn.onclick = () => post({clear: true}, {
+      title: "Remove the passcode?", body: "The Config page will be open to anyone on the LAN.",
+      confirmLabel: "Remove passcode", danger: true, trigger: removeBtn});
     row.append(lockBtn, removeBtn);
   }
 
@@ -2041,7 +2184,7 @@ function renderCameraCard(i) {
     + "videos (data/snapshots/<name>/...) — letters, digits, and dashes only, no spaces.",
     textField(`cameras.${i}.name`, {mono: true})));
   card.appendChild(fieldRow("Host", "The device ReoLapse talks to for this camera: either the camera's "
-    + "own IP (full resolution, no NVR dependency), or your NVR's IP if you'd rather pull every camera "
+    + "own IP (full resolution, no NVR dependency), or your NVR's IP. Use the NVR's IP if you'd rather pull every camera "
     + "through one device and credential.", textField(`cameras.${i}.host`, {mono: true})));
   card.appendChild(fieldRow("Channel", "0 when Host above is the camera itself. When Host is an NVR, "
     + "this is that camera's channel number on it (check the NVR's own UI, or use Discover below).",
@@ -2363,7 +2506,7 @@ function buildWeatherSection() {
   };
 
   sec.appendChild(fieldRow("Storm/snow/rain tagging", "Polls NWS alerts (US only) and Open-Meteo for active "
-    + "storm/snow/rain conditions, tags matching frames, and can switch capture to the faster Burst interval "
+    + "storm/snow/rain conditions and tags matching frames. It can also switch capture to the faster Burst interval "
     + "below while a Burst tag is active. Requires a location (ZIP or lat/lon, set above) — if left on without "
     + "one, this tagging is silently skipped and a warning is logged.",
     checkboxField("events.weather_enabled", {default: false})));
@@ -2485,7 +2628,7 @@ function buildVideoSection() {
   sec.appendChild(sensitivityGroup({
     title: "Video quality",
     intro: "Resolution and streaming bitrate for every video ReoLapse renders — daily, yearly and event "
-      + "videos. Takes effect from the next build; rebuild a video to apply it to one that already exists.",
+      + "videos. Rebuild a video to apply it to one that already exists.",
     presets: VIDEO_QUALITY_PRESETS,
     defaultName: "High",
     // What the build uses for a key that isn't in config.yaml.
@@ -2503,8 +2646,8 @@ function buildVideoSection() {
     + "Doesn't change how many snapshots are captured — just how quickly they play back. Higher fps means a "
     + "shorter, faster-paced video from the same day's frames.",
     numberField("daily_video.fps", {default: 30})));
-  daily.appendChild(fieldRow("Quality (CRF)", "x264's Constant Rate Factor — the main video quality/file-size "
-    + "knob, roughly logarithmic: lower numbers mean higher quality and bigger files, higher numbers mean more "
+  daily.appendChild(fieldRow("Quality (CRF)", "x264's Constant Rate Factor, the main video quality/file-size "
+    + "knob: lower numbers mean higher quality and bigger files. It is roughly logarithmic, and higher numbers mean more "
     + "compression artifacts and smaller files. There's no fixed unit; each step up or down roughly halves or "
     + "doubles the file size. 18-23 is the commonly recommended \"visually lossless to very good\" range for "
     + "x264 — 18 looks close to the source but costs more disk, 23 is noticeably more compressed but much "
@@ -2517,13 +2660,13 @@ function buildVideoSection() {
     + "ffmpeg's own default and a reasonable starting point.",
     selectField("daily_video.preset", X264_PRESETS, {default: "medium"})));
   daily.appendChild(fieldRow("Deflicker window", "Number of neighboring frames averaged together to smooth out "
-    + "brightness flicker between snapshots (common with auto-exposure cameras, especially at dawn/dusk or in "
-    + "changing cloud cover). Larger windows smooth more but can blur fast lighting changes; 0 disables "
+    + "brightness flicker between snapshots. Common with auto-exposure cameras, especially at dawn/dusk or in "
+    + "changing cloud cover. Larger windows smooth more but can blur fast lighting changes; 0 disables "
     + "deflickering entirely.",
     numberField("daily_video.deflicker_size", {default: 10})));
   daily.appendChild(fieldRow("Include event frames",
-    "While a storm or snow burst is active, capture speeds up to the burst interval, so those "
-    + "minutes end up far denser than the rest of the day and the daily video crawls through them. "
+    "While a storm or snow burst is active, capture speeds up to the burst interval. "
+    + "Those minutes end up far denser than the rest of the day, so the daily video crawls through them. "
     + "Off (the default) leaves frames captured inside an active burst out of the daily video — "
     + "they still get their own clip on the Events tab, still count toward the yearly video's "
     + "frame archive, and are still on disk. On weaves them into the daily video as before. "
@@ -2537,8 +2680,8 @@ function buildVideoSection() {
   const yearly = groupBox("Yearly video");
   yearly.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered yearly video, in frames per "
     + "second — same idea as Daily video's Frame rate above.", numberField("yearly.fps", {default: 30})));
-  yearly.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video — same scale as Daily video's "
-    + "Quality (CRF) above: lower is higher quality and bigger file, higher is more compressed and smaller.",
+  yearly.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video, on the same scale as Daily video's "
+    + "Quality (CRF) above. Lower is higher quality and bigger file, higher is more compressed and smaller.",
     numberField("yearly.crf", {default: 20})));
   yearly.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for the yearly video — same "
     + "tradeoff as Daily video's Encode preset above.",
@@ -2549,8 +2692,8 @@ function buildVideoSection() {
   const clips = groupBox("Event clips");
   clips.appendChild(fieldRow("Frame rate (fps)", "Playback speed of event clips, in frames per second — same "
     + "idea as Daily video's Frame rate.", numberField("events_video.fps", {default: 30})));
-  clips.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips — same scale as Daily video's "
-    + "Quality (CRF): lower is higher quality and bigger file, higher is more compressed and smaller.",
+  clips.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips, on the same scale as Daily video's "
+    + "Quality (CRF). Lower is higher quality and bigger file, higher is more compressed and smaller.",
     numberField("events_video.crf", {default: 20})));
   clips.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for event clips — same "
     + "tradeoff as Daily video's Encode preset.",
@@ -2584,7 +2727,7 @@ function buildYearlySection() {
     + "365-day year at 30fps renders to about a 2-minute video.",
     numberField("yearly.video_frames_per_day", {default: 10})));
   sec.appendChild(fieldRow("Daylight window", "Restricts which hours of the day are eligible for the yearly "
-    + "video, as \"HH:MM-HH:MM\" (e.g. \"08:00-16:30\"), so it doesn't pull dark or IR night frames year-round. "
+    + "video, as \"HH:MM-HH:MM\" (e.g. \"08:00-16:30\"). That way it doesn't pull dark or IR night frames year-round. "
     + "Empty uses the whole day.",
     textField("yearly.video_window", {placeholder: "08:00-16:30"})));
   return sec;
@@ -2593,8 +2736,8 @@ function buildYearlySection() {
 function buildEventsSection() {
   const sec = sectionBox("events");
   sec.appendChild(fieldRow("Tags that get their own clip", "Each night, any contiguous span of frames sharing "
-    + "one of these active tags gets rendered into its own short clip (separate from the daily/yearly videos) "
-    + "— e.g. a dedicated video for each storm. Any tag works here, including moon phases and seasons, not "
+    + "one of these active tags gets rendered into its own short clip. These are separate from the daily/yearly videos, "
+    + "e.g. a dedicated video for each storm. Any tag works here, including moon phases and seasons, not "
     + "just weather.",
     tagCheckGroup("events_video.tags", EVENT_TAGS), true));
   // (events_video.min_frames -> min_seconds is migrated once at load: M.migrateConfig.)
@@ -2637,7 +2780,7 @@ function buildStorageSection() {
     numberField("events_video.retention_days", {default: 0})));
   sec.appendChild(fieldRow("Clean up failed builds after (hours)",
     "A build that's killed partway (a reboot, running out of memory, a full disk) leaves its working "
-    + "folder, often several GB, and a half-written video behind. Each build deletes leftovers older "
+    + "folder behind. That folder is often several GB, and a half-written video is left too. Each build deletes leftovers older "
     + "than this, and never while another build is running. 0 turns the cleanup off.",
     numberField("storage.stale_build_cleanup_hours", {default: 24, min: 0})));
   sec.appendChild(fieldRow("Wait for a running build (minutes)",
@@ -2657,7 +2800,6 @@ function buildWebSection() {
     const l = lim(key);
     return l.min != null && l.max != null ? `${l.min}\u2013${l.max}` : "";
   };
-  const restartNote = "**Needs a web restart**";
 
   const signin = groupBox("Sign-in", "Only used when a Config passcode is set.");
   signin.appendChild(fieldRow("Session length (hours)", `How long a sign-in lasts, in hours `
@@ -2694,15 +2836,14 @@ function buildWebSection() {
   const server = groupBox("Server");
   server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
     + "interface, making it reachable from other devices on your network — use 127.0.0.1 to restrict it to "
-    + "this machine only. Takes effect on restart (see Restart services below).",
+    + "this machine only.",
     textField("webapp.host", {mono: true, default: "0.0.0.0"})));
-  server.appendChild(fieldRow("Port", "TCP port this web UI listens on. Takes effect on restart (see Restart "
-    + "services below).", numberField("webapp.port", {default: 8080})));
-  server.appendChild(fieldRow("Workers", `Gunicorn worker processes (${range("workers")}). ${restartNote}: `
-    + "use Restart services below on a systemd install, or restart the web container on Docker.",
+  server.appendChild(fieldRow("Port", "TCP port this web UI listens on.", numberField("webapp.port", {default: 8080})));
+  server.appendChild(fieldRow("Workers", `Gunicorn worker processes (${range("workers")}). `
+    + "On Docker, restart the web container instead of using Restart services below.",
     intField("webapp.workers", lim("workers"))));
   server.appendChild(fieldRow("Threads per worker", `Requests each worker handles at once `
-    + `(${range("threads")}). ${restartNote} (see Workers).`,
+    + `(${range("threads")}).`,
     intField("webapp.threads", lim("threads"))));
   sec.appendChild(server);
 
@@ -2725,18 +2866,18 @@ function buildWebSection() {
   sec.appendChild(fieldRow("Accent color", null, swatchGroup, true));
 
   sec.appendChild(explain("Accent color changes as soon as you save. Sign-in settings apply as soon "
-    + "as you save (session length, to new sign-ins). Host, port, workers and threads need a web restart.", "cfg-gap"));
+    + "as you save (session length, to new sign-ins).", "cfg-gap"));
 
   return sec;
 }
 
 function buildHomeAssistantSection() {
   const sec = sectionBox("homeassistant");
-  sec.appendChild(explain("MQTT settings take effect after capture restarts. The Restart button restarts "
-    + "capture and web on systemd installs; on Docker, restart the `capture` container."));
+  sec.appendChild(explain("Publishing runs in the capture service, so the entities show as unavailable "
+    + "while capture is down."));
   sec.appendChild(fieldRow("Publish to Home Assistant", "Publishes camera, burst, build, disk and "
     + "update status to an MQTT broker using Home Assistant discovery. Read-only: Home Assistant can't "
-    + "control ReoLapse. Publishing runs in the capture service, so changes apply after capture restarts.",
+    + "control ReoLapse.",
     checkboxField("mqtt.enabled", {default: false})));
   sec.appendChild(dep("mqtt", fieldRow("Broker host", "Hostname or IP of the MQTT broker, e.g. your Home Assistant "
     + "machine's IP for the Mosquitto add-on. Not `core-mosquitto`: that name only works "
@@ -2794,6 +2935,13 @@ function buildHomeAssistantSection() {
 // line, then the raw rows.
 function sensitivityGroup(opts) {
   const box = groupBox(opts.title, opts.intro);
+  // The same quiet tag a field row gets, on the heading, when every number the
+  // slider writes applies at the same time.
+  const whens = Object.keys(opts.presets[0].values).map(p => M.appliesTag(p));
+  if (whens[0] && whens.every(w => w && w.kind === whens[0].kind)) {
+    box.querySelector("h3").append(h("span", {class: `apply-tag is-${whens[0].kind}`,
+                                              title: whens[0].title, text: whens[0].text}));
+  }
 
   // The default tier (Balanced unless opts.defaultName says otherwise) is the
   // deterministic "no exact match" fallback position (never a nearest-tier
@@ -2866,27 +3014,27 @@ let _lastBuild = null;   // the `last` record from /api/build-status (kind, labe
 
 // The failed-build indicator is clickable: it says what failed and when, where
 // to look, and (for the two kinds a rebuild button exists for) offers to retry.
-// Native confirm/alert for now; a later phase turns this into a dialog.
 async function showBuildFailure() {
   const last = _lastBuild;
   if (!last || last.ok !== false) return;
   const kind = last.kind || "build";
-  const facts = [
+  const facts = h("ul", {class: "dialog-facts"}, ...[
     `Kind: ${kind}`,
     last.label ? `${kind === "yearly" ? "Year" : "Date"}: ${last.label}` : null,
     last.finished_at ? `Finished: ${last.finished_at}` : null,
     last.seconds != null ? `Ran for: ${fmtDuration(last.seconds)}` : null,
-  ].filter(Boolean).join("\n");
-  const logs = "Check the service logs for the reason: journalctl -u reolapse-web";
+  ].filter(Boolean).map(t => h("li", {text: t})));
+  const logs = "Check the service logs for the reason: `journalctl -u reolapse-web`";
   const rebuildable = (kind === "daily" || kind === "yearly") && last.label;
-  if (!rebuildable) {
-    alert(`The last ${kind} build failed.\n\n${facts}\n\n${logs}`);
-    return;
-  }
-  if (confirm(`The last ${kind} build failed.\n\n${facts}\n\n${logs}\n\n`
-              + `Rebuild ${last.label} now (all cameras)?`)) {
-    await startBuild(last.label, "", null, kind);
-  }
+  const trigger = document.getElementById("build-indicator");
+  const again = await confirmDialog({
+    title: `The last ${kind} build failed`,
+    body: [facts, logs],
+    confirmLabel: rebuildable ? `Rebuild ${last.label}` : "Close",
+    cancelLabel: rebuildable ? "Close" : null,
+    trigger,
+  });
+  if (again && rebuildable) await startBuild(last.label, "", null, kind);
 }
 (function wireBuildIndicator() {
   const el = document.getElementById("build-indicator");
@@ -2918,10 +3066,8 @@ async function pollBuildStatus() {
       // names straight out of config.yaml.
       const kind = s.kind ? s.kind + " " : "";
       el.textContent = "";
-      const spin = document.createElement("span");
-      spin.className = "build-spin";
-      el.appendChild(spin);
-      el.append(` Building ${kind}videos`);
+      el.appendChild(h("span", {class: "build-dot", "aria-hidden": "true"}));
+      el.append(`Building ${kind}videos`);
       if (s.detail) el.append(` — ${s.detail}`);
       el.append("…");
       el.title = el.textContent.trim();   // full text when the header truncates
@@ -2931,11 +3077,18 @@ async function pollBuildStatus() {
       // hid itself -- so builds could stay broken for days with no sign of it
       // anywhere in the UI.
       const label = last.label ? ` (${last.label})` : "";
-      el.textContent = `Last ${last.kind || "build"} build failed${label}`;
+      el.textContent = "";
+      el.appendChild(h("span", {class: "build-dot", "aria-hidden": "true"}));
+      el.append(`Last ${last.kind || "build"} build failed${label}`);
       el.title = "Click for details and to rebuild";
       el.hidden = false;
     } else {
       el.hidden = true;
+    }
+    // A build that was running has just failed: say so without waiting for a look at the header.
+    if (_lastBuildState === "running" && failed) {
+      toast("error", `The ${last.kind || ""} build${last.label ? " for " + last.label : ""} failed. `
+        + "Click the header indicator for details.", {title: "Build failed"});
     }
     // A build just finished — refresh the video list so the new one shows up
     // (skip while the user is on the Config page to avoid interrupting edits).
@@ -2953,5 +3106,6 @@ setInterval(pollBuildStatus, 8000);
   if (section) { state.type = "config"; state.configSection = section; }
 }());
 
+buildNav();
 load();
 pollBuildStatus();

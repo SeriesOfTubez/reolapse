@@ -82,6 +82,16 @@ dropdown, radio, or text field.
   old location until `upgrade.sh` has been re-run and capture restarted) and
   `webapp.host`, `port`, `workers` and `threads` (the web server binds them at
   start).
+- **Each field says when it applies.** Settings that apply at once carry no
+  note. A field tagged **Next build** changes how videos are built (encoding,
+  yearly and event-clip settings, retention, build waits), so it applies the
+  next time a video is built; rebuild a video to apply it to one that already
+  exists. A field tagged **Web restart** or **Capture restart** is one of the
+  settings above that need a restart. After a save, the line next to Save says
+  what happened: "capture applied it at 14:02:07" once the capture service has
+  loaded the change, "applies at the next build" for build-only changes, and
+  which service needs a restart, if any. The **Restart services** button turns
+  yellow only while one is waiting.
 - **Restart services button.** On a systemd deployment, the Config page's
   footer has a **Restart services** button that runs
   `systemctl restart reolapse-capture.service` and

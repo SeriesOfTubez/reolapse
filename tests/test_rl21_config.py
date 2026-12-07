@@ -154,8 +154,8 @@ class ConfigPageSource(unittest.TestCase):
         for name in ("buildWeatherSection", "buildCameraScheduleSection", "buildCameraEventsSection"):
             self.assertNotIn(".style.display", function_text(self.js, name), name)
 
-    def test_selected_menu_item_and_nav_pill_use_the_quiet_wash_not_the_filled_accent(self):
-        wanted = {".cfg-menu .menu-list a.is-active", ".pill.button.active"}
+    def test_selected_menu_item_and_nav_link_use_the_quiet_wash_not_the_filled_accent(self):
+        wanted = {".cfg-menu .menu-list a.is-active", '.main-nav a[aria-current="page"]'}
         found = set()
         for selector, body in css_blocks(self.css):
             if selector in wanted:

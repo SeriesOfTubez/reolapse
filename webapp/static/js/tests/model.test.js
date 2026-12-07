@@ -609,8 +609,7 @@ test.describe("save confirmation (RL-26)", () => {
     assert.deepEqual(M.savedMessage([], null), {cls: "ok", text: "Saved."});
     assert.deepEqual(M.savedMessage([], {done: true, ok: true, at: "19:57:42"}),
                      {cls: "ok", text: "Saved · capture applied it at 19:57:42"});
-    assert.equal(M.savedMessage(["webapp.workers"], null).text,
-                 "Saved · restart needed for: webapp.workers");
+    assert.equal(M.savedMessage(["webapp.workers"], null).text, "Saved · needs a web restart");
     const late = M.savedMessage([], {done: true, ok: false});
     assert.equal(late.cls, "error");
     assert.match(late.text, /hasn't picked it up after 20 s\. Is reolapse-capture running\?/);

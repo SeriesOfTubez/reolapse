@@ -25,6 +25,21 @@ bind = f"{_web.get('host', '127.0.0.1')}:{_web.get('port', 8080)}"
 worker_class = "gthread"
 workers = webapp_setting(_cfg, "workers")
 threads = webapp_setting(_cfg, "threads")
+
+# Tell the workers what this server was bound with (raw values from the file,
+# as the Config page saves them), so a save keeps naming a pending web restart
+# until one happens (app.running_baseline). Read here, in the master, because
+# a worker respawned after a save would otherwise see the new values.
+try:
+    import json  # noqa: E402
+    import yaml  # noqa: E402
+    from common import read_config_text  # noqa: E402
+    _raw_web = (yaml.safe_load(read_config_text(
+        os.environ.get("REOLAPSE_CONFIG") or str(DEFAULT_CONFIG))) or {}).get("webapp") or {}
+    os.environ["REOLAPSE_RUNNING_WEB"] = json.dumps(
+        {k: _raw_web.get(k) for k in ("host", "port", "workers", "threads")})
+except Exception:  # never stop the server over the restart cue
+    os.environ.pop("REOLAPSE_RUNNING_WEB", None)
 wsgi_app = "webapp.app:wsgi()"
 
 # Each worker builds its own app from the file (see app.wsgi), so a worker

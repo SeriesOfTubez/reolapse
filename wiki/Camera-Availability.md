@@ -1,6 +1,6 @@
 # Camera Availability & On-Demand Builds
 
-The **Cameras** tab answers two questions that used to need an SSH session:
+The **Capture health** tab answers two questions that used to need an SSH session:
 *did every camera actually capture what it was supposed to?*, and *can I
 rebuild that day?*
 
@@ -93,9 +93,10 @@ reason attached.
 
 ## Building or rebuilding a day
 
-**Build videos for a date** at the top of the tab takes a date and, optionally,
-a single camera. Daily videos in the player also get a **rebuild** button, which
-re-encodes that day for that camera.
+The **Build** control in the page header takes a date and, optionally, a single
+camera. Each past day's card also has a quiet **Build** link for that day (none on
+today's, which isn't over yet). Daily videos in the player get a **Rebuild**
+button too, which re-encodes that day for that camera.
 
 Useful when:
 
