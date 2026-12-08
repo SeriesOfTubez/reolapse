@@ -640,7 +640,7 @@ class CapturePruneGuard(Base):
         with self.assertLogs("capture", "WARNING") as logs:
             capture.prune_old_snapshots(self.cfg)
         self.assertIn("not pruning front/2026-01-02: daily video was never built "
-                      "(gave up after 3 retries; rebuild it from the Cameras tab)", "\n".join(logs.output))
+                      "(gave up after 3 retries; rebuild it from the Capture health tab)", "\n".join(logs.output))
         self.assertTrue(plain.exists(), "giving up never deletes frames")
         # An unreadable attempts file falls back to the plain warning (best-effort read).
         common.daily_retries_path(self.cfg).write_text("{garbage")

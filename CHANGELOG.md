@@ -6,290 +6,106 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-DD
+
+New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.
+
+### Upgrading from 0.6.x
+- Python 3.10 or newer is required (rules out Ubuntu 20.04 and Debian 11 system Python).
+- **systemd: run `upgrade.sh` twice.** The first run still uses the old script. (`curl … | bash` needs one run, and so do later upgrades.)
+  1. `cd /opt/reolapse` (or your install directory).
+  2. `bash upgrade.sh`: updates the code. The services still run as your user.
+  3. `bash upgrade.sh` again: creates the `reolapse` user, fixes file ownership and rewrites the units. A third run changes nothing.
+- **Docker with your own compose file:** set the `web` service's command to `gunicorn -c webapp/gunicorn.conf.py`. Otherwise it keeps running Flask's development server.
+- Change `storage.root` later? Re-run `upgrade.sh` so the sandbox allows the new path.
+- The first nightly build makes video thumbnails and hover previews for existing videos: about 30 minutes per 300 videos on 2 cores.
+- To downgrade to 0.6.x, hand the files back first: `sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env`
+
 ### Added
-- **Home "Build nights" panel** under Latest builds: the last 7 nightly builds, newest first, each with
-  a duration bar (scaled to the longest of the seven), the time it took, and an OK / Failed / "—" mark
-  ("—" where no outcome was recorded, which is every night before 0.7.0). A failed night shows its
-  fixed reason and opens the build-failure details; a night that retried missed days lists them
-  ("retried Nov 26 ✓"). The two Home columns now end on the same line at 1024 px and wider.
-  `GET /api/builds` gains a `nights` list for it, and nightly retry lines in the build history are
-  marked `"retry": true`.
-- **`storage.build_history_days`** (default 90, 7-3650; a Config field in Storage & retention): how
-  long the build history is kept. It was a fixed 90 days. Older lines are hidden at once (the Home
-  Builds panel, `GET /api/builds` and the gallery's "Build failed" cards read with it) and dropped
-  from the file at the next build.
-- **Home "Needs attention" thresholds are settings**, in Web UI & access under "Home dashboard"
-  (all apply live; an open Home picks a saved change up within a minute): `webapp.attention_offline_intervals`
-  (3, 1-100), `webapp.attention_gap_minutes` (30, 5-1440), `webapp.attention_disk_pct` (90, 50-99) and
-  `webapp.attention_disk_warn_pct` (80, 50-99, must be lower than the banner level), which sets the
-  Disk tile's warning tone. They reach the page in an `attention` object on `GET /api/availability`.
-- **Missed daily videos are retried.** Nothing used to rebuild a camera-day that had frames but no
-  daily video (a nightly build killed for lack of memory, or a full disk), and snapshot pruning kept
-  those frames forever. The nightly maintenance now rebuilds each such day older than yesterday, up
-  to `daily_video.retry_attempts` (3, 1-10) times and `daily_video.retry_per_night` (1, 1-10) per run,
-  oldest first; the attempts are in `daily_retries.json` in the storage root, and a failed retry
-  shows as a "Build failed" card. A day older than `daily_video.retention_days` is not rebuilt: its
-  yearly frames are archived and a `.yearly-archived` marker in the day folder lets snapshot pruning
-  remove it. Capture's "never built" warning says when a day has used its retries.
-  Deleting a daily video from the Videos page while its snapshots are still on disk leaves a
-  `.video-deleted` marker in the day folder, so the retry doesn't rebuild it and the snapshots are
-  pruned on schedule (before, they were kept forever for a video that would never come).
-- **`webapp.autoplay`** (default off): the setting, its validation and its field in
-  `GET /api/videos` exist, but the Videos gallery does not use it and the Config page has no
-  checkbox for it (a click on a card is what plays a video). Kept for later.
-- **A Videos gallery** replaces the Daily, Yearly and Events views. One nav item, with a type
-  control (All, Daily, Yearly, Events), Camera, Tag and When (newest first, a month, or a whole
-  year) filters, month sections with sticky headings, a card per video (poster, type chip,
-  length, date, camera, size, and an event clip's tag and time span), "YYYY so far" yearly
-  cards, hover scrubbing through 12 frames on pointer devices, a pager (24, 48 or 96 per page)
-  and a card for each failed build with no video. The filters and the open video live in the
-  URL (`#videos?type=daily&camera=front-yard&when=2026-11&page=2&v=front-yard/daily/2026-11-08`),
-  so Back and links work; `#daily`, `#yearly` and `#events` redirect to it. A card opens a
-  player dialog with speed, Download, Rebuild and Delete, Earlier and Later buttons that walk
-  the filtered list across pages (arrow keys, Space and Esc work while it is open), and a strip
-  of nearby days.
-- **Poster and hover-sprite thumbnails for every video** (`<name>.jpg` and `<name>.sprite.jpg`
-  beside the mp4), made by ffmpeg after each build; a thumbnail failure is logged and never
-  fails the build. The nightly daily build also makes any that are missing, so existing
-  installs backfill on the first night with no step to take; `python build_timelapse.py thumbs`
-  (optionally `--camera`) does it by hand. Deleting a video, every retention path and a nightly
-  sweep remove the thumbnails with it.
-- **`storage.sprite_detail`** (`fast`, the default, or `exact`) and a Config select, "Hover-preview
-  detail", in Storage & retention. Fast reads only keyframes for the hover preview (about 4 s for a
-  long daily on a 2-core host); Exact decodes every frame (about 2 min for the same video). It
-  applies to videos built from now on. **Redo previews now** and **Redo tonight** buttons (with
-  Cancel while one is queued) remake the preview of every existing video with the current setting:
-  `python build_timelapse.py thumbs --redo [--camera X]`, `POST /api/build` with
-  `{"kind": "thumbs", "redo": true}`, or a queued request (`POST` and `DELETE /api/sprite-redo`,
-  a `sprite_redo.request` file in the storage root) that the nightly build runs and then deletes.
-  The old preview stays until its replacement exists; a redo also makes any missing poster. A redo shows in the header indicator and
-  writes no build-history line.
-- A failed `POST /api/build` launch no longer puts the exception text in the response.
-- **A clock readout and event spans in the player** for daily and event videos built from now
-  on: the build writes `<name>.frames.json` (the local time of every frame), the player shows
-  "clock 11:02" as it plays and draws each recorded storm, wind or snow span on a timeline bar.
-  Videos built before this have neither (their source frames are usually gone), and nothing
-  breaks.
-- `GET /api/videos` takes `type`, `camera`, `tag`, `when` (`newest`, `YYYY-MM` or `YYYY`),
-  `page` and `per` (24, 48 or 96) and answers `{items, yearly, failed, total, page, pages, per,
-  facets}`; with none of them it returns the full list as before (Home and MQTT use that), now
-  with `poster`, `sprite` and `frames` URLs for the files that exist. `/videos/<camera>/<type>/`
-  serves the three sidecar suffixes beside an existing video, and nothing else.
-- **A Home page** is now the landing view (the first item in the header). A
-  "needs attention" banner appears only when something does (a camera with no
-  frame for more than three intervals while it should be capturing, a gap of 30
-  minutes or more today, a failed last build, a disk 90% full); four stat tiles
-  (cameras online, captured today, disk, builds in the last 7 days); a card per
-  camera with its latest frame, a status badge, the last frame's time and a
-  14-day capture bar strip; the newest videos with their length and size, and
-  failed builds with a Details dialog; the next noteworthy forecast days, the
-  next solstice or equinox, the next daily build and a storage breakdown. Every
-  panel loads on its own and shows a short note with Retry if its request
-  fails; the page refreshes every minute while the tab is visible. Home is
-  public, like Videos, Forecast and Storage, and offers no Rebuild or Delete.
-- `GET /api/builds?days=7` (unauthenticated) returns the finished builds in
-  `build_history.jsonl` (one line per daily, yearly or event build, written by
-  `build_timelapse.py`, kept 90 days) with `built`, `failed` and `avg_seconds`.
-  A failed build's `reason` is a fixed phrase, never exception text.
-- `GET /api/cameras/<camera>/latest.jpg?w=480` returns a downscaled copy of the
-  newest frame (only `w=480`, so the public route can't be made to re-encode on demand), made with ffmpeg once per new frame and
-  kept under `<storage root>/thumbs/latest/` (about 40-80 KB instead of up to
-  1.4 MB). Without `w` the full-size frame is served as before; if ffmpeg is
-  missing or fails the full-size frame is served instead.
-- `GET /api/videos` now includes `duration_s` (read from the MP4 header, no
-  ffprobe) and `built_at` for each video. `GET /api/availability` includes a
-  `latest` entry per camera (newest frame, its age, whether the camera should
-  be capturing now). `GET /api/forecast` includes `next_season` (the next
-  solstice or equinox, named for the hemisphere; only when lunar or season
-  tagging is on, so it never starts the ephemeris download) and `schedule`.
-- **A "Records" chip on forecast storm, snow and wind events** (a button; hover,
-  focus or tap shows why): when weather tagging is on and the event's tag is in
-  your burst tags or event clip tags, it says what the event would trigger and
-  which cameras would take part. Snow applies the sensitivity slider's
-  `snow_cm_min` to each forecast hour (approximate). Inline icons for wind,
-  storm, snow, moon and camera appear on the Forecast tab and on event clips in
-  the Events list.
-- **Home Assistant integration over MQTT (phase 1, read-only).** An optional
-  `mqtt:` section (off by default; also on the Config page) publishes ReoLapse's
-  state to an MQTT broker using Home Assistant discovery: per camera, last
-  capture time, a capture-problem sensor, misses today and the latest frame;
-  plus burst state, active conditions, build status, a "video built" event,
-  disk free / storage used / runway, the next forecast event and update status.
-  Nothing in Home Assistant can command ReoLapse. The broker password is a
-  `${MQTT_PASSWORD}` reference like camera passwords, and TLS always verifies
-  the broker's certificate. It runs in the capture service, so entities show
-  unavailable when capture is down; MQTT settings apply without a restart (see
-  "Capture applies config changes" below). See the new Home Assistant wiki page.
-- `GET /api/cameras/<camera>/latest.jpg` serves a camera's newest frame
-  (unauthenticated, like the video pages; `Cache-Control: no-store`).
-- New dependency: `paho-mqtt`.
-- **The web app runs under Gunicorn** (gthread workers, 2 workers x 8 threads by
-  default) in the systemd unit and in Docker Compose, instead of Flask's
-  development server. `python webapp/app.py` still starts the development
-  server for local use. New dependency: `gunicorn`.
-- New optional `webapp:` settings, all documented in `config.example.yaml`:
-  `workers` and `threads` (restart the web service to apply), `session_hours`
-  (applies to new logins), `login_max_failures` and `login_window_seconds`
-  (apply immediately). Out-of-range values are rejected on save; the lockout
-  can't be turned off. All five are on the Config page (Web UI section, in
-  Server and Sign-in groups), with their ranges served by `GET /api/config`.
-- The systemd web unit gets `StateDirectory=reolapse`: `/var/lib/reolapse`
-  holds `web-state.sqlite3` (mode 0600, local disk, created by systemd, so
-  `install.sh`/`upgrade.sh` need no changes). It contains only hashed session
-  tokens and failed-login timestamps. In Docker it lives in the data volume.
+
+#### Home page (new landing page)
+- Attention banner when a camera is offline, today has a capture gap, the last build failed or the disk is nearly full. The thresholds are settings.
+- Tiles: cameras online, frames captured today, disk, builds this week.
+- A card per camera: latest frame, status, 14-day capture strip.
+- Latest builds, Build nights (last 7 nightly builds: duration and result), forecast and storage.
+- Refreshes every minute. Public, with no Rebuild or Delete.
+
+#### Videos gallery (replaces Daily, Yearly and Events)
+- Filter by type, camera, tag, month or year. Paged.
+- Each card shows a thumbnail, length, size, and an event clip's tag and time.
+- Hover a card to scrub through the video.
+- Player: speed, Download, Rebuild, Delete, previous and next across pages, keyboard shortcuts.
+- Filters and the open video are in the URL, so Back and shared links work.
+- Videos built from now on show the clock time and storm, wind and snow spans while playing.
+
+#### Home Assistant over MQTT (read-only, off by default)
+- Per camera: last capture, capture problems, misses today, latest frame.
+- Burst state, active conditions, build status, disk and runway, next forecast event, update status.
+- Runs in the capture service. TLS always verifies the broker's certificate. See the Home Assistant wiki page.
+
+#### Builds
+- Missed daily videos (a build killed for lack of memory, a full disk) are retried at night: up to 3 tries per day, 1 day per night.
+- A missed day past daily-video retention only gets its yearly frames archived, then its snapshots are pruned.
+- Video thumbnails and hover previews for every video. Existing videos get them on the first night.
+- Hover-preview detail: `fast` (default) or `exact`. Config has "Redo previews now" and "Redo tonight".
+
+#### Forecast
+- Wind is its own event (`wind`). `storm` now means thunder.
+- A "Records" chip says what a forecast event would trigger and on which cameras.
+
+#### New settings
+
+| Setting | Default | Applies |
+| --- | --- | --- |
+| `webapp.workers`, `webapp.threads` | 2, 8 | web restart |
+| `webapp.session_hours` | 12 | new logins |
+| `webapp.login_max_failures`, `webapp.login_window_seconds` | 10, 300 | now |
+| `webapp.attention_offline_intervals` | 3 | now |
+| `webapp.attention_gap_minutes` | 30 | now |
+| `webapp.attention_disk_pct`, `webapp.attention_disk_warn_pct` | 90, 80 | now |
+| `events.wind_gust_kmh` | 60 | now |
+| `daily_video.retry_attempts`, `daily_video.retry_per_night` | 3, 1 | next build |
+| `storage.sprite_detail` | `fast` | next build |
+| `storage.build_history_days` | 90 | next build |
+| `storage.build_lock_wait_minutes` | 360 | next build |
+| `storage.stale_build_cleanup_hours` | 24 | next build |
+| `mqtt.*` | off | now |
 
 ### Changed
-- The nightly maintenance (thumbnail backfill, retries of missed daily videos, preview redo,
-  orphan sweep) now runs after the build time and the storage stats are recorded, so a step that
-  gets the process killed can no longer cost that night's build-time record or stats.
-- **Videos no longer autoplay** when a view opens: the player loads metadata only until you
-  press play (or click a card, or use Home's Play link, which plays at once). A refresh after
-  a build never closes or restarts the player.
-- **Config: one "Next build" tag per section** where most settings apply at the
-  next build (Video, Yearly video, Event clips, Storage & retention), instead of
-  the same tag on every field. Fields that differ keep their own tag: "Applies
-  now" for a live setting, the restart tag as before.
-- **Past days in the capture availability report are cached** on disk
-  (`availability_cache.json` in the storage root, keyed by the day's snapshot
-  folder, its daily video and the capture schedule), so a 14-day report no
-  longer re-counts the frames of every pruned day. Today is always computed
-  live. On a three-camera host the 14-day report took 5-6 s before.
-- **The web UI's navigation, dialogs and other views follow the new design
-  (RL-21 phase 3).** One header row (Home, Videos, Forecast, Storage,
-  Capture health, Config; the nav scrolls sideways on a narrow screen). Confirmations and errors are
-  in-page dialogs and toasts instead of the browser's `confirm`/`alert`; the
-  failed-build indicator opens one. Videos: playback speed is a button group,
-  Delete is set apart, and event clips read "Storm · 14:32". Forecast: quiet
-  days collapse into one line, the day chip says "60% chance of rain", and
-  "weather tagging is off" is a neutral note with a button to that setting.
-  Storage leads with its verdict (a healthy runway is green, not the accent
-  colour). The Cameras page is now **Capture health**, with one Build control
-  in its header. Folds ease open; reduced-motion settings are respected.
-- **The Config page says when each setting applies.** A quiet "Next build" tag
-  marks settings only the build reads, and "Web restart" / "Capture restart"
-  marks the five that need one. After a save the footer line names what
-  actually happens, e.g. "Saved · capture applied it at 14:02:07", "Saved ·
-  applies at the next build", or "Saved · needs a web restart"; the Restart
-  services button turns yellow only while a restart is pending. Hints that
-  still said MQTT needs a capture restart were rewritten (it applies live).
-  A pending restart is judged against what the services are running with, not
-  the previous save, so a later unrelated save no longer hides it.
-  The longest visible hint summaries were shortened, with nothing removed.
-- **Capture applies config changes without a restart.** It checks `config.yaml` every few seconds and switches to a saved change by itself, keeping pending night builds and any active burst; new weather thresholds apply at once. A config it can't load or validate is logged once and the previous one stays in force (startup warns about the same problems). MQTT reconnects only when its settings, the camera list or the time zone change. Capture records what it loaded in `capture_config.json` under the storage root. Still restart-only: `storage.root`, and the web server's host, port, workers and threads.
-- **Wind is its own event (`wind`), no longer a kind of `storm`.** Gusts at or
-  above `events.wind_gust_kmh` (default 60 km/h) now tag `wind`, live and in
-  the forecast; `storm` means a thunder code, CAPE with rain, or an NWS
-  thunderstorm/tornado/hurricane alert. A day can carry both. NWS "high wind",
-  "wind advisory" and "extreme wind" alerts, and an observed "squall", tag
-  `wind`. The Config page gets a **Wind detection tuning** slider
-  (Conservative 80 / Balanced 60 / Aggressive 45 km/h) and the Storm slider
-  loses its gust number; both sliders land on the same named tier as before.
-  `wind` can be picked under Burst tags and Event video clips like `storm`
-  and `snow`.
-  **Upgrading keeps behaviour:** `events.storm_gust_kmh` is still read when
-  `wind_gust_kmh` is absent, and a config that still has it and does not
-  mention `wind` records `wind` wherever it lists `storm` (burst capture, event
-  clips, the Home Assistant burst sensor). Opening the Config page renames the
-  key and writes `wind` into the lists; save once and the config is explicit.
-- **The Forecast tab labels weather honestly.** Storms say "Thunderstorms" and
-  show the chance of *rain*, not a chance of a storm, and only quote a peak
-  gust when it also cleared the wind threshold. Wind shows as "Windy" with its
-  peak gust and hours and no probability (the forecast APIs publish none). One
-  summary per day per kind. The Home Assistant "Next forecast event" sensor
-  follows (e.g. `Windy on 2026-12-07`).
-- **Logins now survive a web restart.** Sessions and the failed-login window
-  moved from process memory to SQLite so every Gunicorn worker shares them, so
-  pressing Restart services no longer logs you out. Changing or clearing the
-  passcode still logs every session out. Only a hash of each session token is
-  stored. If the state database can't be opened, logins return 503 and
-  passcode-protected pages stay locked (it never fails open); a passcode-free
-  install doesn't use the database at all.
-- **A change to `config.yaml` now reaches the web app without a restart,**
-  whether it was saved from the Config page (in any worker) or hand-edited:
-  each worker reloads the file when it changes, keeps the last good config if
-  the new one is broken (logging one error), and recovers on the next good
-  edit. Capture and builds still need a restart. `config.yaml` is now written
-  in place under a file lock and read under a shared lock, so a reader can't
-  see a half-written file.
-- The failed-login limit now counts an attempt before the passcode is checked,
-  so a burst of simultaneous guesses can't overshoot it.
-- The Restart services button now says whether capture actually restarted
-  ("Capture restarted at …"), and saving a changed `storage.root` on the Config
-  page reminds you to re-run `upgrade.sh`. Saving the config no longer copies
-  file metadata onto `config.yaml.bak` (it only rewrites the contents).
-- **Python 3.10 or newer is now required.** PyYAML 6.0.4 dropped Python 3.8
-  and 3.9, so on those versions pip can't satisfy `requirements.txt`. The
-  Docker image (Python 3.12) isn't affected. For bare-metal installs this rules
-  out Ubuntu 20.04 and Debian 11 system Python; Ubuntu 22.04+ and Debian 12+
-  are fine.
+- The web app runs under Gunicorn (2 workers × 8 threads) instead of Flask's development server.
+- Config changes apply without a restart: web workers and capture reload `config.yaml`. Still restart-only: `storage.root`, and the web host, port, workers and threads.
+- Logins survive a restart (sessions are in SQLite).
+- The Config page shows when each setting applies and what a save did.
+- New UI: one header nav, in-page dialogs, and Cameras is now Capture health.
+- Videos no longer autoplay.
+- Forecast labels: "Thunderstorms" with the chance of rain, "Windy" with the peak gust.
+- The 14-day availability report caches past days (it took 5–6 s).
+- `events.storm_gust_kmh` still works. Opening the Config page renames it to `wind_gust_kmh`.
 
 ### Fixed
-- The build-failure dialog's log hint named only `reolapse-web`; nightly builds log under `reolapse-daily` and night-mode builds under `reolapse-capture`, so it now names all three.
-- `build_status.json` `started_at` (also published over MQTT) showed the time of the latest
-  heartbeat instead of when the build started.
-- `GET /api/availability` and `POST /api/storage/refresh` no longer return
-  exception text in their error responses (it goes to the web service log).
-- **Only one build runs at a time.** Builds could overlap (two web requests,
-  two cameras' night builds, the nightly timer during a manual build, or the
-  three Docker containers). `build_timelapse.py` now takes a lock file in the
-  storage root (`build.lock`). The nightly timers, the Docker scheduler and
-  night-mode builds pass `--wait` and wait up to the new
-  `storage.build_lock_wait_minutes` (default 360) for the running build; a
-  manual run while a build is running exits 75 ("try again later") unless given
-  `--wait`.
-- **A build killed partway left gigabytes behind for good.** A reboot, an
-  out-of-memory kill or a full disk mid-build left the encoder's working
-  folder (`videos/<camera>/<type>/timelapse_*`) and a half-written
-  `.mp4.part` in place, and nothing ever removed them. One install had two
-  such folders from August holding 4.5 GB. Each build now deletes leftovers
-  older than `storage.stale_build_cleanup_hours` (default 24, `0` turns it
-  off, also on the Config page). It never runs while another build is running.
+- Two builds could run at once. Now only one runs; the rest wait.
+- A killed build left its working files behind (4.5 GB on one install). They are now cleaned up.
+- Deleting a daily video kept its snapshots forever.
+- `started_at` in the build status showed the last heartbeat.
+- The build-failure dialog's log hint now names all three units.
 
 ### Security
-- The Forecast tab's API (`/api/forecast`, no login needed) no longer passes raw fetch errors to the browser. A failed Open-Meteo, NWS or location lookup used to quote the exception text, and a connection error includes the request URL with your latitude and longitude (a geocoding error, the ZIP). The page now gets a short reason ("timed out", "could not connect", "HTTP 503"); the full error is in the web service log. Found by CodeQL (py/stack-trace-exposure).
-- **Identifying a camera no longer sends its password back on a network error.** The Discover tab's **Identify** step returned the raw error, and a connection error's text includes the request URL, which carries the camera's username and password. It now says "could not identify the device; see the web service log", and the log gets only the error type.
-- Capture no longer writes a camera password to its log or the capture-miss record. Snapshot errors were already redacted, but only the password exactly as typed: the request URL holds it URL-encoded, so a password with `&`, `#`, `+`, `/` or a space got through. A failed PTZ home-position check logged the error unredacted.
-- Config-page errors no longer quote exception text or server file paths: saving the config, changing the passcode, deleting an event clip whose index update fails, a missing config file and an unavailable login-state database each return a fixed message, and the cause (with the path) goes to the web service log. Found by CodeQL (py/stack-trace-exposure).
-- The logs no longer show your location. Resolving `events.zip` and auto-detecting the timezone used to log the ZIP and the latitude/longitude, and a failed weather, timezone or ZIP lookup logged the request URL, which holds them. Those lines now give only the error type and HTTP status. Found by CodeQL (py/clear-text-logging-sensitive-data).
-- **The services no longer run as the account that installed them.** On
-  systemd installs, capture, the web app and the nightly builds now run as a
-  dedicated no-login `reolapse` user inside a systemd sandbox
-  (`NoNewPrivileges`, `ProtectSystem=strict`, no capabilities, restricted
-  syscalls and address families; writes allowed only to the storage root and,
-  for the web service, `config.yaml`/`config.yaml.bak`). Before, they ran as
-  whoever ran `install.sh` (`ubuntu` on cloud images, with passwordless sudo
-  for everything), and the web app listens on `0.0.0.0`, so code execution in
-  it meant root. The Config page's **Restart services** button no longer needs
-  a sudoers rule: the web app writes a trigger file and a root-owned systemd
-  path unit does the restart (rate-limited). `deploy/reolapse.sudoers` and
-  `REOLAPSE_SKIP_SUDOERS` are gone, and the upgrade deletes
-  `/etc/sudoers.d/reolapse`. `REOLAPSE_USER` renames the service account.
-- **Upgrade note.** `upgrade.sh` migrates an existing install automatically
-  (creates the user, changes ownership, rewrites the units, prints each step;
-  a second run changes nothing). **Upgrading from 0.6.x with `bash upgrade.sh`
-  from the install dir takes two runs:** the first runs the old script, which
-  updates the code but still runs the services as you; run it again to migrate.
-  `curl … | bash` fetches the new script and needs one run. From now on
-  `upgrade.sh` hands over to the version it just checked out, so this won't
-  recur. If you change `storage.root` later, re-run
-  `upgrade.sh` so the sandbox allows the new path; capture refuses to start
-  and logs why if it can't write there. **Downgrading to 0.6.x afterwards needs
-  the files handed back first:**
-  `sudo chown -R <admin>:<admin> <storage root> $DEST/config.yaml* $DEST/.env`
-  (for a default install: `sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env`).
-- PyYAML minimum raised to 6.0.4, which fixes exponential merge-key expansion
-  (yaml/pyyaml#937): a small YAML document using `<<:` merge keys could use
-  enormous CPU and memory while parsing. The Config page parses YAML posted
-  from the browser, so this was reachable from the web UI.
-- **Container images are now signed and attested.** From 0.7.0, every image on
-  GHCR is signed with cosign (keyless) and carries build-provenance and SBOM
-  attestations; a release image is never overwritten once published. How to
-  check one: the Security page of the wiki.
-- **CI hardening.** Scanners are pinned (actions by commit, scanner images and
-  binaries by digest or checksum), results go to the repository's code scanning,
-  CodeQL and Hadolint were added, the tests run on Python 3.10 and 3.12, the base
-  image is pinned by digest, and Dependabot waits a week before offering a new
-  release.
+- The services run as a no-login `reolapse` user in a systemd sandbox. Before, they ran as the installing user, often with passwordless sudo.
+- Restart services no longer needs a sudoers rule; a root-owned path unit does the restart.
+- API responses no longer contain exception text or server paths.
+- Camera passwords no longer leak: Identify's error response, the capture log (URL-encoded passwords) and the PTZ check log.
+- The logs no longer show your ZIP or latitude/longitude.
+- PyYAML 6.0.4 or newer: fixes a merge-key DoS reachable from the Config page.
+- Container images are signed with cosign and carry provenance and SBOM attestations. A release image is never overwritten.
+- CI pins every action and scanner, adds CodeQL and Hadolint, and tests on Python 3.10 and 3.12.
+
+### API
+- `GET /api/videos`: filters and paging (`type`, `camera`, `tag`, `when`, `page`, `per`). Without them it returns the full list as before. Adds `duration_s`, `built_at` and thumbnail URLs.
+- `GET /api/builds`: build history, including `nights`.
+- `GET /api/availability`: `latest` per camera and the `attention` thresholds.
+- `GET /api/forecast`: `next_season` and `schedule`.
+- `GET /api/cameras/<camera>/latest.jpg` (`?w=480` for a small copy).
+- New dependencies: `gunicorn`, `paho-mqtt`.
 
 ## [0.6.0] - 2026-11-15
 

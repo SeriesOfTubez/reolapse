@@ -399,7 +399,7 @@ def prune_old_snapshots(cfg, tz=None):
                 if tries >= limit:
                     log.warning(
                         "not pruning %s/%s: daily video was never built (gave up after %d "
-                        "retries; rebuild it from the Cameras tab)",
+                        "retries; rebuild it from the Capture health tab)",
                         cam_dir.name, day_dir.name, tries)
                 else:
                     log.warning(
