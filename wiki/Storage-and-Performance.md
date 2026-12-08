@@ -159,12 +159,31 @@ real rule rather than a generic warning:
 
 Deleting an event clip also drops its `events.jsonl` index entry immediately,
 rather than waiting for the next nightly build to notice the file is gone.
-Deleting any video does **not** free the snapshot frames it was built from —
-those are governed by their own retention (`storage.keep_snapshots_days`),
-independent of what videos exist.
+Deleting a daily video while its snapshot frames are still on disk marks that
+day's frames folder (`.video-deleted`), so the nightly retry won't rebuild it
+and the frames are pruned on their normal schedule (`storage.keep_snapshots_days`).
 
 This is a write/delete action, so it's gated by the Config-page passcode when
 one is set — see [Security](Security).
+
+### Missed daily videos
+
+A camera-day can end up with frames but no daily video: the nightly build was
+killed (out of memory) or the disk was full. Snapshot pruning never deletes
+frames whose video doesn't exist, so the nightly maintenance retries them:
+
+- Only days before yesterday, oldest first.
+- At most `daily_video.retry_per_night` days per night (default 1) and
+  `daily_video.retry_attempts` tries per day (default 3). A try counts even if
+  the build is killed.
+- A failed retry shows as a "Build failed" card in Videos. After the last try,
+  capture's log says "gave up after N retries; rebuild it from the Capture
+  health tab".
+- A day older than `daily_video.retention_days` isn't rebuilt (retention would
+  delete the video). Its yearly frames are archived, then its snapshots are
+  pruned.
+
+Attempts are kept in `daily_retries.json` in the storage root.
 
 ## Performance
 

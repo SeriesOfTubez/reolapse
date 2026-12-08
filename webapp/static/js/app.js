@@ -3257,7 +3257,7 @@ function buildStorageSection() {
   sec.appendChild(fieldRow("Retry missed daily videos (attempts)",
     "A day with snapshots but no daily video (a build killed for lack of memory, or a full disk) is rebuilt by "
     + "the nightly maintenance, at most this many times (1\u201310). After that it is left for you to rebuild from "
-    + "the Cameras tab. A day older than the daily video retention above is not rebuilt: its yearly frames are "
+    + "the Capture health tab. A day older than the daily video retention above is not rebuilt: its yearly frames are "
     + "archived instead, so its snapshots can then be pruned.",
     numberField("daily_video.retry_attempts", {default: 3, min: 1, max: 10})));
   sec.appendChild(fieldRow("Retries per night",

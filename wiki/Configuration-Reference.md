@@ -20,10 +20,13 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `storage.keep_snapshots_days` | Retention for raw frames after their video builds |
 | `storage.stale_build_cleanup_hours` | Each build deletes working folders and half-written videos left by a killed build once they're older than this (default `24`; `0` = off). Never runs while another build is running. |
 | `storage.build_lock_wait_minutes` | Only one build runs at a time (a `build.lock` file in the storage root). Automatic builds (the daily and yearly timers, the Docker scheduler, night-mode builds) wait up to this many minutes for a running build to finish before giving up (default `360`, whole minutes, `1`-`1440`). |
+| `storage.build_history_days` | How long the build history (Home's Latest builds and Build nights, failed-build cards in Videos) is kept (default `90`, 7-3650). Applies at the next build. On the Config page (Storage & retention) |
+| `storage.sprite_detail` | Hover-preview detail: `fast` (default, keyframes only) or `exact` (every frame, much slower). Applies to videos built from now on; Config has "Redo previews now" and "Redo tonight" — see [Thumbnails](Storage-and-Performance#thumbnails) |
 | `daily_video.deflicker_size` | Deflicker window; `0` disables |
 | `daily_video.max_height` | Downscale sources taller than this (px); `0` = original resolution. Also applies to yearly and event videos |
 | `daily_video.max_bitrate_mbps` | Bitrate cap in Mbps (default `30`); `0` = uncapped. Also applies to yearly and event videos. Set together with `max_height` by the Config page's **Video quality** slider: Compact (720p, 8), Balanced (1080p, 20), High (1440p, 30), Original (full resolution, uncapped) |
 | `daily_video.retention_days` | Delete a daily video this many days after its date; `0` = forever |
+| `daily_video.retry_attempts` / `retry_per_night` | Retries of a missed daily video (frames on disk, no video): at most this many tries per day (default `3`, 1-10) and this many days per night (default `1`, 1-10) — see [Missed daily videos](Storage-and-Performance#missed-daily-videos) |
 | `daily_video.include_events` | Weave storm/snow **burst** frames into the daily video (default `false`) — see [Event frames in the daily video](Weather-and-Storm-Detection#event-frames-in-the-daily-video) |
 | `yearly.min_days_before_render` | Wait until this many days are archived before rendering the yearly video (default 30); `0` renders as soon as any frames exist, `yearly --force` overrides once |
 | `yearly.video_frames_per_day` / `video_window` | Pacing of the yearly video |
@@ -45,6 +48,9 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `webapp.workers` / `webapp.threads` | Gunicorn worker processes (default `2`, 1-16) and threads per worker (default `8`, 1-64). Restart the web service to apply. On the Config page (Web UI section) |
 | `webapp.session_hours` | How long a login lasts (default `12`, 1-720). Applies to new logins. On the Config page (Web UI section) |
 | `webapp.login_max_failures` / `webapp.login_window_seconds` | The login lockout: this many failed attempts (default `10`, 1-100) within this many seconds (default `300`, 30-86400) lock the login out until the window passes. Applies immediately. The lockout can't be turned off. On the Config page (Web UI section) |
+| `webapp.attention_offline_intervals` | Home banner: a camera is offline after this many missed capture intervals while it should be capturing (default `3`, 1-100). Applies now |
+| `webapp.attention_gap_minutes` | Home banner: flag a capture gap today of at least this many minutes (default `30`, 5-1440). Applies now |
+| `webapp.attention_disk_pct` / `attention_disk_warn_pct` | Home: disk-full banner at this percentage used (default `90`, 51-99); the Disk tile turns to a warning at the second (default `80`, 50-98, must be lower). Applies now |
 
 See the inline comments in `config.example.yaml` for the full reference.
 

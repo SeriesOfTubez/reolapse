@@ -15,6 +15,10 @@
   <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
 </p>
 
+<p align="center">
+  <a href="https://ko-fi.com/I2I71IYQM"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support ReoLapse on Ko-fi"></a>
+</p>
+
 ReoLapse polls a snapshot from each camera on an interval, builds a
 deflickered **daily** video per camera, archives frames into an ever-growing
 **yearly** "changing seasons" video, and — when severe weather rolls in —
