@@ -9,7 +9,7 @@ for storm/snow/rain conditions. Active tags are appended to
 `data/conditions/<date>.jsonl` and embedded in each frame as a JPEG comment
 (`{"tags":["storm"]}`, visible in exiftool). Storms/snow trigger burst
 capture, and the nightly build renders a clip per event span into the
-**Events** tab. Deflicker for these clips is off by default (it would smooth
+**Videos** gallery (filter: Events). Deflicker for these clips is off by default (it would smooth
 away lightning flashes) but is fully configurable — see
 `events_video.deflicker_size` / `deflicker_by_tag` in the
 [Configuration Reference](Configuration-Reference) if you'd like it on for snow,

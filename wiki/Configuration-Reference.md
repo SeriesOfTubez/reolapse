@@ -61,7 +61,7 @@ every setting above except secrets (see below) is exposed as a checkbox,
 dropdown, radio, or text field.
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/assets/screenshot-config.png" width="820" alt="ReoLapse Config page: editing a camera in the browser — name, host, channel, username, a password field that's a dropdown of .env variable references, and HTTPS / verify-SSL toggles, with Save config and Restart services buttons">
+  <img src="https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/assets/screenshot-config.png" width="820" alt="ReoLapse Config page, Cameras section: name, host, channel, username, a password dropdown of .env variable references, and HTTPS / verify-SSL toggles, with Save and Restart services buttons">
 </p>
 
 - **Passwords are always a variable reference, never a real value, in the
