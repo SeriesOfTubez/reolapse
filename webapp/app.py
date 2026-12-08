@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -37,7 +38,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, VIDEO_DELETED_MARKER,  # noqa: E402
+from common import (APP_ROOT, APP_VERSION, BUILD_REASONS, VIDEO_DELETED_MARKER,  # noqa: E402
                     BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
                     camera_events_enabled, check_storage_writable, clear_sprite_redo_request,
@@ -294,6 +295,98 @@ def failed_build_cards(cfg, videos, kinds_wanted, camera, tag, when):
                           "reason": entry.get("reason") or "",
                           "finished_at": entry.get("finished_at")})
     return cards
+
+
+BUILD_NIGHTS = 7                 # rows in Home's "Build nights" panel
+NIGHT_RETRY_HOURS = 6            # how long after a night's build its retries still belong to it
+_FAILED_PHRASES = set(BUILD_REASONS.values())
+
+
+def _iso_day(value):
+    try:
+        return dt.date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return None
+
+
+def _read_build_times(cfg):
+    """build_times.jsonl lines, oldest first; unreadable lines are skipped."""
+    try:
+        text = (cfg["storage"]["root"] / "build_times.jsonl").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    out = []
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if (isinstance(entry, dict) and _iso_day(entry.get("date"))
+                and isinstance(entry.get("seconds"), (int, float))
+                and not isinstance(entry.get("seconds"), bool)
+                and math.isfinite(entry["seconds"]) and entry["seconds"] >= 0):
+            out.append(entry)
+    return out
+
+
+def build_nights(cfg, history, limit=BUILD_NIGHTS):
+    """One entry per nightly daily build, newest date first (RL-36).
+
+    Durations come from build_times.jsonl (every run that reached its `finally`,
+    camera failures included), the outcome from that night's own non-retry daily
+    line in `history` (it only exists from 0.7.0, so older nights have ok=None).
+    A night's own line is the earliest one for its date: a later hand-made
+    rebuild of the same day does not rewrite how the night went. Retry lines
+    (marked "retry") finish inside the nightly maintenance after the build and
+    are listed under the night they ran in. Reasons are BUILD_REASONS phrases
+    only, whatever the files hold."""
+    own, retries = {}, []
+    for e in sorted(history, key=lambda e: str(e.get("finished_at"))):    # oldest first
+        if e.get("kind") != "daily":
+            continue
+        label = _iso_day(e.get("label"))
+        if label is None:
+            continue
+        if e.get("retry"):
+            retries.append((e, label))
+        else:
+            own.setdefault(label, e)
+    times = {}
+    for t in _read_build_times(cfg):
+        times.setdefault(_iso_day(t["date"]), t)
+    nights = []
+    for date in sorted(set(own) | set(times), reverse=True)[:limit]:
+        t, line = times.get(date), own.get(date)
+        start = end = None
+        try:
+            if t:
+                run_at = dt.datetime.strptime(str(t.get("run_at")), "%Y-%m-%d %H:%M:%S")
+                start = run_at - dt.timedelta(seconds=t["seconds"])
+                end = run_at + dt.timedelta(hours=NIGHT_RETRY_HOURS)
+        except ValueError:
+            start = None
+        if start is None:                       # no usable run time: the calendar day after
+            start = dt.datetime.combine(dt.date.fromisoformat(date) + dt.timedelta(days=1), dt.time())
+            end = start + dt.timedelta(days=1)
+        merged = {}
+        for e, label in retries:
+            try:
+                when = dt.datetime.strptime(str(e.get("finished_at")), "%Y-%m-%d %H:%M:%S")
+            except ValueError:
+                continue
+            if start <= when <= end:
+                merged[label] = merged.get(label, True) and bool(e.get("ok"))
+        ok = None if line is None else bool(line.get("ok"))
+        reason = ""
+        if ok is False:
+            reason = line.get("reason")
+            if reason not in _FAILED_PHRASES:
+                reason = BUILD_REASONS["failed"]
+        nights.append({"date": date,
+                       "seconds": round(float(t["seconds"]), 1) if t else None,
+                       "ok": ok, "reason": reason,
+                       "retries": [{"label": k, "ok": v} for k, v in sorted(merged.items())]})
+    return nights
 
 
 # --- Config-page authentication --------------------------------------------
@@ -999,6 +1092,7 @@ def create_app(cfg, config_path=None):
             "failed": len(recent) - len(ok),
             "avg_seconds": round(sum(seconds) / len(seconds), 1) if seconds else None,
             "recorded": bool(everything),
+            "nights": build_nights(state["cfg"], everything),
         })
 
     @app.get("/api/forecast")

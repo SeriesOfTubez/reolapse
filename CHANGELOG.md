@@ -7,6 +7,13 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Home "Build nights" panel** under Latest builds: the last 7 nightly builds, newest first, each with
+  a duration bar (scaled to the longest of the seven), the time it took, and an OK / Failed / "—" mark
+  ("—" where no outcome was recorded, which is every night before 0.7.0). A failed night shows its
+  fixed reason and opens the build-failure details; a night that retried missed days lists them
+  ("retried Nov 26 ✓"). The two Home columns now end on the same line at 1024 px and wider.
+  `GET /api/builds` gains a `nights` list for it, and nightly retry lines in the build history are
+  marked `"retry": true`.
 - **`storage.build_history_days`** (default 90, 7-3650; a Config field in Storage & retention): how
   long the build history is kept. It was a fixed 90 days. Older lines are hidden at once (the Home
   Builds panel, `GET /api/builds` and the gallery's "Build failed" cards read with it) and dropped
@@ -217,6 +224,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are fine.
 
 ### Fixed
+- The build-failure dialog's log hint named only `reolapse-web`; nightly builds log under `reolapse-daily` and night-mode builds under `reolapse-capture`, so it now names all three.
 - `build_status.json` `started_at` (also published over MQTT) showed the time of the latest
   heartbeat instead of when the build started.
 - `GET /api/availability` and `POST /api/storage/refresh` no longer return

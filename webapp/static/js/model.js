@@ -485,7 +485,7 @@
     "storage.stale_build_cleanup_hours": "build_timelapse.py:276",
     "storage.build_lock_wait_minutes": "build_timelapse.py:1642",
     "storage.sprite_detail": "build_timelapse.py:1165",
-    "storage.build_history_days": "common.py:860",
+    "storage.build_history_days": "common.py:862",
     "daily_video.retry_attempts": "build_timelapse.py:639",
     "daily_video.retry_per_night": "build_timelapse.py:685",
   };
@@ -906,6 +906,47 @@
       .map(b => ({kind: "failed", at: parseWhen(b.finished_at), build: b}))
       .filter(r => Number.isFinite(r.at) && r.at >= since);
     return files.concat(failed).sort((a, b) => b.at - a.at);
+  }
+
+  // "2 h 27 min", "45 min", "40 s" for the Build nights panel; "—" when unknown.
+  function nightDuration(sec) {
+    if (typeof sec !== "number" || !Number.isFinite(sec) || sec < 0) return "—";
+    if (sec < 90) return `${Math.round(sec)} s`;
+    const mins = Math.round(sec / 60);
+    if (mins < 60) return `${mins} min`;
+    return `${Math.floor(mins / 60)} h ${String(mins % 60).padStart(2, "0")} min`;
+  }
+
+  // Build nights panel (RL-36): the server's `nights` (newest first) as rows. The
+  // bar is scaled to the longest night shown, never below 2% so a short night is
+  // still visible; a night with no recorded duration has no bar. Status comes from
+  // ok: true -> "ok", false -> "failed", anything else -> "unknown" (no history line).
+  const NIGHT_ROWS = 7;
+  function nightRows(nights, limit) {
+    const n = limit || NIGHT_ROWS;
+    const shown = (Array.isArray(nights) ? nights : [])
+      .filter(x => x && typeof x === "object" && typeof x.date === "string")
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)).slice(0, n);
+    const secs = x => (typeof x.seconds === "number" && Number.isFinite(x.seconds) && x.seconds >= 0
+      ? x.seconds : null);
+    const longest = Math.max(0, ...shown.map(x => secs(x) || 0));
+    return shown.map(x => {
+      const s = secs(x);
+      const status = x.ok === true ? "ok" : x.ok === false ? "failed" : "unknown";
+      return {
+        date: x.date,
+        dateLabel: shortDate(x.date),
+        seconds: s,
+        pct: s === null || !longest ? 0 : Math.max(2, Math.round(1000 * s / longest) / 10),
+        duration: nightDuration(s),
+        status,
+        statusLabel: status === "ok" ? "OK" : status === "failed" ? "Failed" : "—",
+        reason: status === "failed" ? String(x.reason || "") : "",
+        retries: (Array.isArray(x.retries) ? x.retries : []).filter(r => r && typeof r.label === "string")
+          .map(r => ({label: r.label, ok: r.ok === true,
+                      text: `retried ${shortDate(r.label)} ${r.ok === true ? "✓" : "✗"}`})),
+      };
+    });
   }
 
   // The next `n` days with anything expected, from /api/forecast's days.
@@ -1372,7 +1413,7 @@
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView, shouldAutoplay,
     ATTENTION, ATTENTION_LIMITS, attentionSettings, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
     cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
-    attentionItems, homeTiles, buildRows, noteworthyDays, nextBuildLabel, storageSegments,
+    attentionItems, homeTiles, buildRows, nightRows, nightDuration, NIGHT_ROWS, noteworthyDays, nextBuildLabel, storageSegments,
     chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,
     formatEventLabel,
     presetCurrentValues, matchPresetIndex,

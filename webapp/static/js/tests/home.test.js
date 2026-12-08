@@ -307,7 +307,8 @@ test.describe("the page keeps its rules", () => {
     assert.deepEqual(M.NAV_ITEMS[0], {type: "home", label: "Home"});
   });
   test("failure details from Home are read-only", () => {
-    assert.equal((home.match(/readOnly: true/g) || []).length, 2, "the banner and the table both open it read-only");
+    assert.equal((home.match(/readOnly: true/g) || []).length, 3,
+      "the banner, the Latest builds table and the Build nights chip all open it read-only");
     assert.match(APP_JS, /const rebuildable = !readOnly &&/);
   });
 });

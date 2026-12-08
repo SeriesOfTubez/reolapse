@@ -239,12 +239,12 @@ def build_status(cfg, kind, label, history=True):
                            None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"))
 
 
-def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None):
+def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, retry=False):
     """Append to the build history (RL-24). Best-effort, like the status file: a
     history write must never turn a finished build into a failed one. Only a
     fixed reason phrase is stored (common.BUILD_REASONS); the cause is logged."""
     try:
-        record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key)
+        record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key, retry=retry)
     except Exception:
         log.exception("could not record the build history")
 
@@ -719,7 +719,7 @@ def retry_unbuilt_days(cfg, today=None):
         video = videos_dir(cfg) / name / "daily" / f"{date.isoformat()}.mp4"
         ok = video.exists()
         record_history(cfg, "daily", date.isoformat(), [name], ok, time.time() - t0,
-                       None if ok else "retry_failed")
+                       None if ok else "retry_failed", retry=True)
         built += ok
     # Drop entries that are done (video exists) or moot (folder gone).
     live = {k: v for k, v in counts.items()

@@ -838,7 +838,7 @@ def read_build_history(cfg, days=None, now=None):
     return out
 
 
-def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None):
+def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None, retry=False):
     """Append one finished build and prune lines past storage.build_history_days.
 
     `reason_key` is a key of BUILD_REASONS (anything else becomes "failed"); a
@@ -855,6 +855,8 @@ def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None
         "finished_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "reason": "" if ok else BUILD_REASONS.get(reason_key, BUILD_REASONS["failed"]),
     }
+    if retry:        # a retry of an older day's missed build (RL-36 attributes it to the night it ran in)
+        entry["retry"] = True
     path = build_history_path(cfg)
     path.parent.mkdir(parents=True, exist_ok=True)
     days = build_history_days(cfg, warn=logging.getLogger("timelapse").warning)
