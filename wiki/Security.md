@@ -32,10 +32,19 @@
     the browser. A hash is safe to keep there because, unlike a camera
     password, it never needs to be reversed.
   - A successful login sets an `HttpOnly`, `SameSite=Lax` session cookie
-    (server-side token, 12-hour expiry). `SameSite=Lax` keeps the cookie off
-    cross-site POST/`fetch`, so a malicious off-origin page can't ride your
-    session to the write endpoints. Restarting the web service or changing
-    the passcode logs every session out.
+    (server-side token, 12-hour expiry by default, `webapp.session_hours`).
+    `SameSite=Lax` keeps the cookie off cross-site POST/`fetch`, so a malicious
+    off-origin page can't ride your session to the write endpoints. Changing
+    or clearing the passcode logs every session out; restarting the web
+    service does not.
+  - Sessions and the failed-login count are kept in a small SQLite file,
+    `web-state.sqlite3`, so all web workers share them: `/var/lib/reolapse/`
+    on a systemd install (created by systemd for the service user, mode 0600,
+    local disk), or the data volume under Docker. It holds only a SHA-256 hash
+    of each session token (a copy of the file can't be turned into a working
+    cookie) and the timestamps of recent failed logins. If it can't be opened,
+    logins return a 503 and protected pages stay locked rather than opening
+    up. With no passcode set the file isn't used.
   - There's a modest failed-login throttle. This is a convenience gate for a
     trusted LAN, **not** a substitute for the VPN/reverse-proxy guidance
     above — the cookie rides over plain HTTP since ReoLapse serves no TLS.
@@ -49,9 +58,73 @@
   anyone on the LAN can trigger that. Only one build runs at a time, so it
   cannot be stacked up, but a passcode is the right answer if that matters to
   you.
+- **The services run as a dedicated, sandboxed `reolapse` user.** On a systemd
+  install, `install.sh`/`upgrade.sh` create a no-login system user (`reolapse`,
+  no home, no shell) and run capture, the web app and the nightly builds as it,
+  not as the account that installed them, and **no sudo rule exists** for it.
+  Code execution inside the web app therefore yields a user that can read the
+  code and write only its own data (and `config.yaml`/`config.yaml.bak`),
+  rather than root via a `NOPASSWD` admin account. What that looks like:
+  - *Ownership:* you own the code and venv (the service can read but not
+    change them); `config.yaml` and `config.yaml.bak` are `you:reolapse` `0660`;
+    `.env` is `you:reolapse` `0640` (read by the service, never written); the
+    storage root is `reolapse:reolapse`.
+  - *Sandbox (systemd):* `NoNewPrivileges`, no capabilities, `ProtectSystem=strict`
+    (everything read-only except the paths below), `ProtectHome`, private `/tmp`
+    and devices, no kernel/clock/hostname/cgroup changes, no new namespaces,
+    `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and
+    `SystemCallFilter=@system-service`. Writable paths: the storage root, plus
+    `config.yaml`/`config.yaml.bak` for the web service only. Check the result
+    with `systemd-analyze security reolapse-web.service`.
+  - *Restart button without sudo:* the web service writes
+    `/run/reolapse/restart`; the root-owned `reolapse-restart.path` unit watches
+    it and starts `reolapse-restart.service`, which only runs
+    `systemctl restart reolapse-capture.service reolapse-web.service` (rate
+    limited to 5 per 5 minutes, itself sandboxed). The web app has no way to run
+    anything else as root.
+  - *Editing config as the admin:* `config.yaml` and `.env` are owned by you, so
+    editing them needs no sudo. Run manual captures/builds as
+    `sudo -u reolapse …` to keep file ownership right.
+  - *Changing `storage.root`:* the sandbox only allows the storage path it was
+    set up with, so re-run `upgrade.sh` (same `REOLAPSE_REF`) after changing it;
+    otherwise capture refuses to start (logging the path and user), and the
+    web app logs the same error but keeps running so you can fix the setting.
+  - *Docker* is unchanged: the image already runs as an unprivileged user.
 - Credentials live in `.env` (gitignored), never in `config.yaml`.
+- **The latest-frame image is open, like the videos.**
+  `/api/cameras/<camera>/latest.jpg` (used by the optional
+  [Home Assistant integration](Home-Assistant)) is not behind the Config-page
+  passcode, so anyone who can reach the web UI can fetch the newest frame of a
+  configured camera at full resolution. Only configured camera names resolve.
+  The MQTT broker password is a `${MQTT_PASSWORD}` reference in `.env`, is never
+  published, and TLS to the broker always verifies its certificate.
 - Prefer a **dedicated, least-privilege** camera/NVR account for ReoLapse. The
   Snap API passes credentials as URL parameters, so avoid `&`, `#`, `%` in that
   password.
 - The bundled Flask server is a dev-grade WSGI server — fine for a trusted
   LAN, not a hardened production server.
+
+## Verifying the container image
+
+Every image published from 0.7.0 on is signed with [cosign](https://github.com/sigstore/cosign)
+and carries a build-provenance attestation and an SBOM attestation, so you can
+check that it came from this repository's `publish-image.yml` workflow and
+wasn't swapped afterwards. Images from earlier releases aren't signed.
+
+Verify the signature (replace `0.7.0` with the version you run):
+
+```
+cosign verify ghcr.io/seriesoftubez/reolapse:0.7.0 \
+  --certificate-identity-regexp '^https://github\.com/SeriesOfTubez/reolapse/\.github/workflows/publish-image\.yml@refs/tags/v.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Verify the build provenance with the GitHub CLI:
+
+```
+gh attestation verify oci://ghcr.io/seriesoftubez/reolapse:0.7.0 --repo SeriesOfTubez/reolapse
+```
+
+Both commands print an error and exit non-zero if the image doesn't check out.
+The `:edge` image is signed and attested too, but by a run on `main`, so the
+cosign command above (which only accepts release tags) won't match it.

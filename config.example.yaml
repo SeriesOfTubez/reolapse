@@ -131,6 +131,23 @@ storage:
   root: ./data                # relative paths resolve next to config.yaml
   keep_snapshots_days: 4      # prune a day's frames this many days after its
                               # daily video is built; 0 = keep frames forever
+  stale_build_cleanup_hours: 24  # a build killed mid-run (reboot, OOM, full disk)
+                              # leaves its working folder (often GBs) and a
+                              # half-written .mp4.part behind. Each build deletes
+                              # leftovers older than this, never while another
+                              # build is running. 0 = never clean up.
+  build_lock_wait_minutes: 360  # only one build runs at a time. Automatic builds
+                              # (timers, night-mode) wait up to this many minutes
+                              # (1-1440) for a running build, then give up.
+  sprite_detail: fast         # how the hover-preview strip is read. fast = keyframes
+                              # only: about 4 s for a 250 s daily on a 2-core host
+                              # (30 min to make 311 videos' previews). exact = every
+                              # frame: about 2 min per such video. Applies to videos
+                              # built from now on; `thumbs --redo` remakes old ones.
+  # build_history_days: 90    # keep the build history (the Home "Builds" panel and
+  #                           # the gallery's "Build failed" cards) this many days,
+  #                           # 7-3650. Older lines are hidden at once and dropped
+  #                           # from the file at the next build.
 
 daily_video:
   fps: 30
@@ -152,6 +169,15 @@ daily_video:
                               # its date; 0 = keep forever. Unlike snapshots, a
                               # pruned daily video is NOT re-buildable — its
                               # source frames are already gone by then too.
+  # retry_attempts: 3         # a day with frames but no daily video (a build killed
+  #                           # out of memory, a full disk) is rebuilt by the nightly
+  #                           # maintenance at most this many times, 1-10; then it
+  #                           # is left for you to rebuild from the Cameras tab.
+  # retry_per_night: 1        # at most this many such retries per maintenance run,
+  #                           # 1-10 (night mode runs one per camera each morning).
+  #                           # A day older than retention_days is not rebuilt:
+  #                           # its yearly frames are archived and its snapshots
+  #                           # may then be pruned.
   include_events: false       # weave storm/snow BURST frames into the daily
                               # video. While a burst tag is active, capture drops
                               # to events.burst_interval_seconds, so those minutes
@@ -225,7 +251,7 @@ events:
   # latitude: 0.0
   # longitude: 0.0
   poll_minutes: 5
-  burst_tags: [storm, snow]   # tags that switch capture to the burst interval
+  burst_tags: [storm, wind, snow]   # tags that switch capture to the burst interval
   burst_interval_seconds: 10  # use a value that divides interval_seconds
   # force_tags: [storm]       # testing hook: pretend these are always active
 
@@ -238,8 +264,12 @@ events:
                               # only potential — it can sit above 2000 under a
                               # clear sky — so it never tags on its own.
   storm_precip_mm: 0.1        # mm in the reporting interval = "actually raining"
-  storm_gust_kmh: 60          # gusts this strong tag a storm on their own, wet
-                              # or dry — that's a squall/gust front worth having
+  wind_gust_kmh: 60           # gusts this strong tag `wind`, wet or dry. Wind
+                              # is its own event (windy days make good cloud
+                              # clips), separate from `storm`. Replaces the old
+                              # storm_gust_kmh, which is still read when this
+                              # key is absent; the Config page renames it for
+                              # you on the next save.
   snow_cm_min: 0.0            # cm in the reporting interval before live snow
                               # tagging fires. NOT the same unit as
                               # forecast_snow_cm_min below (that's cm
@@ -276,7 +306,7 @@ events:
                               # it settling".
 
 events_video:
-  tags: [storm, snow]         # render a clip per active span of these tags
+  tags: [storm, wind, snow]   # render a clip per active span of these tags
   min_seconds: 5               # every tagged span gets a clip, even a brief
                               # one — but a span shorter than this gets padded
                               # with extra frames from around the event so the
@@ -309,9 +339,59 @@ events_video:
 webapp:
   host: 0.0.0.0
   port: 8080
-  accent_color: amber         # amber (default) / green / blue / red / purple / yellow
+  accent_color: indigo        # indigo (default) / rose / tangerine / lime / teal /
+                              # blue / violet / orchid / graphite (neutral grey).
+                              # Old names still load as the nearest colour: amber and
+                              # red -> tangerine, yellow -> lime, green -> teal,
+                              # purple -> violet
+  # Web server and login tuning. All optional; the values shown are the defaults.
+  # workers: 2                  # Gunicorn worker processes, 1-16 (restart the web service to apply)
+  # threads: 8                  # threads per worker, 1-64 (restart to apply)
+  # session_hours: 12           # how long a login lasts, 1-720 (applies to new logins)
+  # login_max_failures: 10      # failed logins allowed within the window, 1-100 (applies live)...
+  # login_window_seconds: 300   # ...before the login locks out, 30-86400 (applies live)
+  # Home "Needs attention" thresholds (all apply live, an open Home picks them up within a minute):
+  # attention_offline_intervals: 3  # a camera counts as offline after this many missed capture intervals, 1-100
+  # attention_gap_minutes: 30       # a capture gap this long (minutes) is flagged, 5-1440
+  # attention_disk_pct: 90          # the storage banner appears at this % disk used, 50-99
+  # attention_disk_warn_pct: 80     # the storage tile turns to a warning at this % (below attention_disk_pct), 50-99
+  # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the
   # Config page, which stores a salted scrypt hash here as:
   #   config_passcode_hash: "scrypt$...$...$..."
   # Leave it out (or remove it from the Config page) to keep the app fully open.
+
+# ---------------------------------------------------------------------------
+# Home Assistant (MQTT) — optional, off by default
+# ---------------------------------------------------------------------------
+# Publishes ReoLapse's state to an MQTT broker (e.g. the Mosquitto add-on on
+# your Home Assistant box) using Home Assistant MQTT discovery: per-camera last
+# capture time / capture problem / misses today / latest frame, plus burst
+# state, build status, disk space, the next forecast event, update status and a
+# "video built" event. It is READ-ONLY — nothing in Home Assistant can command
+# ReoLapse. See the wiki's Home Assistant page for the full entity list.
+# Publishing runs inside the capture service (capture.py --loop), which picks
+# up changes to this section by itself within seconds, with no restart. If
+# capture stops, Home Assistant marks every entity unavailable.
+# mqtt:
+#   enabled: false
+#   host: ""                    # broker host, e.g. your Home Assistant box
+#   port: 1883
+#   username: ""
+#   # The broker password is a secret: it lives in .env, never here. Reference it
+#   # like a camera password. Leave this line out if your broker needs no login
+#   # (an unset ${MQTT_PASSWORD} stops the app from starting).
+#   # password: "${MQTT_PASSWORD}"
+#   tls: false                  # verify the broker's certificate (there is no
+#                               # "skip verification" option, by design)
+#   tls_ca: ""                  # path to a CA cert for a self-signed broker;
+#                               # empty = the system's CAs
+#   node_id: reolapse           # topic + entity-id namespace (a-z 0-9 _ -);
+#                               # change it to run a second ReoLapse instance
+#   discovery_prefix: homeassistant   # must match HA's MQTT discovery prefix
+#   base_url: ""                # how Home Assistant reaches THIS web UI, e.g.
+#                               # http://192.168.1.20:8080 — enables the
+#                               # latest-frame images and video links
+#   publish_interval_seconds: 30  # minimum 10; values below are clamped
+#   # client_id: reolapse-reolapse  # optional; defaults to reolapse-<node_id>

@@ -18,10 +18,15 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `capture.start_time`/`end_time` | Optional fixed daily capture window |
 | `capture.daylight_window` | Capture only around actual sunrise/sunset instead of a fixed clock window — see [Night capture & IR cameras](PTZ-and-Night-Capture#night-capture--ir-cameras) |
 | `storage.keep_snapshots_days` | Retention for raw frames after their video builds |
+| `storage.stale_build_cleanup_hours` | Each build deletes working folders and half-written videos left by a killed build once they're older than this (default `24`; `0` = off). Never runs while another build is running. |
+| `storage.build_lock_wait_minutes` | Only one build runs at a time (a `build.lock` file in the storage root). Automatic builds (the daily and yearly timers, the Docker scheduler, night-mode builds) wait up to this many minutes for a running build to finish before giving up (default `360`, whole minutes, `1`-`1440`). |
+| `storage.build_history_days` | How long the build history (Home's Latest builds and Build nights, failed-build cards in Videos) is kept (default `90`, 7-3650). Applies at the next build. On the Config page (Storage & retention) |
+| `storage.sprite_detail` | Hover-preview detail: `fast` (default, keyframes only) or `exact` (every frame, much slower). Applies to videos built from now on; Config has "Redo previews now" and "Redo tonight" — see [Thumbnails](Storage-and-Performance#thumbnails) |
 | `daily_video.deflicker_size` | Deflicker window; `0` disables |
 | `daily_video.max_height` | Downscale sources taller than this (px); `0` = original resolution. Also applies to yearly and event videos |
 | `daily_video.max_bitrate_mbps` | Bitrate cap in Mbps (default `30`); `0` = uncapped. Also applies to yearly and event videos. Set together with `max_height` by the Config page's **Video quality** slider: Compact (720p, 8), Balanced (1080p, 20), High (1440p, 30), Original (full resolution, uncapped) |
 | `daily_video.retention_days` | Delete a daily video this many days after its date; `0` = forever |
+| `daily_video.retry_attempts` / `retry_per_night` | Retries of a missed daily video (frames on disk, no video): at most this many tries per day (default `3`, 1-10) and this many days per night (default `1`, 1-10) — see [Missed daily videos](Storage-and-Performance#missed-daily-videos) |
 | `daily_video.include_events` | Weave storm/snow **burst** frames into the daily video (default `false`) — see [Event frames in the daily video](Weather-and-Storm-Detection#event-frames-in-the-daily-video) |
 | `yearly.min_days_before_render` | Wait until this many days are archived before rendering the yearly video (default 30); `0` renders as soon as any frames exist, `yearly --force` overrides once |
 | `yearly.video_frames_per_day` / `video_window` | Pacing of the yearly video |
@@ -29,14 +34,23 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `events.weather_enabled` | Storm/snow/rain tagging + burst capture (needs `events.zip` or `latitude`/`longitude`) |
 | `events.lunar_enabled` | Moon-event tagging — no location required |
 | `events.season_enabled` | Spring/summer/fall/winter tagging on frames + video metadata — no location required |
-| `events.storm_cape_min` / `storm_precip_mm` / `storm_gust_kmh` | Live storm-detection thresholds — see [Weather & Storm Detection](Weather-and-Storm-Detection). Config page: **Storm detection tuning** slider |
+| `events.storm_cape_min` / `storm_precip_mm` | Live storm-detection thresholds — see [Weather & Storm Detection](Weather-and-Storm-Detection). Config page: **Storm detection tuning** slider |
+| `events.wind_gust_kmh` | Gusts at or above this tag `wind` (default `60` km/h) — see [Wind](Weather-and-Storm-Detection#wind). Config page: **Wind detection tuning** slider. **Legacy:** `events.storm_gust_kmh` (when gusts tagged `storm`) is still read when this key is absent; the Config page renames it on the next save, and a config that still has it records `wind` wherever it lists `storm` |
 | `events.snow_cm_min` | Live snow-detection threshold, cm in the reporting interval (default `0.0`) — **not** the same unit as `forecast_snow_cm_min` below. Config page: **Snow detection tuning** slider — see [Weather & Storm Detection](Weather-and-Storm-Detection#how-snow-is-detected) |
-| `events_video.tags` | Which tags get their own `<date>_<tag>.mp4` clip (default `storm`, `snow`; any tag works, including moon events) |
+| `events.burst_tags` | Tags that switch capture to the burst interval (default `storm`, `wind`, `snow`) |
+| `events_video.tags` | Which tags get their own `<date>_<tag>.mp4` clip (default `storm`, `wind`, `snow`; any tag works, including moon events) |
 | `events_video.min_seconds` | Floor a clip gets padded up to (default `5`); every tagged span gets a clip, but one shorter than this is padded with extra frames from around the event rather than skipped. Converted to a frame count via `events_video.fps`. Pre-0.4 configs' `min_frames` is still honored if `min_seconds` is absent — see [Weather & Storm Detection](Weather-and-Storm-Detection) |
 | `events_video.gap_minutes` / `gap_minutes_by_tag` | Minutes of quiet that still count as one event (default `20`); optional per-tag override. Shared with the daily video's event-frame exclusion filter, so both agree on where one event ends and the next begins |
 | `events_video.deflicker_size` / `deflicker_by_tag` | Deflicker for event clips — off by default (protects lightning in storm clips), overridable per tag (e.g. enable for `snow`) |
 | `events_video.retention_days` | Delete an event clip this many days after its date; `0` = forever |
-| `webapp.accent_color` | UI accent color: `amber` (default), `green`, `blue`, `red`, `purple`, `yellow` |
+| `mqtt.*` | Optional, off by default: publish status to Home Assistant over MQTT (`enabled`, `host`, `port`, `username`, `password` as a `${VAR}`, `tls`, `tls_ca`, `node_id`, `discovery_prefix`, `base_url`, `publish_interval_seconds`). Read-only; runs in the capture service, which applies changes within a few seconds (reconnecting to the broker) — see [Home Assistant (MQTT)](Home-Assistant) |
+| `webapp.accent_color` | UI accent color: `indigo` (default), `rose`, `tangerine`, `lime`, `teal`, `blue`, `violet`, `orchid`, `graphite` (neutral grey). Old names are still accepted and shown as the nearest new colour: `amber`/`red` → `tangerine`, `yellow` → `lime`, `green` → `teal`, `purple` → `violet` |
+| `webapp.workers` / `webapp.threads` | Gunicorn worker processes (default `2`, 1-16) and threads per worker (default `8`, 1-64). Restart the web service to apply. On the Config page (Web UI section) |
+| `webapp.session_hours` | How long a login lasts (default `12`, 1-720). Applies to new logins. On the Config page (Web UI section) |
+| `webapp.login_max_failures` / `webapp.login_window_seconds` | The login lockout: this many failed attempts (default `10`, 1-100) within this many seconds (default `300`, 30-86400) lock the login out until the window passes. Applies immediately. The lockout can't be turned off. On the Config page (Web UI section) |
+| `webapp.attention_offline_intervals` | Home banner: a camera is offline after this many missed capture intervals while it should be capturing (default `3`, 1-100). Applies now |
+| `webapp.attention_gap_minutes` | Home banner: flag a capture gap today of at least this many minutes (default `30`, 5-1440). Applies now |
+| `webapp.attention_disk_pct` / `attention_disk_warn_pct` | Home: disk-full banner at this percentage used (default `90`, 51-99); the Disk tile turns to a warning at the second (default `80`, 50-98, must be lower). Applies now |
 
 See the inline comments in `config.example.yaml` for the full reference.
 
@@ -63,20 +77,38 @@ dropdown, radio, or text field.
   scratch, so things like a camera's `ptz_home` block or
   `events_video.deflicker_by_tag` survive a save untouched even though
   there's no form control for them yet.
-- **Saving does not restart anything by itself.** The web UI picks up most
-  changes on next page load (accent color is immediate), but `capture.py` and
-  `build_timelapse.py` are separate processes — they only pick up a saved
-  change after a restart.
+- **Most changes apply without a restart.** The web app re-reads
+  `config.yaml` as soon as it changes, and the Config page switches the
+  accent color the moment you save. Capture checks the file every few seconds and switches to a saved
+  change by itself, keeping pending night builds and any active burst; a
+  config it can't load or validate is logged and the previous one stays in
+  force. Every video build reads the config when it starts, so encode,
+  yearly, event-clip and retention settings apply from the next build. Only
+  two kinds of setting still need a restart: `storage.root` (capture keeps the
+  old location until `upgrade.sh` has been re-run and capture restarted) and
+  `webapp.host`, `port`, `workers` and `threads` (the web server binds them at
+  start).
+- **Each field says when it applies.** Settings that apply at once carry no
+  note. A field tagged **Next build** changes how videos are built (encoding,
+  yearly and event-clip settings, retention, build waits), so it applies the
+  next time a video is built; rebuild a video to apply it to one that already
+  exists. A field tagged **Web restart** or **Capture restart** is one of the
+  settings above that need a restart. After a save, the line next to Save says
+  what happened: "capture applied it at 14:02:07" once the capture service has
+  loaded the change, "applies at the next build" for build-only changes, and
+  which service needs a restart, if any. The **Restart services** button turns
+  yellow only while one is waiting.
 - **Restart services button.** On a systemd deployment, the Config page's
   footer has a **Restart services** button that runs
   `systemctl restart reolapse-capture.service` and
   `reolapse-web.service` for you, so you don't need shell access just to
-  apply a config change. It requires a narrowly-scoped passwordless sudo rule
-  (only those two restart commands, nothing else). The **easy installer sets
-  this up automatically**; for a manual install, install the ready-made
-  `deploy/reolapse.sudoers` drop-in (see
-  [Installation](Installation#install-on-a-linux-vm-systemd)). Without the rule
-  the button just fails with a clear error instead of hanging. Docker
+  apply a config change. It needs no sudo: the web service writes a trigger
+  file under `/run/reolapse/` and a systemd path unit
+  (`reolapse-restart.path`, installed by `install.sh`/`upgrade.sh`) performs the
+  restart as root — see the [Security](Security) page. Without that unit the
+  button fails with a clear error instead of hanging. After the page reloads it
+  reports when capture came back up ("Capture restarted at …"), or warns if its
+  start time didn't change. Docker
   deployments don't have `systemctl` at all — the button detects this and
   tells you to run `docker compose restart` instead. The page waits for the
   web service to start answering again and then reloads itself, so there's
@@ -85,7 +117,9 @@ dropdown, radio, or text field.
 - **Comments are not preserved.** This editor round-trips the YAML as data,
   not text, so saving from the UI strips out `config.yaml`'s hand-written
   comments. A backup of the previous file is written to `config.yaml.bak`
-  before every save.
+  before every save. If you change `storage.root`, the save note reminds you to
+  re-run `upgrade.sh` on systemd installs — the service sandbox only allows the
+  storage path it was set up with.
 - **Config page access (optional passcode).** The **Config page access**
   section at the bottom of the page lets you set a single passcode that gates
   this page and its write/scan endpoints — video browsing stays open. Setting

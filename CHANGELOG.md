@@ -6,6 +6,107 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-07
+
+New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.
+
+### Upgrading from 0.6.x
+- Python 3.10 or newer is required (rules out Ubuntu 20.04 and Debian 11 system Python).
+- **systemd: run `upgrade.sh` twice.** The first run still uses the old script. (`curl … | bash` needs one run, and so do later upgrades.)
+  1. `cd /opt/reolapse` (or your install directory).
+  2. `bash upgrade.sh`: updates the code. The services still run as your user.
+  3. `bash upgrade.sh` again: creates the `reolapse` user, fixes file ownership and rewrites the units. A third run changes nothing.
+- **Docker with your own compose file:** set the `web` service's command to `gunicorn -c webapp/gunicorn.conf.py`. Otherwise it keeps running Flask's development server.
+- Change `storage.root` later? Re-run `upgrade.sh` so the sandbox allows the new path.
+- The first nightly build makes video thumbnails and hover previews for existing videos: about 30 minutes per 300 videos on 2 cores.
+- To downgrade to 0.6.x, hand the files back first: `sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env`
+
+### Added
+
+#### Home page (new landing page)
+- Attention banner when a camera is offline, today has a capture gap, the last build failed or the disk is nearly full. The thresholds are settings.
+- Tiles: cameras online, frames captured today, disk, builds this week.
+- A card per camera: latest frame, status, 14-day capture strip.
+- Latest builds, Build nights (last 7 nightly builds: duration and result), forecast and storage.
+- Refreshes every minute. Public, with no Rebuild or Delete.
+
+#### Videos gallery (replaces Daily, Yearly and Events)
+- Filter by type, camera, tag, month or year. Paged.
+- Each card shows a thumbnail, length, size, and an event clip's tag and time.
+- Hover a card to scrub through the video.
+- Player: speed, Download, Rebuild, Delete, previous and next across pages, keyboard shortcuts.
+- Filters and the open video are in the URL, so Back and shared links work.
+- Videos built from now on show the clock time and storm, wind and snow spans while playing.
+
+#### Home Assistant over MQTT (read-only, off by default)
+- Per camera: last capture, capture problems, misses today, latest frame.
+- Burst state, active conditions, build status, disk and runway, next forecast event, update status.
+- Runs in the capture service. TLS always verifies the broker's certificate. See the Home Assistant wiki page.
+
+#### Builds
+- Missed daily videos (a build killed for lack of memory, a full disk) are retried at night: up to 3 tries per day, 1 day per night.
+- A missed day past daily-video retention only gets its yearly frames archived, then its snapshots are pruned.
+- Video thumbnails and hover previews for every video. Existing videos get them on the first night.
+- Hover-preview detail: `fast` (default) or `exact`. Config has "Redo previews now" and "Redo tonight".
+
+#### Forecast
+- Wind is its own event (`wind`). `storm` now means thunder.
+- A "Records" chip says what a forecast event would trigger and on which cameras.
+
+#### New settings
+
+| Setting | Default | Applies |
+| --- | --- | --- |
+| `webapp.workers`, `webapp.threads` | 2, 8 | web restart |
+| `webapp.session_hours` | 12 | new logins |
+| `webapp.login_max_failures`, `webapp.login_window_seconds` | 10, 300 | now |
+| `webapp.attention_offline_intervals` | 3 | now |
+| `webapp.attention_gap_minutes` | 30 | now |
+| `webapp.attention_disk_pct`, `webapp.attention_disk_warn_pct` | 90, 80 | now |
+| `events.wind_gust_kmh` | 60 | now |
+| `daily_video.retry_attempts`, `daily_video.retry_per_night` | 3, 1 | next build |
+| `storage.sprite_detail` | `fast` | next build |
+| `storage.build_history_days` | 90 | next build |
+| `storage.build_lock_wait_minutes` | 360 | next build |
+| `storage.stale_build_cleanup_hours` | 24 | next build |
+| `mqtt.*` | off | now |
+
+### Changed
+- The web app runs under Gunicorn (2 workers × 8 threads) instead of Flask's development server.
+- Config changes apply without a restart: web workers and capture reload `config.yaml`. Still restart-only: `storage.root`, and the web host, port, workers and threads.
+- Logins survive a restart (sessions are in SQLite).
+- The Config page shows when each setting applies and what a save did.
+- New UI: one header nav, in-page dialogs, and Cameras is now Capture health.
+- Videos no longer autoplay.
+- Forecast labels: "Thunderstorms" with the chance of rain, "Windy" with the peak gust.
+- The 14-day availability report caches past days (it took 5–6 s).
+- `events.storm_gust_kmh` still works. Opening the Config page renames it to `wind_gust_kmh`.
+
+### Fixed
+- Two builds could run at once. Now only one runs; the rest wait.
+- A killed build left its working files behind (4.5 GB on one install). They are now cleaned up.
+- Deleting a daily video kept its snapshots forever.
+- `started_at` in the build status showed the last heartbeat.
+- The build-failure dialog's log hint now names all three units.
+
+### Security
+- The services run as a no-login `reolapse` user in a systemd sandbox. Before, they ran as the installing user, often with passwordless sudo.
+- Restart services no longer needs a sudoers rule; a root-owned path unit does the restart.
+- API responses no longer contain exception text or server paths.
+- Camera passwords no longer leak: Identify's error response, the capture log (URL-encoded passwords) and the PTZ check log.
+- The logs no longer show your ZIP or latitude/longitude.
+- PyYAML 6.0.4 or newer: fixes a merge-key DoS reachable from the Config page.
+- Container images are signed with cosign and carry provenance and SBOM attestations. A release image is never overwritten.
+- CI pins every action and scanner, adds CodeQL and Hadolint, and tests on Python 3.10 and 3.12.
+
+### API
+- `GET /api/videos`: filters and paging (`type`, `camera`, `tag`, `when`, `page`, `per`). Without them it returns the full list as before. Adds `duration_s`, `built_at` and thumbnail URLs.
+- `GET /api/builds`: build history, including `nights`.
+- `GET /api/availability`: `latest` per camera and the `attention` thresholds.
+- `GET /api/forecast`: `next_season` and `schedule`.
+- `GET /api/cameras/<camera>/latest.jpg` (`?w=480` for a small copy).
+- New dependencies: `gunicorn`, `paho-mqtt`.
+
 ## [0.6.0] - 2026-11-15
 
 ### Fixed

@@ -38,6 +38,8 @@ _SKY = {}
 
 # Network lookups that never change for a given location (e.g. which NWS station
 # is nearest), so we don't re-resolve them on every poll.
+# Per process, on purpose (each Gunicorn web worker has its own): correctness
+# doesn't depend on sharing; the cost is one lookup per process.
 _NET_CACHE = {}
 
 
@@ -60,6 +62,9 @@ NWS_TAG_MAP = [
     ("thunderstorm", "storm"),
     ("hurricane", "storm"),
     ("tropical storm", "storm"),
+    ("extreme wind", "wind"),
+    ("high wind", "wind"),
+    ("wind advisory", "wind"),
     ("blizzard", "snow"),
     ("winter storm", "snow"),
     ("winter weather", "snow"),
@@ -73,7 +78,7 @@ NWS_TAG_MAP = [
 # means one is actually happening at the nearest ASOS site.
 NWS_OBSERVED_MAP = [
     ("thunderstorm", "storm"),
-    ("squall", "storm"),
+    ("squall", "wind"),
     ("funnel", "storm"),
     ("snow", "snow"),
     ("sleet", "snow"),
@@ -101,7 +106,8 @@ WMO_TAGS = {
 # CAPE is convective *potential*, not occurrence — it can sit above 2000 J/kg
 # under a clear sky — so it only counts alongside actual falling precipitation.
 STORM_CAPE_MIN = 800.0       # J/kg, with precipitation: convective rain
-STORM_GUST_MIN = 60.0        # km/h, on its own: squall / downburst
+STORM_GUST_MIN = 60.0        # legacy name for WIND_GUST_MIN, kept for importers
+WIND_GUST_MIN = 60.0         # km/h: gusts this strong tag `wind` (own event, not `storm`)
 STORM_PRECIP_MIN = 0.1       # mm in the reporting interval = "actually raining"
 
 # cm in the reporting interval — deliberately the same "mm/cm in the interval"
@@ -110,6 +116,48 @@ STORM_PRECIP_MIN = 0.1       # mm in the reporting interval = "actually raining"
 # behaviour-compatible with the code-only rule below; raising it makes live
 # snow tagging less sensitive.
 SNOW_CM_MIN = 0.0
+
+
+def wind_gust_min(events_cfg) -> float:
+    """The wind-gust threshold: `wind_gust_kmh`, else the legacy
+    `storm_gust_kmh` (gusts used to tag `storm`), else WIND_GUST_MIN. The new
+    key wins when both are set. One function so live tagging, the forecast
+    and the tests all read it the same way."""
+    events_cfg = events_cfg or {}
+    legacy = _num(events_cfg.get("storm_gust_kmh"), WIND_GUST_MIN)
+    return _num(events_cfg.get("wind_gust_kmh"), legacy)
+
+
+_EFFECTIVE_KEYS = {
+    "burst_tags": ("events", "burst_tags"),
+    "video_tags": ("events_video", "tags"),
+}
+
+
+def effective_tags(cfg, key) -> list:
+    """The configured tag list for `key` ("burst_tags" = events.burst_tags,
+    "video_tags" = events_video.tags), with the pre-split upgrade rule applied.
+
+    Before `wind` existed, gusts tagged `storm`, so a storm in these lists
+    also recorded windy days. A config that still has the legacy
+    `events.storm_gust_kmh` key, has no `events.wind_gust_kmh`, and does not
+    mention `wind` in either list is a pre-split config: wherever `storm` is
+    listed, `wind` counts as listed too. The Config page rewrites the lists
+    (and renames the key) on its first save, after which the config is
+    explicit and this rule never applies again."""
+    cfg = cfg or {}
+    section, name = _EFFECTIVE_KEYS[key]
+    tags = list((cfg.get(section) or {}).get(name) or [])
+    ev = cfg.get("events") or {}
+    mentions_wind = any("wind" in list((cfg.get(sec) or {}).get(nm) or [])
+                        for sec, nm in _EFFECTIVE_KEYS.values())
+    # A key set to null (`storm_gust_kmh:` with no value) counts as absent,
+    # exactly as model.js isPreSplit reads it.
+    pre_split = (ev.get("storm_gust_kmh") is not None and ev.get("wind_gust_kmh") is None
+                 and not mentions_wind)
+    if pre_split and "storm" in tags and "wind" not in tags:
+        tags.append("wind")
+    return tags
 
 
 def _skyfield(cache_dir):
@@ -187,6 +235,28 @@ def season_for_date(date, cache_dir, lat=None):
             break
         current = kind
     return names[current]
+
+
+# Equinoxes and solstices by almanac.seasons() event code.
+SEASON_EVENT_KINDS = {0: "equinox", 1: "solstice", 2: "equinox", 3: "solstice"}
+
+
+def next_season_boundary(today, cache_dir, lat=None):
+    """The next equinox or solstice on or after `today` (a local date), named for
+    the season it starts in the hemisphere `lat` is in (north when unknown):
+    {"date", "name", "kind", "days_away"}, or None if none can be found.
+    Display only; it is not a recording tag."""
+    bounds = (_season_boundaries(today.year, cache_dir)
+              + _season_boundaries(today.year + 1, cache_dir))
+    names = SOUTHERN_SEASON_NAMES if (lat is not None and lat < 0) else NORTHERN_SEASON_NAMES
+    for boundary_date, code in sorted((_local_date(t), code) for code, t in bounds):
+        if boundary_date >= today:
+            kind = SEASON_EVENT_KINDS[code]
+            return {"date": boundary_date.isoformat(),
+                    "name": f"{names[code].capitalize()} {kind}",
+                    "kind": kind,
+                    "days_away": (boundary_date - today).days}
+    return None
 
 
 def sunrise_sunset(date, lat, lon, cache_dir, tz=None):
@@ -304,7 +374,7 @@ def open_meteo_tags(lat, lon, timeout=10, cfg=None) -> dict:
     """
     cfg = cfg or {}
     cape_min = _num(cfg.get("storm_cape_min"), STORM_CAPE_MIN)
-    gust_min = _num(cfg.get("storm_gust_kmh"), STORM_GUST_MIN)
+    gust_min = wind_gust_min(cfg)
     precip_min = _num(cfg.get("storm_precip_mm"), STORM_PRECIP_MIN)
     snow_min = _num(cfg.get("snow_cm_min"), SNOW_CM_MIN)
 
@@ -335,9 +405,10 @@ def open_meteo_tags(lat, lon, timeout=10, cfg=None) -> dict:
     if precip >= precip_min and cape >= cape_min:
         tags.setdefault("storm", f"Open-Meteo convective: {precip} mm precip, "
                                  f"CAPE {cape:.0f} J/kg")
-    # A squall line's gust front is worth capturing whether or not it's raining.
+    # A strong gust front is worth capturing whether or not it's raining. It is
+    # its own `wind` event now, not a storm: windy days make good cloud clips.
     if gusts >= gust_min:
-        tags.setdefault("storm", f"Open-Meteo wind gusts {gusts:.0f} km/h")
+        tags.setdefault("wind", f"Open-Meteo wind gusts {gusts:.0f} km/h")
 
     # snow tag fires iff (a WMO snow code OR any measurable snowfall) AND the
     # snowfall rate clears snow_cm_min. `snowfall` absent from the response
@@ -434,8 +505,19 @@ def resolve_location(cfg) -> tuple:
         resp.raise_for_status()
         place = resp.json()["places"][0]
         _ZIP_CACHE[zip_code] = (float(place["latitude"]), float(place["longitude"]))
-        log.info("resolved ZIP %s -> %.4f, %.4f", zip_code, *_ZIP_CACHE[zip_code])
+        log.info("resolved events.zip to a location")
     return _ZIP_CACHE[zip_code]
+
+
+def _err_summary(exc):
+    """What a log line may say about a failed lookup. A requests error's text
+    carries the request URL, and these URLs hold the home location (ZIP,
+    lat/lon), so it is reduced to the class name (+ HTTP status). Our own
+    errors (RuntimeError etc.) carry no location and keep their message."""
+    if isinstance(exc, requests.RequestException):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return f"{type(exc).__name__} {status}" if status else type(exc).__name__
+    return str(exc)
 
 
 _TZ_CACHE = {}
@@ -490,12 +572,12 @@ def detect_timezone(cfg):
         tzname = resp.json().get("timezone")
     except Exception as exc:
         log.warning("timezone auto-detect failed (%s) — using the host timezone; "
-                    "set capture.timezone to be sure", exc)
+                    "set capture.timezone to be sure", _err_summary(exc))
         return None
 
     if tzname:
         _TZ_CACHE[key] = tzname
-        log.info("auto-detected timezone %s for %.3f, %.3f", tzname, lat, lon)
+        log.info("auto-detected timezone %s for the configured location", tzname)
         if cache_file is not None:
             try:
                 cache_file.parent.mkdir(parents=True, exist_ok=True)
@@ -529,7 +611,7 @@ def poll_sources(events_cfg, cache_dir=None) -> dict:
         except Exception as exc:
             if weather_on:
                 log.warning("weather_enabled but location unresolved, "
-                            "skipping storm/snow tagging: %s", exc)
+                            "skipping storm/snow tagging: %s", _err_summary(exc))
             # lunar/season tagging proceed without lat/lon regardless
 
     sources = []
@@ -554,7 +636,7 @@ def poll_sources(events_cfg, cache_dir=None) -> dict:
             # NWS observations are US-only; a non-US location 404s every poll,
             # which is expected rather than a fault worth shouting about.
             level = log.debug if name == "nws-observed" else log.warning
-            level("event source %s failed: %s", name, exc)
+            level("event source %s failed: %s", name, _err_summary(exc))
             results[name] = {"tags": {}, "ok": False}
     return results
 

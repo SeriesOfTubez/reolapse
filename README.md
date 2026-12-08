@@ -12,7 +12,11 @@
 <p align="center">
   <a href="https://github.com/SeriesOfTubez/reolapse/actions/workflows/security.yml"><img src="https://github.com/SeriesOfTubez/reolapse/actions/workflows/security.yml/badge.svg" alt="Security scan"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/python-3.9%2B-blue" alt="Python 3.9+">
+  <img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+">
+</p>
+
+<p align="center">
+  <a href="https://ko-fi.com/I2I71IYQM"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support ReoLapse on Ko-fi"></a>
 </p>
 
 ReoLapse polls a snapshot from each camera on an interval, builds a
@@ -58,7 +62,7 @@ through a bundled single-page web app.
 - **Season tagging.** Every frame and video is tagged with its astronomical
   season (spring/summer/fall/winter), hemisphere-aware — useful for filtering
   once a search UI exists, and it's what "changing seasons" is about anyway.
-- **Frame & video tagging.** Active conditions (`storm`, `snow`, `rain`,
+- **Frame & video tagging.** Active conditions (`storm`, `wind`, `snow`, `rain`,
   `full-moon`, `blue-moon`, `harvest-moon`, `blood-moon`, `lunar-eclipse`,
   the season) are logged and embedded in each JPEG's comment and each video's
   metadata, so the data stays self-describing and searchable later.
@@ -70,8 +74,12 @@ through a bundled single-page web app.
   playback-speed controls and downloads. Range requests supported for seeking.
   Daily/event videos are grouped into a collapsible year/month tree once
   there are enough of them to need one.
-- **Accent color.** Pick from six preset colors (`webapp.accent_color`) —
-  amber (default), green, blue, red, purple, yellow.
+- **Accent color.** Pick from nine preset colors (`webapp.accent_color`) —
+  indigo (default), rose, tangerine, lime, teal, blue, violet, orchid, or a
+  neutral graphite. Each is at least 25° of hue from the status colors (red,
+  yellow, green, cyan), so an accent is not mistaken for a warning. The old
+  names still load as the nearest new color (amber and red → tangerine,
+  yellow → lime, green → teal, purple → violet).
 - **Config page.** Edit `config.yaml` from the browser — every setting except
   secrets, which stay read-only and env-var-only. Includes network discovery
   to find Reolink cameras/NVRs on your LAN. See
@@ -79,6 +87,9 @@ through a bundled single-page web app.
 - **Forecast dashboard.** A Forecast tab lists the next 10 days of expected
   storms, snow, and moon events with the forecasts' own confidence signals.
   See [Forecast tab](#forecast-tab-whats-coming).
+- **Home Assistant (optional).** Publishes camera, burst, build, disk and update
+  status to Home Assistant over MQTT, read-only. See the
+  [Home Assistant wiki page](https://github.com/SeriesOfTubez/reolapse/wiki/Home-Assistant).
 - **Storage dashboard.** A Storage tab shows per-camera and system-wide disk
   usage, growth rate, average build time, current retention settings, and a
   shortage/excess forecast — updated automatically after every nightly build.
@@ -160,7 +171,7 @@ frames are never pruned.
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.10+
 - ffmpeg on `PATH`
 - Reolink camera(s) and/or NVR reachable on your network
 - A CPU exposing the **x86-64-v2** instruction baseline (SSE4.1, SSE4.2,
@@ -207,8 +218,8 @@ Open <http://localhost:8080>. Three services start: `capture` (continuous),
 ## Install on a Linux VM (systemd)
 
 For a Debian/Ubuntu host, the easy installer clones into `/opt/reolapse`, sets
-up the virtualenv, installs and enables the systemd units, and starts the web
-UI:
+up the virtualenv, creates a dedicated no-login `reolapse` service user,
+installs and enables the sandboxed systemd units, and starts the web UI:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/install.sh | bash
@@ -220,15 +231,23 @@ not as root. It stops short of capturing — you still fill in `config.yaml`
 and `.env` before starting the capture service; the script prints the exact
 next steps.
 
-For manual install steps, retargeting the systemd units to your user/path,
-the optional Config-page Restart button, and env-var install options, see the
+The code stays owned by you; the services run as `reolapse` (own data folder,
+no shell, no sudo) inside a systemd sandbox, and you edit `config.yaml` and
+`.env` as yourself without sudo. The Config page's Restart button works
+without any sudo rule. Details: the wiki's Security page.
+
+For manual install steps, the service user and file ownership, the Restart
+button's systemd path unit, and env-var install options, see the
 [Installation](https://github.com/SeriesOfTubez/reolapse/wiki/Installation)
 wiki page.
 
 ## Upgrading
 
-Upgrades only touch code — `config.yaml`, `.env`, and `data/` are never
-touched.
+Upgrades only touch code — the contents of `config.yaml`, `.env`, and `data/`
+are never touched. The first upgrade from an older install also migrates it to
+the dedicated `reolapse` service user (it prints every ownership and unit change
+it makes, and a second run changes nothing). If you change `storage.root`
+later, re-run the upgrade so the sandbox allows the new path.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/upgrade.sh | bash
@@ -298,6 +317,7 @@ python build_timelapse.py daily                       # yesterday, all cameras
 python build_timelapse.py daily --date 2026-07-04 --camera front-yard
 python build_timelapse.py yearly --year 2026
 python build_timelapse.py events --date 2026-07-15    # rebuild event clips
+python build_timelapse.py thumbs                      # poster + hover thumbnails for videos that lack them
 
 python capture.py --loop        # continuous capture (service/container does this)
 python webapp/app.py            # serve the web UI
@@ -306,8 +326,10 @@ python webapp/app.py            # serve the web UI
 ## Weather tagging & storm bursts
 
 With a location set, ReoLapse polls NWS + Open-Meteo and tags
-`storm`/`snow`/`rain` conditions, triggering faster burst capture and a
-per-event clip. Storm detection corroborates five independent signals rather
+`storm`/`wind`/`snow`/`rain` conditions, triggering faster burst capture and a
+per-event clip. Gusty days are their own `wind` event (separate from `storm`,
+with its own sensitivity slider), because windy days make good cloud
+timelapses. Storm detection corroborates five independent signals rather
 than trusting a single weather code, since thunderstorm conditions are
 otherwise under-reported — a real deployment logged zero storm tags over 19
 days of repeated storms before this. See the
@@ -328,7 +350,7 @@ wiki page for eclipse visibility rules and requirements.
 
 ## Forecast tab (what's coming)
 
-The **Forecast** tab looks 10 days ahead at storms, snow, and moon events
+The **Forecast** tab looks 10 days ahead at storms, wind, snow, and moon events
 using the same detection thresholds as live capture, without a made-up
 confidence score — just what the forecasts actually say and whether the two
 sources agree. See the

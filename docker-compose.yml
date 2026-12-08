@@ -44,7 +44,7 @@ services:
   web:
     build: .
     image: ghcr.io/seriesoftubez/reolapse:${REOLAPSE_TAG:-latest}
-    command: python webapp/app.py
+    command: gunicorn -c webapp/gunicorn.conf.py
     env_file: .env
     ports:
       - "8080:8080"

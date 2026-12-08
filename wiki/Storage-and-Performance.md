@@ -94,6 +94,52 @@ Note also that the percentage is computed the way `df` reports `Use%` —
 figure, so `used / total` would read ~95% on a filesystem an unprivileged
 writer could no longer write to at all.
 
+### Thumbnails
+
+Every video has two small images beside it, `<name>.jpg` (a poster, 640 px wide) and
+`<name>.sprite.jpg` (12 frames in a row, for the hover preview in the Videos gallery), and
+daily and event videos built since the gallery arrived also have `<name>.frames.json` (the
+clock time of each frame, for the player's clock readout and event spans). They are small
+(tens of KB) and are deleted with the video by every path, by retention too.
+
+The nightly daily build makes any poster or sprite that is missing, so an upgraded install
+fills in its old videos on the first night. To do it by hand (it waits for a running build
+like any other, and skips videos that already have them):
+
+```bash
+python build_timelapse.py thumbs                  # every camera
+python build_timelapse.py thumbs --camera front-yard
+```
+
+`.frames.json` is not made for old videos: the frames it describes are usually gone.
+
+#### Hover-preview detail and redo
+
+`storage.sprite_detail` (Config > Storage & retention > "Hover-preview detail") decides how the
+12-frame hover strip is read:
+
+| Value | What it does | Measured cost (2-core host) |
+|---|---|---|
+| `fast` (default) | reads only keyframes; a clip with fewer than 6 keyframes is decoded in full | about 4 s for a 250 s, 896 MB daily; about 30 min to make the previews of 311 videos |
+| `exact` | decodes every frame | about 2 min for that daily; a full redo can take hours |
+
+Posters are the same either way. The setting applies to videos built from now on. To remake
+the previews of videos that already exist with the current setting (the old preview stays until
+its replacement is made, and a failure keeps it). A redo also makes the poster of any video that
+has none, so the cards have pictures too; existing posters are kept:
+
+```bash
+python build_timelapse.py thumbs --redo                  # every camera
+python build_timelapse.py thumbs --redo --camera front-yard
+```
+
+The Config page has the same as two buttons: **Redo previews now** (starts it like a manual
+build, so it waits for nothing and is refused while another build runs) and **Redo tonight**
+(queues a `sprite_redo.request` file in the storage root; the nightly daily build runs the
+redo after its normal backfill and deletes the file only when the redo has run to the end).
+**Cancel** removes a queued request. A redo shows in the header build indicator ("12 of 311 ·
+front-yard") and is not recorded in the build history.
+
 ### Deleting a video by hand
 
 A **delete** button sits next to **download** in the player, for clearing out
@@ -113,12 +159,31 @@ real rule rather than a generic warning:
 
 Deleting an event clip also drops its `events.jsonl` index entry immediately,
 rather than waiting for the next nightly build to notice the file is gone.
-Deleting any video does **not** free the snapshot frames it was built from —
-those are governed by their own retention (`storage.keep_snapshots_days`),
-independent of what videos exist.
+Deleting a daily video while its snapshot frames are still on disk marks that
+day's frames folder (`.video-deleted`), so the nightly retry won't rebuild it
+and the frames are pruned on their normal schedule (`storage.keep_snapshots_days`).
 
 This is a write/delete action, so it's gated by the Config-page passcode when
 one is set — see [Security](Security).
+
+### Missed daily videos
+
+A camera-day can end up with frames but no daily video: the nightly build was
+killed (out of memory) or the disk was full. Snapshot pruning never deletes
+frames whose video doesn't exist, so the nightly maintenance retries them:
+
+- Only days before yesterday, oldest first.
+- At most `daily_video.retry_per_night` days per night (default 1) and
+  `daily_video.retry_attempts` tries per day (default 3). A try counts even if
+  the build is killed.
+- A failed retry shows as a "Build failed" card in Videos. After the last try,
+  capture's log says "gave up after N retries; rebuild it from the Capture
+  health tab".
+- A day older than `daily_video.retention_days` isn't rebuilt (retention would
+  delete the video). Its yearly frames are archived, then its snapshots are
+  pruned.
+
+Attempts are kept in `daily_retries.json` in the storage root.
 
 ## Performance
 
@@ -190,7 +255,7 @@ minutes**, varying with frame count and scene complexity. Within a single
 camera, `libx264` threads across whatever cores are available (diminishing
 returns past ~8 threads) — but only once the encode actually fits in RAM.
 
-The Storage tab tracks your **own** build times (an "avg build time" card,
-averaged over the last 60 nightly builds) — that's the number to trust for
+The Storage tab tracks your **own** build times (an "avg build time" figure in
+its footnote, averaged over the last 60 nightly builds) — that's the number to trust for
 your hardware and camera count, not the reference figures above. Reports from
 other hardware are welcome.
