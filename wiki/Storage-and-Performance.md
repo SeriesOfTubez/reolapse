@@ -3,7 +3,7 @@
 ## Storage estimates
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/assets/screenshot-storage.png" width="820" alt="ReoLapse Storage tab: stat cards for disk used, snapshots, daily and yearly video sizes and average build time; a storage runway forecast banner; and a per-camera usage table">
+  <img src="https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/assets/screenshot-storage.png" width="820" alt="ReoLapse Storage page: a runway forecast, stat cards for disk used, snapshots, daily videos and yearly archive frames, and a per-camera usage table">
 </p>
 
 The **Storage** tab in the web UI shows live per-camera and system-wide usage
@@ -142,7 +142,7 @@ front-yard") and is not recorded in the build history.
 
 ### Deleting a video by hand
 
-A **delete** button sits next to **download** in the player, for clearing out
+The player has a **Delete** button, for clearing out
 a junk video (camera glare, a false storm trigger) the moment you spot it
 instead of waiting on retention settings to catch it. What deleting each
 video type actually costs differs, and the confirmation dialog states the

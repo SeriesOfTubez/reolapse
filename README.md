@@ -23,7 +23,7 @@ ReoLapse polls a snapshot from each camera on an interval, builds a
 deflickered **daily** video per camera, archives frames into an ever-growing
 **yearly** "changing seasons" video, and — when severe weather rolls in —
 captures faster and cuts a dedicated **event** clip. Everything is browsable
-through a bundled single-page web app.
+through a bundled web app.
 
 <p align="center">
   <img src="assets/sunrise-timelapse.gif" width="480" alt="Reolink camera timelapse of a sunrise — night with streetlights giving way to dawn and early-morning light">
@@ -37,6 +37,16 @@ through a bundled single-page web app.
 > expose it to the internet), and this project was built with AI assistance (see
 > [AI-assisted development](#ai-assisted-development) for what that means and
 > what's checked before anything ships).
+
+<p align="center">
+  <img src="assets/screenshot-home.png" width="820" alt="ReoLapse Home page: tiles for cameras online, frames captured today, disk and builds; a card per camera with its latest frame and 14-day capture strip; latest builds, upcoming weather and storage">
+  <br>
+  <em>The Home page. Camera imagery in these screenshots is blurred on purpose.</em>
+</p>
+
+<p align="center">
+  <img src="assets/screenshot-videos.png" width="820" alt="ReoLapse Videos gallery: filters for type, camera and tag above yearly, daily and event video cards with thumbnails, length and size">
+</p>
 
 ---
 
@@ -60,8 +70,8 @@ through a bundled single-page web app.
   it happens. Uses the same storm thresholds as live detection, and shows what
   the forecasts actually say rather than inventing a confidence score.
 - **Season tagging.** Every frame and video is tagged with its astronomical
-  season (spring/summer/fall/winter), hemisphere-aware — useful for filtering
-  once a search UI exists, and it's what "changing seasons" is about anyway.
+  season (spring/summer/fall/winter), hemisphere-aware — it's what
+  "changing seasons" is about anyway.
 - **Frame & video tagging.** Active conditions (`storm`, `wind`, `snow`, `rain`,
   `full-moon`, `blue-moon`, `harvest-moon`, `blood-moon`, `lunar-eclipse`,
   the season) are logged and embedded in each JPEG's comment and each video's
@@ -70,10 +80,14 @@ through a bundled single-page web app.
   camera's home position are quarantined so they don't jerk the timelapse.
 - **Direct or via NVR.** Talk to each camera directly, or pull every channel
   through one Reolink NVR with a single credential.
-- **Bundled web UI.** Browse Daily / Yearly / Event videos per camera, with
-  playback-speed controls and downloads. Range requests supported for seeking.
-  Daily/event videos are grouped into a collapsible year/month tree once
-  there are enough of them to need one.
+- **Home page.** Camera status and latest frames, recent builds, upcoming
+  weather and storage, with an attention banner when a camera is offline,
+  there's a capture gap, a build failed or the disk is nearly full.
+- **Videos gallery.** Filter by type, camera, tag, month or year, hover a card
+  to scrub through it, and play with speed controls, keyboard shortcuts and
+  downloads. Filters and the open video are in the URL, so links work.
+- **Capture health.** Per camera and day: frames captured against scheduled,
+  where the gaps fell and why, with the option to rebuild a day.
 - **Accent color.** Pick from nine preset colors (`webapp.accent_color`) —
   indigo (default), rose, tangerine, lime, teal, blue, violet, orchid, or a
   neutral graphite. Each is at least 25° of hue from the status colors (red,
@@ -84,9 +98,6 @@ through a bundled single-page web app.
   secrets, which stay read-only and env-var-only. Includes network discovery
   to find Reolink cameras/NVRs on your LAN. See
   [Config page & network discovery](#config-page--network-discovery).
-- **Forecast dashboard.** A Forecast tab lists the next 10 days of expected
-  storms, snow, and moon events with the forecasts' own confidence signals.
-  See [Forecast tab](#forecast-tab-whats-coming).
 - **Home Assistant (optional).** Publishes camera, burst, build, disk and update
   status to Home Assistant over MQTT, read-only. See the
   [Home Assistant wiki page](https://github.com/SeriesOfTubez/reolapse/wiki/Home-Assistant).
@@ -136,12 +147,12 @@ Reported working by users:
 > capture a second lens (e.g. a dual-lens unit's wide + tele), address that
 > camera directly and add each lens as its own `channel`.
 
-> **Home Hub / Home Hub Pro (untested):** the Home Hub exposes the same CGI
-> API and presents its cameras as channels behind the hub's IP, so in
-> principle it should work exactly like an NVR — set `host` to the hub and a
-> `channel` per camera. This is inferred from Reolink's API and the official
-> Home Assistant integration (which fully supports the hubs); it hasn't been
-> tested with ReoLapse yet, so reports are very welcome. **Caveat for battery
+> **Home Hub / Home Hub Pro (partly confirmed):** the Home Hub exposes the same
+> CGI API and presents its cameras as channels behind the hub's IP, so it
+> should work like an NVR — set `host` to the hub and a `channel` per camera.
+> A user has confirmed that the `Snap` request returns a picture from a hub,
+> but nobody has reported a full ReoLapse run yet, so reports are very welcome.
+> **Caveat for battery
 > cameras:** requesting a snapshot wakes a sleeping battery camera for
 > 10–30s, so ReoLapse's interval polling would keep it awake and drain the
 > battery fast. Only practical with **continuously-powered** cameras behind
@@ -201,7 +212,7 @@ docker compose pull && docker compose up -d   # runs the latest release image
 
 This pulls a pre-built multi-arch image (amd64 + arm64, so it works on a
 Raspberry Pi) from `ghcr.io/seriesoftubez/reolapse`. `REOLAPSE_TAG` selects
-which: `latest` (newest release, default), a pinned version like `0.2.0`, or
+which: `latest` (newest release, default), a pinned version like `0.7.0`, or
 `edge` (latest development code from `main`) — e.g.
 `REOLAPSE_TAG=edge docker compose pull && docker compose up -d`. Or **build
 from source** instead, handy for local changes or unreleased code:
@@ -269,13 +280,13 @@ wiki page for every field explained.
 
 ## Config page & network discovery
 
-The **Config** tab edits `config.yaml` from the browser — every setting
+The **Config** page edits `config.yaml` from the browser — every setting
 except secrets, which stay read-only and env-var-only. Passwords are always
 shown as a `${VAR}` dropdown, never a real value. It also includes network
 discovery to find Reolink cameras/NVRs on your LAN.
 
 <p align="center">
-  <img src="assets/screenshot-config.png" width="820" alt="ReoLapse Config page: editing a camera in the browser — name, host, channel, username, a password field that's a dropdown of .env variable references, and HTTPS / verify-SSL toggles, with Save config and Restart services buttons">
+  <img src="assets/screenshot-config.png" width="820" alt="ReoLapse Config page, Cameras section: name, host, channel, username, a password dropdown of .env variable references, and HTTPS / verify-SSL toggles, with Save and Restart services buttons">
 </p>
 
 What's preserved on save, the Restart-services button, the optional passcode,
@@ -286,7 +297,7 @@ wiki page.
 ## Storage estimates
 
 <p align="center">
-  <img src="assets/screenshot-storage.png" width="820" alt="ReoLapse Storage tab: stat cards for disk used, snapshots, daily and yearly video sizes and average build time; a storage runway forecast banner; and a per-camera usage table">
+  <img src="assets/screenshot-storage.png" width="820" alt="ReoLapse Storage page: a runway forecast, stat cards for disk used, snapshots, daily videos and yearly archive frames, and a per-camera usage table">
 </p>
 
 Raw snapshots are a bounded rolling window, but daily/yearly/event videos
@@ -295,7 +306,7 @@ default to being kept forever — a reference 3-camera deployment grows about
 and a shortage/headroom forecast. Full sizing numbers and the retention math
 are on the
 [Storage & Performance](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#storage-estimates)
-wiki page. Spot a junk video? A **delete** button next to **download** in the
+wiki page. Spot a junk video? The **Delete** button in the
 player removes it from disk — see
 [Deleting a video by hand](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#deleting-a-video-by-hand)
 for what's regenerable and what isn't.
@@ -405,7 +416,11 @@ judge for yourself rather than take it on faith:
   [Gitleaks](https://github.com/gitleaks/gitleaks) for committed secrets,
   [Semgrep](https://semgrep.dev/) for static analysis, and
   [Trivy](https://trivy.dev/) for dependency vulnerabilities, container image
-  CVEs, and Dockerfile/IaC misconfiguration.
+  CVEs, and Dockerfile/IaC misconfiguration, plus
+  [CodeQL](https://codeql.github.com/) code scanning and
+  [Hadolint](https://github.com/hadolint/hadolint) for the Dockerfile.
+- Release container images are signed with cosign and carry provenance and
+  SBOM attestations.
 - Those scans have already changed real decisions in this repo — e.g. the
   Docker base image is Alpine instead of Debian-slim specifically because
   Trivy found hundreds of unfixed CVEs in the latter.
