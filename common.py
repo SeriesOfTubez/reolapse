@@ -1093,3 +1093,29 @@ def newest_frame(cfg, camera):
         _NEWEST_FRAME_CACHE.clear()
     _NEWEST_FRAME_CACHE[key] = best
     return best
+
+
+def last_conditions_entry(root):
+    """The newest valid line of the newest conditions log under `root`, or None.
+
+    capture only appends when the tag set (or a tag's camera scope) changes, so
+    the current state is the last valid line of the newest file. Unparseable
+    lines (an interrupted append) are skipped."""
+    d = Path(root) / "conditions"
+    try:
+        files = sorted(d.glob("*.jsonl"), key=lambda p: p.name, reverse=True)
+    except OSError:
+        return None
+    for f in files:
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("tags"), list):
+                return entry
+    return None

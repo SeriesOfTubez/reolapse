@@ -158,6 +158,23 @@ known tags for `events.stale_grace_minutes` (default: three polls) instead of
 reading the outage as *all clear*. Without this, one timed-out request in the
 middle of a storm ends the burst early and truncates the event clip.
 
+## Manual events (Record now)
+
+Something interesting the weather feeds can't see? Home's **Record now** panel starts a
+manual event for one camera or all of them, for a length you choose. Capture notices within
+about 5 seconds and runs at the Burst interval until it ends (or you press Stop). It works with
+weather, lunar and season tagging all off.
+
+- It uses the fixed tag `manual`, written to the conditions log with the cameras it covers, so
+  a clip is built per camera and an event for one camera does not make a clip of the others.
+  The clip is `<date>_manual.mp4`; events closer together than the merge gap become one clip.
+- Cameras with **Events** turned off are not affected, as for weather events.
+- Its frames are left out of that day's daily video like any event's. `control.manual_event_clip: false`
+  stops the clips and puts the frames back in the daily video.
+- Lengths are capped at `control.manual_event_max_minutes` (default 240), with at most
+  `control.manual_event_max_active` events at once. Starting or stopping needs the Config-page
+  passcode when one is set. Home Assistant can do the same over [MQTT](Home-Assistant#commands-optional) if you turn commands on.
+
 ## The conditions log is the only record
 
 Event clips are reconstructed from `data/conditions/<date>.jsonl` — not from

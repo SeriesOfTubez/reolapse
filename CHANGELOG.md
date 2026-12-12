@@ -6,6 +6,12 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **Record now.** Home has a Record now panel: pick a camera (or all), a length (5 to 120 minutes or your own number) and an optional note, and capture runs at the Burst interval until it ends. Each event gets its own `manual` clip, and its frames stay out of that day's daily video like any other event. Cameras with Events turned off are not affected. Needs the Config-page passcode when one is set.
+- **Pause a camera.** Capture health has a Pause / Resume toggle per camera. A paused camera takes no frames, records no capture problems, and the paused time counts as neither missing frames nor downtime. It resumes by itself after `control.pause_max_hours` (default 24).
+- **Home Assistant commands (off by default).** With `mqtt.commands_enabled: true`, Home Assistant can start and stop manual events, pause or resume a camera and start today's build, through a pause switch per camera, Record, Stop and Build buttons, and a "Manual event active" sensor. Every command is validated and rate limited, retained messages are ignored, and the broker's logins and ACLs are the protection; see the Security wiki page.
+- New `control:` settings (default and longest event length, events at once, clip on/off, pause limit) on the Config page under Events.
+
 ## [0.7.0] - 2026-12-07
 
 New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.

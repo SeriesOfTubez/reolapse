@@ -5,6 +5,7 @@ Flask, no I/O, so capture can import it without pulling in the web stack.
 
 import re
 
+import control
 from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_RETRY_ATTEMPTS,
                     DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, WEBAPP_SETTINGS,
                     build_history_days_valid, build_lock_wait_minutes_valid,
@@ -50,6 +51,9 @@ MIN_INTERVAL_SECONDS = 10
 
 # Keep in sync with forecast.py's MAX_FORECAST_DAYS — Open-Meteo's ceiling.
 MAX_FORECAST_DAYS = 10
+
+# Keep in sync with mqtt_publisher.COMMAND_RATE_MAX.
+COMMAND_RATE_MAX = 600
 
 
 def validate_config(cfg):
@@ -238,6 +242,7 @@ def validate_config(cfg):
     if detail is not None and (not isinstance(detail, str) or detail not in SPRITE_DETAILS):
         problems.append("storage.sprite_detail must be one of: " + ", ".join(SPRITE_DETAILS))
     problems += validate_mqtt(cfg.get("mqtt"))
+    problems += control.validate_settings(cfg.get("control"))
 
     # Minimum poll interval — faster than this risks overloading the camera/NVR.
     for path, val in (("capture.interval_seconds", (cfg.get("capture") or {}).get("interval_seconds")),
@@ -258,7 +263,7 @@ def validate_mqtt(m):
     if not isinstance(m, dict):
         return ["mqtt must be a mapping"]
     problems = []
-    for key in ("enabled", "tls"):
+    for key in ("enabled", "tls", "commands_enabled"):
         if m.get(key) is not None and not isinstance(m.get(key), bool):
             problems.append(f"mqtt.{key} must be true or false")
     for key in ("host", "username", "tls_ca", "base_url", "client_id"):
@@ -286,6 +291,11 @@ def validate_mqtt(m):
     base = m.get("base_url")
     if base and not (isinstance(base, str) and re.match(r"^https?://\S+$", base.strip())):
         problems.append("mqtt.base_url must start with http:// or https://")
+    rate = m.get("command_rate_per_minute")
+    if rate is not None and (isinstance(rate, bool) or not isinstance(rate, int)
+                             or not 1 <= rate <= COMMAND_RATE_MAX):
+        problems.append("mqtt.command_rate_per_minute must be a whole number between "
+                        f"1 and {COMMAND_RATE_MAX}")
     interval = m.get("publish_interval_seconds")
     if interval is not None:
         if isinstance(interval, bool) or not isinstance(interval, (int, float)):

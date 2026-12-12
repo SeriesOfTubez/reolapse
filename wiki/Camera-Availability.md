@@ -91,6 +91,14 @@ This log only covers failures since the feature existed. Coverage percentages
 and gaps do not depend on it, so older days still report — just without a
 reason attached.
 
+## Pausing a camera
+
+Each camera on today's card has a **Pause** / **Resume** toggle (it needs the Config-page
+passcode when one is set). A paused camera takes no frames and records no capture problem.
+The paused time is not counted as expected, so it does not lower the percentage or show up as a gap.
+A pause lasts at most `control.pause_max_hours` (default 24, `0` = until you resume it). The same
+switch is available from Home Assistant when MQTT commands are on.
+
 ## Building or rebuilding a day
 
 The **Build** control in the page header takes a date and, optionally, a single

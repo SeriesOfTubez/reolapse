@@ -15,6 +15,7 @@ import json
 import logging
 import os
 
+import control
 from common import (camera_daylight_config, camera_interval_seconds, newest_frame,
                     probe_frame_count, read_capture_misses, snapshots_dir, videos_dir)
 
@@ -32,6 +33,8 @@ def expected_ticks(cfg, cam, date, tz=None, now=None, as_bounds=False):
     With as_bounds, returns (count, first_sec, last_sec) instead -- the
     seconds-of-day of the first and last scheduled tick, which find_gaps needs
     to see an outage that runs to the end of the day.
+
+    Ticks inside a paused span (control_log.jsonl) are not expected either.
 
     Each candidate tick is gated through capture.within_window, so a daylight-
     or night-limited camera is measured against its own schedule instead of the
@@ -61,11 +64,15 @@ def expected_ticks(cfg, cam, date, tz=None, now=None, as_bounds=False):
     if end <= start:
         return 0
 
+    # A paused interval is not "expected": the owner asked for no frames, so a
+    # paused day must not read as an outage.
+    paused = control.pause_spans(cfg, cam["name"], start, end, tz)
     ticks = []
     step = dt.timedelta(seconds=interval)
     tick = start
     while tick < end:
-        if capture.within_window(tick, cfg["capture"], daylight):
+        if (capture.within_window(tick, cfg["capture"], daylight)
+                and not any(lo <= tick < hi for lo, hi in paused)):
             ticks.append(tick)
         tick += step
     if not as_bounds:
@@ -132,6 +139,54 @@ def find_gaps(times, interval, start_sec=None, end_sec=None):
     return gaps
 
 
+def paused_second_ranges(cfg, cam, date, tz=None):
+    """Paused spans for `cam` on `date` as seconds-of-day ranges, matching the
+    HHMMSS frame names. A span that crosses midnight (a night folder runs noon
+    to noon) is split in two."""
+    start = dt.datetime.combine(date, dt.time.min)
+    end = start + dt.timedelta(days=1)
+    import capture
+    if capture.DaylightWindow(cfg, tz, cam).night:
+        start += NIGHT_DAY_SHIFT
+        end += NIGHT_DAY_SHIFT
+    out = []
+    for lo, hi in control.pause_spans(cfg, cam["name"], start, end, tz):
+        a = lo.hour * 3600 + lo.minute * 60 + lo.second
+        b = a + int((hi - lo).total_seconds())
+        if b > 86400:
+            out += [(a, 86400), (0, b - 86400)]
+        else:
+            out.append((a, b))
+    return out
+
+
+def subtract_ranges(gaps, ranges, interval):
+    """`gaps` with the seconds-of-day `ranges` cut out. A piece shorter than
+    the gap threshold is jitter, not a gap, so it is dropped."""
+    if not ranges:
+        return gaps
+    threshold = interval * GAP_FACTOR
+    out = []
+    for gap in gaps:
+        pieces = [(gap["start"], gap["end"])]
+        for lo, hi in ranges:
+            nxt = []
+            for a, b in pieces:
+                if hi <= a or lo >= b:
+                    nxt.append((a, b))
+                    continue
+                if lo > a:
+                    nxt.append((a, lo))
+                if hi < b:
+                    nxt.append((hi, b))
+            pieces = nxt
+        for a, b in pieces:
+            if b - a > threshold:
+                out.append({"start": a, "end": b,
+                            "missed": max(1, int(round((b - a) / interval)))})
+    return out
+
+
 def hourly_misses(gaps, interval):
     """Missing frames bucketed by the hour they should have landed in."""
     hours = [0] * 24
@@ -163,6 +218,7 @@ def camera_day_report(cfg, cam, date, tz=None, now=None, misses=None):
         times = frame_seconds(day_dir)
         captured = len(times)
         gaps = find_gaps(times, interval, first_sec, last_sec)
+        gaps = subtract_ranges(gaps, paused_second_ranges(cfg, cam, date, tz), interval)
         hours = hourly_misses(gaps, interval)
     elif video.exists():
         # Frames already pruned. The built video is the next best witness,
@@ -241,8 +297,16 @@ def fingerprint(cfg, cam, date):
     schedule = json.dumps(
         [camera_interval_seconds(cfg, cam), cfg.get("capture"),
          camera_daylight_config(cfg, cam), place], sort_keys=True, default=str)
+    # A pause that started or ended after the day closed changes its answer.
+    # Spans are clipped to a day either side so a pause still running does not
+    # change a long-closed day's fingerprint every second.
+    noon = int(dt.datetime.combine(date, dt.time(12)).replace(tzinfo=dt.timezone.utc).timestamp())
+    lo, hi = noon - 2 * 86400, noon + 2 * 86400
+    pauses = [[max(a, lo), min(b, hi)] for a, b in control.pause_epoch_spans(cfg, cam["name"])
+              if b > lo and a < hi]
     return {"dir": _stat_part(day_dir), "video": _stat_part(video),
-            "schedule": hashlib.sha256(schedule.encode("utf-8")).hexdigest()[:12]}
+            "schedule": hashlib.sha256(schedule.encode("utf-8")).hexdigest()[:12],
+            "paused": hashlib.sha256(json.dumps(pauses).encode("utf-8")).hexdigest()[:12]}
 
 
 def _read_cache(cfg):

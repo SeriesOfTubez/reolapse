@@ -104,6 +104,40 @@
 - The bundled Flask server is a dev-grade WSGI server — fine for a trusted
   LAN, not a hardened production server.
 
+## MQTT commands
+
+Off by default (`mqtt.commands_enabled: false`). Turning them on means anything that can
+publish to your broker on the command topics can:
+
+- start a manual recording (`reolapse/<node_id>/cmd/event`) or stop one (`cmd/event_stop`);
+- pause or resume a camera (`reolapse/<node_id>/<camera slug>/cmd/pause`);
+- start today's daily build (`cmd/build`).
+
+It cannot change `config.yaml`, read anything, or reach anything but those four topics:
+no wildcard is subscribed. Each message is validated (size, UTF-8, JSON shape, unknown
+keys, whole-number minutes, exact camera names), retained messages are ignored, and at
+most `mqtt.command_rate_per_minute` are handled per minute. Lengths are always capped at
+`control.manual_event_max_minutes`, and at most `control.manual_event_max_active` events
+run at once. That limits the damage, not who can ask: **the broker's own login and ACLs are
+the real protection.** Example Mosquitto ACL lines (user names are yours to choose):
+
+```
+# Home Assistant may send commands
+user homeassistant
+topic write reolapse/+/cmd/#
+topic write reolapse/+/+/cmd/#
+
+# ReoLapse may receive them, and publishes its own state
+user reolapse
+topic read reolapse/+/cmd/#
+topic read reolapse/+/+/cmd/#
+topic readwrite reolapse/#
+topic readwrite homeassistant/#
+```
+
+The web routes that start or stop a recording or pause a camera need the Config-page
+passcode when one is set, like Build.
+
 ## Verifying the container image
 
 Every image published from 0.7.0 on is signed with [cosign](https://github.com/sigstore/cosign)

@@ -305,6 +305,17 @@ events:
                               # a dull timelapse; this is roughly "you can see
                               # it settling".
 
+# Manual events ("Record now" on Home, or the MQTT command channel) and camera
+# pause. A manual event captures at events.burst_interval_seconds for a chosen
+# number of minutes; cameras with events_enabled: false are not affected.
+# control:
+#   manual_event_default_minutes: 30
+#   manual_event_max_minutes: 240    # hard cap on one event (1-1440)
+#   manual_event_max_active: 5       # events running at once
+#   manual_event_clip: true          # build a "manual" event clip; false leaves the
+#                                    # frames in the daily video instead
+#   pause_max_hours: 24              # a pause resumes by itself after this; 0 = never
+
 events_video:
   tags: [storm, wind, snow]   # render a clip per active span of these tags
   min_seconds: 5               # every tagged span gets a clip, even a brief
@@ -394,4 +405,10 @@ webapp:
 #                               # http://192.168.1.20:8080 — enables the
 #                               # latest-frame images and video links
 #   publish_interval_seconds: 30  # minimum 10; values below are clamped
+#   # Command channel (off by default). When true, anything that can publish to
+#   # your broker on reolapse/<node_id>/cmd/... can start a recording, pause a
+#   # camera or start today's build. Protect those topics with broker logins and
+#   # ACLs (see the wiki's Security page) before turning this on.
+#   commands_enabled: false
+#   command_rate_per_minute: 20   # messages handled per minute; the rest are dropped
 #   # client_id: reolapse-reolapse  # optional; defaults to reolapse-<node_id>

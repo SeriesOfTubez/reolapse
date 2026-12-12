@@ -26,6 +26,8 @@ from pathlib import Path
 
 import requests
 
+import control
+
 log = logging.getLogger("events")
 
 USER_AGENT = "reolink-timelapse-homelab (personal hobby project)"
@@ -157,6 +159,12 @@ def effective_tags(cfg, key) -> list:
                  and not mentions_wind)
     if pre_split and "storm" in tags and "wind" not in tags:
         tags.append("wind")
+    # Manual events (RL-42) always get a clip unless turned off, and are not
+    # user-selectable in either list, so the gallery, the daily-video exclusion
+    # and the clip builder all see the same list.
+    if (key == "video_tags" and control.MANUAL_TAG not in tags
+            and control.manual_clip_enabled(cfg)):
+        tags.append(control.MANUAL_TAG)
     return tags
 
 

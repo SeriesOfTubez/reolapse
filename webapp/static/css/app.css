@@ -1359,3 +1359,24 @@ button.night-chip { font: inherit; font-size: var(--fs-xs); line-height: 18px; c
   .stack-legend { grid-template-columns: minmax(0, 1fr); }
   .home-attention { flex-wrap: wrap; }
 }
+
+/* Record now (RL-42): Home's manual-event panel and the pause toggles */
+.rec-panel { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.rec-form { display: flex; flex-direction: column; gap: var(--space-2); }
+.rec-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.rec-row .input { min-width: 0; flex: 1 1 8rem; }
+.rec-quick { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.rec-unit { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-sm); }
+.rec-unit .rec-minutes { width: 4.5rem; flex: 0 0 4.5rem; }
+.rec-pass { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); font-size: var(--fs-sm); }
+.rec-pass[hidden] { display: none; }
+.rec-message { min-height: 1.2em; font-size: var(--fs-sm); color: var(--text-muted, inherit); }
+.rec-message[data-tone="danger"] { color: var(--danger); }
+.rec-running { display: flex; flex-direction: column; gap: var(--space-2); }
+.rec-running:empty { display: none; }
+.rec-line { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
+.rec-event { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); font-size: var(--fs-sm); border-top: 1px solid var(--border); padding-top: var(--space-2); }
+.rec-event-text { min-width: 0; overflow-wrap: anywhere; }
+.avail-pause { display: inline-flex; align-items: center; gap: var(--space-2); margin-left: auto; font-size: var(--fs-xs); }
+.avail-pause-label { opacity: 0.85; }
+.avail-manual { font-size: var(--fs-sm); font-weight: var(--fw-semibold); margin-bottom: var(--space-2); }

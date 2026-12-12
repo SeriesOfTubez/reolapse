@@ -295,7 +295,7 @@ test.describe("the page keeps its rules", () => {
     assert.equal(M.HOME_POLL_MS, 60000);
     assert.match(home, /visibilityState === "visible"/);
     assert.match(home, /setInterval\(homeTick, M\.HOME_POLL_MS\)/);
-    assert.match(home, /\["today", "status", "builds"\]\.forEach\(homeFetch\)/);   // the cheap three only
+    assert.match(home, /\["today", "status", "builds", "control"\]\.forEach\(homeFetch\)/);   // the cheap ones only (RL-42 adds control)
   });
   test("thumbnails are cache-busted by the frame name only", () => {
     assert.match(home, /latest\.jpg\?w=480&f=\$\{encodeURIComponent\(frame\)\}/);
