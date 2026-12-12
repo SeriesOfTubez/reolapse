@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 try:
@@ -932,6 +933,49 @@ def usable_frames(frames, what):
     return good
 
 
+def _jpeg_size(path):
+    """Read width and height from the JPEG frame header without decoding pixels."""
+    try:
+        with open(path, "rb") as f:
+            if f.read(2) != b"\xff\xd8":
+                return None
+            while f.read(1) == b"\xff":
+                marker = f.read(1)
+                while marker == b"\xff":
+                    marker = f.read(1)
+                if marker in (b"", b"\xda", b"\xd9"):  # scan data or end of image
+                    return None
+                length = int.from_bytes(f.read(2), "big")
+                if length < 2:
+                    return None
+                if marker in (b"\xc0", b"\xc1", b"\xc2"):  # baseline, extended, progressive
+                    header = f.read(5)
+                    if length < 7 or len(header) != 5:
+                        return None
+                    height = int.from_bytes(header[1:3], "big")
+                    width = int.from_bytes(header[3:5], "big")
+                    return (width, height) if width and height else None
+                f.seek(length - 2, os.SEEK_CUR)
+    except OSError:
+        return None
+    return None
+
+
+def _consistent_frames(frames, what):
+    """A size change resets ffmpeg's deflicker window, losing buffered frames."""
+    sizes = [_jpeg_size(f) for f in frames]
+    counts = Counter(size for size in sizes if size is not None)
+    if len(counts) < 2:
+        return frames
+    # The first frame can itself be a sub-stream snapshot. Leave unknown
+    # headers to the decoder and the existing post-encode check.
+    target, _ = counts.most_common(1)[0]
+    kept = [f for f, size in zip(frames, sizes) if size is None or size == target]
+    log.warning("%s: skipping %d frame(s) outside the usual %dx%d resolution",
+                what, len(frames) - len(kept), *target)
+    return kept
+
+
 def select_evenly(frames, n):
     """N frames evenly spaced across the list (chunk midpoints)."""
     if n <= 0 or n >= len(frames):
@@ -1142,15 +1186,15 @@ def build_camera_day(cfg, cam, date, season, progress=None):
         log.info("%s: excluded %d event-burst frame(s) from the daily video for %s "
                  "(daily_video.include_events is off); the yearly archive keeps them",
                  cam["name"], dropped, date)
+    d = cfg["daily_video"]
+    if (d.get("deflicker_size") or 0) > 1:
+        daily_frames = _consistent_frames(daily_frames, f"{cam['name']} {date}")
     if len(daily_frames) < MIN_FRAMES:
-        # A day that was event-tagged end to end. Skip the daily video,
-        # but still archive — those yearly frames are irreplaceable and
-        # the day genuinely has plenty of them.
-        log.warning("%s: only %d non-event frame(s) for %s, skipping the daily "
+        # Daily exclusions do not apply to the yearly archive.
+        log.warning("%s: only %d usable frame(s) for %s, skipping the daily "
                     "video (yearly frames still archived)",
                     cam["name"], len(daily_frames), date)
     else:
-        d = cfg["daily_video"]
         out = videos_dir(cfg) / cam["name"] / "daily" / f"{date.isoformat()}.mp4"
         build_video(
             daily_frames, out,
