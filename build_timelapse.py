@@ -1390,9 +1390,14 @@ def daily_exclusion_tags(cfg, cam):
     if burst is None or burst >= camera_interval_seconds(cfg, cam):
         return []
     # A manual event (RL-42) always bursts the cameras it covers, so its frames
-    # are extra frames too, whatever burst_tags says.
+    # are extra frames too, whatever burst_tags says. They are only taken out of
+    # the daily video while they get a clip of their own: with
+    # control.manual_event_clip off they would otherwise land in no video at all
+    # (the Config page and wiki promise that turning clips off keeps them).
     tags = events.effective_tags(cfg, "burst_tags")
-    return tags if control.MANUAL_TAG in tags else tags + [control.MANUAL_TAG]
+    if control.MANUAL_TAG in tags or not control.manual_clip_enabled(cfg):
+        return tags
+    return tags + [control.MANUAL_TAG]
 
 
 def frames_outside_spans(cfg, date, frames, tags, camera=None):

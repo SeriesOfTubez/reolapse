@@ -619,7 +619,9 @@ class ScopedSpans(Env):
                 mock.patch.object(bt, "season_metadata", return_value={}):
             bt.build_event_videos(self.cfg, DAY)
         self.assertEqual(built, [])
-        # The burst-exclusion list does not depend on the clip setting.
+        # No clip, so the frames stay in the daily video (they'd be in no video otherwise).
+        self.assertNotIn("manual", bt.daily_exclusion_tags(self.cfg, self.cfg["cameras"][0]))
+        self.cfg["control"] = {"manual_event_clip": True}
         self.assertIn("manual", bt.daily_exclusion_tags(self.cfg, self.cfg["cameras"][0]))
 
     def test_manual_is_not_duplicated_when_already_listed(self):
