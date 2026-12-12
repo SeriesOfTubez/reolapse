@@ -6,6 +6,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- `test-camera` (`camera_check.py`): checks what a camera answers to (snapshot URLs, ONVIF, RTSP) and prints a pass/fail report with passwords and the host masked, plus a camera report issue form. Capture still works for Reolink devices only.
+
 ## [0.7.0] - 2026-12-07
 
 New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.
