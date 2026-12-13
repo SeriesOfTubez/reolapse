@@ -776,7 +776,7 @@ class CommandHandler:
             msg = {"no_eligible_camera": "no camera that takes part in events matched",
                    "event_active": "event already active",
                    "bad_tag": "unknown tag",
-                   "too_many_active": "too many manual events are already running"
+                   "too_many_active": "too many on-demand events are already running"
                    }.get(res["code"], "request refused")
             return self._fail(command, msg)
         out = {"command": command, "ok": True,

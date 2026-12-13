@@ -1316,7 +1316,7 @@ def create_app(cfg, config_path=None):
         "bad_cameras": (400, "cameras must be \"all\" or a list of camera names"),
         "unknown_camera": (400, "unknown camera"),
         "no_eligible_camera": (400, "no camera that takes part in events matched"),
-        "too_many_active": (409, "too many manual events are already running"),
+        "too_many_active": (409, "too many on-demand events are already running"),
         "bad_tag": (400, "unknown event tag"),
         "event_active": (409, "that camera is already in an event"),
     }
