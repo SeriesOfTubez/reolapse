@@ -5,11 +5,12 @@ Flask, no I/O, so capture can import it without pulling in the web stack.
 
 import re
 
-from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_RETRY_ATTEMPTS,
-                    DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, WEBAPP_SETTINGS,
-                    build_history_days_valid, build_lock_wait_minutes_valid,
+from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_MAX_MISMATCHED,
+                    DAILY_RETRY_ATTEMPTS, DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, VIDEO_ENCODERS,
+                    WEBAPP_SETTINGS, YEARLY_MISMATCH_MODES, build_history_days_valid,
+                    build_lock_wait_minutes_valid, daily_max_mismatched_valid,
                     daily_retry_attempts_valid, daily_retry_per_night_valid, tzinfo_for,
-                    webapp_setting_valid)
+                    vaapi_device_valid, webapp_setting_valid)
 
 ENV_VAR_RE = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
 CAMERA_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -183,6 +184,28 @@ def validate_config(cfg):
                              ("retry_per_night", DAILY_RETRY_PER_NIGHT, daily_retry_per_night_valid)):
         if dv.get(key) is not None and not valid(dv[key]):
             problems.append(f"daily_video.{key} must be a whole number between {spec[1]} and {spec[2]}")
+
+    # RL-46: frames of another resolution than the day's usual one.
+    if dv.get("max_mismatched_frames") is not None and not daily_max_mismatched_valid(
+            dv["max_mismatched_frames"]):
+        problems.append("daily_video.max_mismatched_frames must be a whole number of frames "
+                        f"between {DAILY_MAX_MISMATCHED[1]} and {DAILY_MAX_MISMATCHED[2]} "
+                        "(0 = always resize)")
+    mode = (cfg.get("yearly") or {}).get("mismatched_resolution")
+    if mode is not None and (not isinstance(mode, str) or mode not in YEARLY_MISMATCH_MODES):
+        problems.append("yearly.mismatched_resolution must be one of: " + ", ".join(YEARLY_MISMATCH_MODES))
+    check = (cfg.get("capture") or {}).get("resolution_check")
+    if check is not None and not isinstance(check, bool):
+        problems.append("capture.resolution_check must be true or false")
+
+    # RL-45: hardware encoding.
+    encoder = dv.get("encoder")
+    if encoder is not None and (not isinstance(encoder, str) or encoder not in VIDEO_ENCODERS):
+        problems.append("daily_video.encoder must be one of: " + ", ".join(VIDEO_ENCODERS))
+    device = dv.get("vaapi_device")
+    if device is not None and not vaapi_device_valid(device):
+        problems.append("daily_video.vaapi_device must be a device node under /dev/dri/ "
+                        "(for example /dev/dri/renderD128)")
 
     # events_video: only the new/changed keys — adding checks for pre-existing
     # fps/crf/preset would be scope creep, a behaviour change unrelated to
