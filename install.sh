@@ -27,6 +27,13 @@
 #                                  or REOLAPSE_REF=v0.1.0 to pin a release)
 #   REOLAPSE_YES=1                 non-interactive: take the default (stable)
 #   REOLAPSE_USER=reolapse         name of the service account to create/use
+#   REOLAPSE_HW_ENCODE=yes|no      GPU video encoding (Intel). yes installs the
+#                                  Intel driver (intel-media-va-driver, vainfo)
+#                                  without asking; no never asks and skips the GPU
+#                                  access for the build services. Unset: asks on a
+#                                  terminal, otherwise does nothing and prints the
+#                                  apt command. e.g.
+#                                    curl -fsSL <url> | REOLAPSE_HW_ENCODE=yes bash
 #
 # Every line below lives in a function called from main() at the very end, so a
 # truncated download can't execute a half-command.
@@ -60,7 +67,7 @@ ADMIN_USER="$(id -un)"
 ADMIN_GROUP="$(id -gn)"
 SYSTEMD_DIR="/etc/systemd/system"
 SUDOERS_FILE="/etc/sudoers.d/reolapse"
-SVC_NAMES=(reolapse-capture reolapse-web reolapse-daily reolapse-yearly)
+SVC_NAMES=(reolapse-capture reolapse-web reolapse-daily reolapse-yearly reolapse-build)
 STORAGE_ROOT=""   # set by resolve_storage_root
 DEST_REAL=""      # $DEST with symlinks resolved, set by resolve_storage_root
 SERVICES_STOPPED=0
@@ -272,16 +279,225 @@ install_storage_dropins() {
   [ -n "$want" ] || unchanged "storage is inside $DEST/data — no drop-ins needed"
 }
 
+# --- Hardware (GPU) video encoding (RL-45) ------------------------------------
+# The build units that encode video (reolapse-daily, reolapse-yearly and the
+# queue runner reolapse-build) may be given the GPU's render node; the web and
+# capture services never are (they only queue builds). Hardware encoding is
+# Intel-only for now (VAAPI + intel-media-va-driver); the Python side probes the
+# GPU on every build and falls back to software, so a node that is present but
+# unusable costs nothing.
+GPU_SVC_NAMES=(reolapse-daily reolapse-yearly reolapse-build)
+HW_DECLINED_MARKER="$DEST/.hw-encode-declined"
+
+# First render node, or empty.
+find_render_node() {
+  local n
+  for n in /dev/dri/renderD*; do
+    [ -e "$n" ] && { echo "$n"; return 0; }
+  done
+  return 0
+}
+
+# 0x8086 -> intel, 0x1002 -> amd, anything else -> other (read from sysfs).
+gpu_vendor() {
+  local node="$1" id
+  id="$(cat "/sys/class/drm/$(basename "$node")/device/vendor" 2>/dev/null || true)"
+  case "$id" in
+    0x8086) echo intel ;;
+    0x1002) echo amd ;;
+    *) echo other ;;
+  esac
+}
+
+# 0 when libva can find a driver file with this name (libva's driver dir is
+# /usr/lib/<arch>/dri on Debian/Ubuntu).
+va_driver_present() {
+  local f
+  for f in /usr/lib/*/dri/"$1" /usr/lib64/dri/"$1" /usr/lib/dri/"$1"; do
+    [ -e "$f" ] && return 0
+  done
+  return 1
+}
+
+# Normalised REOLAPSE_HW_ENCODE: yes | no | "" (unset). 0/false/off count as no,
+# 1/true/on as yes.
+hw_encode_choice() {
+  case "$(printf '%s' "${REOLAPSE_HW_ENCODE:-}" | tr '[:upper:]' '[:lower:]')" in
+    yes|y|1|true|on) echo yes ;;
+    no|n|0|false|off) echo no ;;
+    *) echo "" ;;
+  esac
+}
+
+# 0 when there is a terminal to ask on. /dev/tty is how the version prompt works
+# under `curl | bash`; a bare -e test is not enough (the node exists without one).
+can_prompt() {
+  [ "${REOLAPSE_YES:-}" != "1" ] && ( : < /dev/tty ) 2>/dev/null
+}
+
+# Writes (or, with an empty node, removes) the GPU drop-in of the three build
+# units. Idempotent, same changed/unchanged reporting as install_storage_dropins.
+install_gpu_dropins() {
+  local node="${1:-}" group="${2:-}" svc dir file want=""
+  if [ -n "$node" ]; then
+    want="[Service]"$'\n'"# Written by install.sh/upgrade.sh: lets the build use the GPU ($node)."$'\n'
+    want+="PrivateDevices=no"$'\n'"DevicePolicy=closed"$'\n'"DeviceAllow=$node rw"$'\n'"SupplementaryGroups=$group"$'\n'
+  fi
+  for svc in "${GPU_SVC_NAMES[@]}"; do
+    dir="$SYSTEMD_DIR/$svc.service.d"
+    file="$dir/20-vaapi.conf"
+    if [ -n "$want" ]; then
+      if [ "$(sudo cat "$file" 2>/dev/null || true)" = "${want%$'\n'}" ]; then
+        unchanged "$file already current"
+      else
+        sudo mkdir -p -- "$dir"
+        printf '%s' "$want" | sudo tee "$file" >/dev/null
+        sudo chmod 644 "$file"
+        UNITS_CHANGED=1
+        changed "Wrote $file (GPU access for the build)."
+      fi
+    elif sudo test -e "$file"; then
+      sudo rm -f -- "$file"
+      sudo rmdir --ignore-fail-on-non-empty "$dir"
+      UNITS_CHANGED=1
+      changed "Removed $file (GPU encoding is off)."
+    fi
+  done
+  [ -n "$want" ] || true
+}
+
+# Offers (or, with REOLAPSE_HW_ENCODE=yes, just does) the Intel driver install.
+# Returns 0 when the driver is present afterwards.
+offer_intel_driver() {
+  local choice answer="" asked=0
+  choice="$(hw_encode_choice)"
+  if [ "$choice" != "yes" ] && [ -e "$HW_DECLINED_MARKER" ]; then
+    printf '    An earlier run declined the Intel GPU driver; set REOLAPSE_HW_ENCODE=yes to install it.\n'
+    return 1
+  fi
+  if [ "$choice" != "yes" ]; then
+    if can_prompt; then
+      asked=1
+      printf 'An Intel GPU was found. Install intel-media-va-driver (plus vainfo)? It'"'"'s needed for accelerated GPU encoding. [y/N] ' > /dev/tty
+      read -r answer < /dev/tty || true
+      case "$answer" in y|Y|yes|YES|Yes) choice=yes ;; esac
+    fi
+    if [ "$choice" != "yes" ]; then
+      printf '    Not installing it. To enable GPU encoding later: sudo apt-get install -y intel-media-va-driver vainfo\n'
+      printf '    (or run this script again with REOLAPSE_HW_ENCODE=yes)\n'
+      # Only an actual "no" at the prompt is remembered; a run with no terminal asks again later.
+      [ "$asked" -eq 0 ] || : > "$HW_DECLINED_MARKER" 2>/dev/null || true
+      return 1
+    fi
+  fi
+  rm -f -- "$HW_DECLINED_MARKER"
+  if ! sudo apt-get install -y intel-media-va-driver vainfo; then
+    warn "Could not install intel-media-va-driver; using software encoding."
+    return 1
+  fi
+  changed "Installed intel-media-va-driver and vainfo."
+  va_driver_present iHD_drv_video.so
+}
+
+# After the driver is in place: can vainfo open the node? The usual cause of a
+# failure on a cloud/minimal image is missing GPU firmware; we only say so.
+check_vainfo() {
+  local node="$1"
+  have vainfo || return 0
+  if vainfo --display drm --device "$node" >/dev/null 2>&1; then
+    unchanged "vainfo can open $node"
+  else
+    warn "vainfo could not open $node. The GPU may be missing its firmware: on Ubuntu cloud/minimal images install linux-firmware-intel-graphics, on Debian firmware-misc-nonfree (then reboot). Software encoding is used until it works."
+  fi
+}
+
+setup_hw_encode() {
+  local node group vendor choice
+  node="$(find_render_node)"
+  if [ -z "$node" ]; then
+    unchanged "no GPU render node (/dev/dri/renderD*) — software encoding"
+    install_gpu_dropins
+    return 0
+  fi
+  choice="$(hw_encode_choice)"
+  if [ "$choice" = "no" ]; then
+    unchanged "GPU encoding is turned off (REOLAPSE_HW_ENCODE=no)"
+    install_gpu_dropins
+    return 0
+  fi
+  vendor="$(gpu_vendor "$node")"
+  case "$vendor" in
+    intel)
+      if va_driver_present iHD_drv_video.so; then
+        unchanged "Intel GPU driver (iHD) is installed"
+      elif ! offer_intel_driver; then
+        install_gpu_dropins
+        return 0
+      fi
+      ;;
+    amd)
+      if ! va_driver_present radeonsi_drv_video.so; then
+        info "AMD GPU found; hardware encoding for AMD is not supported yet, using software encoding."
+        install_gpu_dropins
+        return 0
+      fi
+      unchanged "AMD VA driver found (installed by you); the build will probe it"
+      ;;
+    *)
+      info "Hardware encoding supports Intel GPUs; using software encoding."
+      install_gpu_dropins
+      return 0
+      ;;
+  esac
+  group="$(stat -c %G "$node" 2>/dev/null || true)"
+  [ -n "$group" ] && [ "$group" != "UNKNOWN" ] || group="render"
+  install_gpu_dropins "$node" "$group"
+  check_vainfo "$node"
+}
+
+# The directory the web service and capture queue builds in (the path unit
+# watches it). Created here, owned by the service user, because a path unit's
+# own MakeDirectory= would make it root-owned.
+ensure_build_queue_dir() {
+  local dir="$STORAGE_ROOT/build_requests" cur
+  if [ -d "$dir" ]; then
+    cur="$(sudo stat -c '%U:%G %a' -- "$dir")"
+    if [ "$cur" = "$SVC_USER:$SVC_GROUP 750" ]; then
+      unchanged "$dir is $cur"
+      return 0
+    fi
+  fi
+  sudo install -d -o "$SVC_USER" -g "$SVC_GROUP" -m 0750 -- "$dir"
+  changed "Created/fixed the build queue directory $dir."
+}
+
+enable_build_path() {
+  if sudo systemctl is-enabled --quiet reolapse-build.path 2>/dev/null; then
+    unchanged "reolapse-build.path already enabled"
+  else
+    sudo systemctl enable reolapse-build.path
+    changed "Enabled reolapse-build.path."
+  fi
+  # Picks up a changed watch path (storage.root moved) after daemon-reload.
+  sudo systemctl restart reolapse-build.path
+}
+
 # Installs the shipped units (User= placeholder and paths rewritten) only where they
 # differ from what is installed.
 install_units() {
-  local tmp sctl f name n=0
+  local tmp sctl f name n=0 queue_path
   sctl="$(command -v systemctl)"
   tmp="$(mktemp -d)"
+  # The build queue lives under storage.root, wherever that is. Escaped for sed
+  # (& and |) and for systemd (a literal % is %%).
+  queue_path="$STORAGE_ROOT/build_requests"
+  queue_path="${queue_path//%/%%}"; queue_path="${queue_path//\\/\\\\}"
+  queue_path="${queue_path//&/\\&}"; queue_path="${queue_path//|/\\|}"
   for f in "$DEST"/deploy/reolapse-*.service "$DEST"/deploy/reolapse-*.timer "$DEST"/deploy/reolapse-*.path; do
     name="$(basename "$f")"
     sed -e "s|^User=ubuntu\$|User=$SVC_USER|" \
         -e "s|/opt/reolapse|$DEST|g" -e "s|^ExecStart=/usr/bin/systemctl |ExecStart=$sctl |" \
+        -e "s|^DirectoryNotEmpty=.*|DirectoryNotEmpty=$queue_path|" \
         "$f" > "$tmp/$name"
     if sudo cmp -s "$tmp/$name" "$SYSTEMD_DIR/$name" 2>/dev/null; then
       continue
@@ -344,9 +560,12 @@ migrate_service_user() {
   fix_data_ownership
   install_units
   install_storage_dropins
+  ensure_build_queue_dir
+  setup_hw_encode
   remove_old_sudoers
   if [ "$UNITS_CHANGED" -eq 1 ]; then sudo systemctl daemon-reload; fi
   enable_restart_path
+  enable_build_path
   verify_service_access
 }
 

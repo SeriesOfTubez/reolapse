@@ -22,7 +22,8 @@ import common  # noqa: E402
 from webapp import app as webapp  # noqa: E402
 from test_rl24_dashboard import cfg_for  # noqa: E402
 
-JPEG = b"\xff\xd8\xff\xe0 frame"
+# A real (tiny) JPEG: the build reads each frame's size from its header (RL-46).
+JPEG = (Path(__file__).resolve().parent / "fixtures" / "frame_64x48.jpg").read_bytes()
 FAILED = common.BUILD_REASONS["cameras_failed"]
 
 

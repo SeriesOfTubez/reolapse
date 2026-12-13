@@ -79,6 +79,7 @@ A failed snapshot is recorded to `data/capture_misses.jsonl` with a reason:
 | `bad_response` | HTTP 200 that was not a JPEG — usually bad credentials, which Reolink returns as a JSON error body |
 | `http_error` | the camera returned an HTTP error status |
 | `write_failed` | the frame arrived but could not be written to disk — nearly always a full disk |
+| `wrong_size` | the camera answered with a picture of another size than its main stream (see below); the frame is kept in `offsize/` and is not in the video |
 | `error` | anything else |
 
 The distinction between `unreachable` and `write_failed` is the point. Both
@@ -90,6 +91,24 @@ same way they are from the log.
 This log only covers failures since the feature existed. Coverage percentages
 and gaps do not depend on it, so older days still report — just without a
 reason attached.
+
+### Snapshots of the wrong size
+
+A Reolink device normally answers a snapshot request at its main-stream
+resolution, but now and then it returns a small sub-stream picture instead. One
+such frame in a day's sequence used to cost the daily video most of its frames
+([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). So capture asks
+each camera for its main-stream size when it starts, and again after you save
+config changes, and checks every snapshot against it. A frame of another size is
+retried once; if it is still wrong it is saved in the day's **`offsize/`**
+subfolder (kept, never built into a video, pruned with the day) and counted as a
+missed frame with the reason `wrong_size`. If someone changed the resolution in
+the camera's own settings, the snapshot matches the camera's new setting and the
+check simply follows it. Turn it off with `capture.resolution_check: false`.
+
+Builds are also safe against odd frames that got in some other way: see
+`daily_video.max_mismatched_frames` and `yearly.mismatched_resolution` in the
+[Configuration Reference](Configuration-Reference).
 
 ## Building or rebuilding a day
 
