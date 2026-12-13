@@ -6,6 +6,9 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- The storage forecast could report a shortage that was not there, and the header then said storage "runs out in about 1 day". It measured event clips over the last few days of snapshot folders instead of how long ReoLapse has been recording, so clips looked about 10 times faster-growing. Event clips are now spread over the real history, snapshots use the measured size of complete days (storm bursts included), and a real shortage now says when the disk would fill (also the Home Assistant "Disk runway" sensor) instead of reporting 0 days.
+
 ## [0.7.0] - 2026-12-07
 
 New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.

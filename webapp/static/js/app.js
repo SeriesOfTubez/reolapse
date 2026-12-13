@@ -1430,7 +1430,7 @@ async function renderStorage() {
     : "No builds recorded yet";
 
   const verdictText = {
-    shortage: `Storage shortage: ${fmtGB(f.shortage_gb)} short`,
+    shortage: `Storage shortage: ${fmtGB(f.shortage_gb)} short` + (f.runway_label ? ` \u00b7 ${f.runway_label}` : ""),
     excess: `Storage headroom: ${fmtGB(f.excess_gb)} to spare`,
     runway: `Storage runway: ${f.runway_label}`,
   }[f.verdict] || "Storage forecast unavailable";
@@ -3979,7 +3979,7 @@ const HOME_RENDER = {
       h("li", null, h("span", {class: `stack-swatch seg-${g.key}`, "aria-hidden": "true"}),
         h("span", {class: "legend-label", text: g.label}), h("span", {class: "legend-gb", text: fmtGB(g.gb)}))));
     const runway = f.verdict === "runway" && f.runway_label ? `Disk lasts ${f.runway_label}`
-      : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}`
+      : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}` + (f.runway_label ? ` \u00b7 ${f.runway_label}` : "")
       : f.runway_label ? f.runway_label.replace(/^./, c => c.toUpperCase()) : null;
     body.replaceChildren(bar, legend,
       runway ? h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Runway"}), h("span", {text: runway})) : null,

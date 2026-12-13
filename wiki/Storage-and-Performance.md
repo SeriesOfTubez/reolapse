@@ -62,7 +62,15 @@ free disk space:
 - **Headroom** — every tier is bounded and there's room to spare once each
   reaches its ceiling.
 - **Shortage** — the bounded tiers' ceilings alone already exceed your free
-  space, before any unbounded growth is even considered.
+  space, before any unbounded growth is even considered. It also says when
+  the disk actually fills at today's rates ("disk full in ~3 months"): a
+  shortage means the retention settings need more than the disk has, not
+  that it is full now.
+
+The rates are measured from what is on disk. Snapshots use the average size
+of the complete days kept (so storm-burst days count), and event clips are
+spread over how long ReoLapse has been recording (from the oldest yearly
+archive frame, daily video or clip), capped at the events retention.
 
 This recalculates after every nightly build, so it tracks reality as your
 retention settings, camera count, or event frequency change — no manual math
