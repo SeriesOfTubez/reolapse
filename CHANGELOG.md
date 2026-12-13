@@ -6,6 +6,17 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+- **GPU video encoding (VAAPI).** `daily_video.encoder: auto` (default) encodes daily, yearly and event videos on an Intel GPU when a test encode works, otherwise in software. About 6 times faster in testing, at slightly lower quality for the same size. A failed hardware encode is retried in software. `daily_video.vaapi_device` picks the render node. Build nights show which encoder ran.
+- **Web and capture now queue builds** (Rebuild, night-mode builds) instead of running them. `reolapse-build.path` and `reolapse-build.service` (systemd) or the scheduler (Docker) run them, so only build runners ever hold the GPU. The header shows "Queued" until the build starts.
+- systemd: `install.sh` and `upgrade.sh` offer to install the Intel driver (`intel-media-va-driver`) and give the build services access to the GPU. `REOLAPSE_HW_ENCODE=yes|no` answers the prompt.
+- Docker: the amd64 image includes Intel's VA driver; `docker-compose.hwaccel.yml` gives the device to the scheduler.
+- Capture checks each snapshot's size against the camera's main-stream setting (`capture.resolution_check`). A wrong-sized frame is kept in `offsize/`, not built, and counts as a missed frame (`wrong_size`).
+- `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution`.
+
+### Fixed
+- A daily build no longer loses most of its frames when a few snapshots have another resolution ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)): odd frames are skipped, or resized, before ffmpeg reads them. Event clips now skip unreadable frames too.
+
 ## [0.7.0] - 2026-12-07
 
 New Home page and Videos gallery, Home Assistant over MQTT, Gunicorn, and a sandboxed service user.
