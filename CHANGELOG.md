@@ -16,6 +16,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 - A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
+- `install.sh` and `upgrade.sh` now pick only release tags (`vX.Y.Z`) as the latest release, so a future pre-release tag can't be installed by mistake.
 - The storage forecast could report a shortage that was not there, and the header then said storage "runs out in about 1 day". It measured event clips over the last few days of snapshot folders instead of how long ReoLapse has been recording, so clips looked about 10 times faster-growing. Event clips are now spread over the real history, snapshots use the measured size of complete days (storm bursts included), and a real shortage now says when the disk would fill (also the Home Assistant "Disk runway" sensor) instead of reporting 0 days.
 
 ## [0.7.0] - 2026-12-07
