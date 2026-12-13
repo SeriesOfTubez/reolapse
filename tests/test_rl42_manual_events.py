@@ -78,10 +78,15 @@ class Env(unittest.TestCase):
 
 def _writer(args):
     root, n, tag = args
-    cfg = make_cfg(root, control={"manual_event_max_active": 50})
-    for _ in range(n):
-        res = control.start_event(cfg, "all", 5, now=NOW, reason=tag)
-        assert res["ok"], res
+    cfg = make_cfg(root)
+    for i in range(n):
+        # One event per camera (RL-50), so write the events directly: this test
+        # is about the lock, not about which camera is free.
+        def add(state, i=i):
+            state["events"].append({"id": f"{tag}{i:011x}"[:12], "tag": "manual", "cameras": None,
+                                    "started": NOW, "expires": NOW + 300, "source": "web",
+                                    "reason": tag, "applied": None})
+        control.update(cfg, add, now=NOW)
 
 
 class ControlFile(Env):
@@ -140,9 +145,11 @@ class ControlFile(Env):
         ok = self.start(minutes=45)
         self.assertFalse(ok["clamped"])
         self.assertEqual(ok["event"]["expires"] - ok["event"]["started"], 45 * 60)
+        control.stop_events(self.cfg, now=NOW)
         big = self.start(minutes=500)
         self.assertTrue(big["clamped"])
         self.assertEqual(big["event"]["expires"] - big["event"]["started"], 60 * 60)
+        control.stop_events(self.cfg, now=NOW)
         dflt = self.start(minutes=None)       # default 90 is itself above the cap of 60
         self.assertEqual(dflt["event"]["expires"] - dflt["event"]["started"], 60 * 60)
 
@@ -152,14 +159,17 @@ class ControlFile(Env):
                              "bad_minutes", bad)
         self.assertEqual(control.start_event(self.cfg, ["nope"], 5, now=NOW)["code"], "unknown_camera")
         self.assertEqual(control.start_event(self.cfg, [], 5, now=NOW)["code"], "bad_cameras")
+        self.cfg["control"] = {"manual_event_overrides_opt_out": False}
         self.assertEqual(control.start_event(self.cfg, ["hall"], 5, now=NOW)["code"],
-                         "no_eligible_camera")          # events_enabled: false
+                         "no_eligible_camera")          # events_enabled: false, override off
         self.assertEqual(control.load(self.cfg)["events"], [])   # nothing was written
 
     def test_events_disabled_camera_is_skipped_not_covered(self):
+        self.cfg["control"] = {"manual_event_overrides_opt_out": False}
         res = self.start(["front-yard", "hall"])
         self.assertEqual(res["skipped"], ["hall"])
         self.assertEqual(res["event"]["cameras"], ["front-yard"])
+        control.stop_events(self.cfg, now=NOW)
         allres = self.start("all")
         self.assertIsNone(allres["event"]["cameras"])
         self.assertEqual(control.covered_cameras(self.cfg, control.read(self.cfg, NOW)["events"]),
@@ -167,8 +177,8 @@ class ControlFile(Env):
 
     def test_max_active(self):
         self.cfg["control"] = {"manual_event_max_active": 2}
-        self.start(), self.start()
-        res = control.start_event(self.cfg, "all", 5, now=NOW)
+        self.start(["front-yard"]), self.start(["garden"])
+        res = control.start_event(self.cfg, ["hall"], 5, now=NOW)
         self.assertEqual(res["code"], "too_many_active")
         self.assertEqual(len(control.load(self.cfg)["events"]), 2)
 
@@ -188,16 +198,16 @@ class ControlFile(Env):
         self.assertEqual(len(control.read(self.cfg, NOW)["events"]), 1)
 
     def test_an_interrupted_write_keeps_the_old_file_and_leaves_no_temp(self):
-        self.start()
+        self.start(["front-yard"])
         before = control.control_path(self.cfg).read_text()
         with mock.patch.object(control.os, "replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                control.start_event(self.cfg, "all", 5, now=NOW)
+                control.start_event(self.cfg, ["garden"], 5, now=NOW)
         self.assertEqual(control.control_path(self.cfg).read_text(), before)
         self.assertEqual([p.name for p in self.root.glob("*.tmp")], [])
 
     def test_stop_by_id_and_all(self):
-        a, b = self.start(), self.start()
+        a, b = self.start(["front-yard"]), self.start(["garden"])
         self.assertEqual(control.stop_events(self.cfg, a["event"]["id"], now=NOW), 1)
         self.assertEqual([e["id"] for e in control.load(self.cfg)["events"]], [b["event"]["id"]])
         self.assertEqual(control.stop_events(self.cfg, "ffffffffffff", now=NOW), 0)
@@ -342,11 +352,12 @@ class ConditionsWithManual(Env):
         cond.refresh()
         self.assertEqual(cond.interval(60, True, "garden"), 10)
         self.assertEqual(cond.interval(60, False, "hall"), 60)
-        # Belt and braces: even if a camera slipped into the covered set, the
-        # interval guard alone keeps an events-disabled camera at its own rate.
-        cond.manual_cams = {"hall"}
-        self.assertEqual(cond.interval(60, True, "hall"), 10)               # control: guard is the difference
+        self.assertEqual(cond.manual_cams, {"front-yard", "garden"})   # precondition: "all" is not hall
         self.assertEqual(cond.interval(60, False, "hall"), 60)
+        # RL-50: a camera that IS in the covered set bursts even with events off
+        # (a named opted-out camera); the covered set, not the flag, decides.
+        cond.manual_cams = {"hall"}
+        self.assertEqual(cond.interval(60, False, "hall"), 10)
 
     def test_expiry_clears_the_tag_and_logs_the_end(self):
         cond = self.conditions()
@@ -396,6 +407,7 @@ class ConditionsWithManual(Env):
         lines = self.log_lines()
         self.assertEqual(len(lines), 2)
         self.assertEqual(lines[1]["scope"], {"manual": ["front-yard", "garden"]})
+        control.stop_events(self.cfg, now=now)
         self.start("all", now=now)                           # now every camera: scope dropped
         cond.refresh()
         self.assertNotIn("scope", self.log_lines()[-1])
@@ -754,9 +766,9 @@ class Commands(unittest.TestCase):
         self.assertTrue(self.woke)
 
     def test_camera_by_name_or_slug_exactly(self):
-        self.assertTrue(self.send("event", {"camera": "front_yard"})["ok"])
-        self.assertTrue(self.send("event", {"camera": "Front-Yard"})["ok"])
+        self.assertTrue(self.send("event", {"camera": "front_yard"})["ok"])      # the slug
         self.assertEqual(self.events()[0]["cameras"], ["Front-Yard"])
+        self.assertTrue(self.send("event", {"camera": "back"})["ok"])            # the name
         for bad in ("front", "FRONT_YARD", "Front-Yard ", "*", "", None, 5, ["back"]):
             res = self.send("event", {"camera": bad})
             self.assertFalse(res["ok"], bad)
@@ -806,6 +818,7 @@ class Commands(unittest.TestCase):
         res = self.send("event", {"camera": "all"})
         self.assertTrue(res["ok"])
         self.assertIsNone(self.events()[0]["cameras"])                    # hall is just not covered
+        self.cfg["control"] = {"manual_event_overrides_opt_out": False}
         refused = self.send("event", {"camera": "hall"})
         self.assertFalse(refused["ok"])
 
@@ -851,8 +864,9 @@ class Commands(unittest.TestCase):
     # -- stop / build / pause ------------------------------------------------
 
     def test_event_stop(self):
-        a = self.send("event", {"minutes": 5})
-        self.send("event", {"minutes": 5})
+        a = self.send("event", {"minutes": 5, "camera": "back"})
+        self.assertTrue(self.send("event", {"minutes": 5, "camera": "Front-Yard"})["ok"])
+        self.assertEqual(len(self.events()), 2)                            # precondition: both running
         self.assertTrue(self.send("event_stop", {"id": a["id"]})["ok"])
         self.assertEqual(len(self.events()), 1)
         self.assertFalse(self.send("event_stop", {"id": a["id"]})["ok"])   # already gone
@@ -990,7 +1004,9 @@ class Commands(unittest.TestCase):
         self.assertEqual(sw["command_topic"], "reolapse/reolapse/front_yard/cmd/pause")
         self.assertEqual((sw["payload_on"], sw["payload_off"]), ("ON", "OFF"))
         self.assertFalse(sw["retain"])
-        rec = d["homeassistant/button/reolapse/record_now/config"]
+        self.assertNotIn("homeassistant/button/reolapse/record_now/config", d)
+        rec = d["homeassistant/button/reolapse/start_event/config"]
+        self.assertEqual(rec["name"], "Start on-demand event")
         self.assertEqual(rec["command_topic"], "reolapse/reolapse/cmd/event")
         self.assertEqual(json.loads(rec["payload_press"]), {"camera": "all"})
         self.assertIn("homeassistant/binary_sensor/reolapse/manual_active/config", d)
@@ -1083,15 +1099,19 @@ class WebRoutes(Env):
         self.assertEqual(post({"minutes": "5"}).status_code, 400)
         self.assertEqual(post({"minutes": True}).status_code, 400)
         self.assertEqual(post({"cameras": ["nope"]}).status_code, 400)
-        self.assertEqual(post({"cameras": ["hall"]}).status_code, 400)
+        self.assertEqual(post({"cameras": ["hall"]}).status_code, 200)    # override on: named, taken part
+        self.auth.post("/api/control/event/stop", json={})
+        self.cfg["control"] = {"manual_event_overrides_opt_out": False}
+        self.assertEqual(post({"cameras": ["hall"]}).status_code, 400)    # override off: skipped
+        self.cfg["control"] = {}
         self.assertEqual(post({"reason": 5}).status_code, 400)
-        big = post({"minutes": 9999})
+        big = post({"minutes": 9999, "cameras": ["front-yard"]})
         self.assertEqual(big.status_code, 200)
         self.assertTrue(big.get_json()["clamped"])
-        default = post({}).get_json()["event"]
+        default = post({"cameras": ["garden"]}).get_json()["event"]
         self.assertEqual(default["expires"] - default["started"], 30 * 60)
         self.cfg["control"] = {"manual_event_max_active": 2}
-        self.assertEqual(post({"minutes": 5}).status_code, 409)       # 2 already running
+        self.assertEqual(post({"minutes": 5, "cameras": ["hall"]}).status_code, 409)   # 2 already running
         self.assertEqual(self.auth.post("/api/control/event/stop", json={"id": "nothex"}).status_code, 400)
         self.assertEqual(self.auth.post("/api/control/event/stop",
                                         json={"id": "0123456789ab"}).status_code, 404)

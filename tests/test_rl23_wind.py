@@ -221,7 +221,7 @@ class BurstDecisions(unittest.TestCase):
             cfg["cameras"] = [{"name": "front"}]
             cfg["daily_video"] = {}
             with mock.patch.object(bt, "tag_spans",
-                                   side_effect=lambda c, d, t, camera=None: asked.append(t) or []), \
+                                   side_effect=lambda c, d, t, camera=None, explicit_only=False: asked.append(t) or []), \
                     mock.patch.object(bt, "day_frames", return_value=[]), \
                     mock.patch.object(bt, "season_metadata", return_value={}):
                 bt.build_event_videos(cfg, dt.date(2026, 12, 7))

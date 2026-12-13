@@ -86,6 +86,10 @@ class Conditions:
         # cameras they cover. A manual event does not depend on any tag source.
         self.manual = []
         self.manual_cams = set()
+        # {tag: sorted cameras} each tag an on-demand event contributes covers,
+        # and {tag: cameras} for tags limited to some cameras (RL-50 D3).
+        self.on_demand = {}
+        self.scope = {}
         # (frozenset of tags, scope) as last written to the conditions log.
         self._known = None
         self._last_poll = None
@@ -171,27 +175,51 @@ class Conditions:
         raw = control.load(self.cfg)
         live = control.view(raw, now_epoch)["events"]
         self.manual = live
-        self.manual_cams = control.covered_cameras(self.cfg, live)
 
+        # Per tag an on-demand event carries: the cameras it covers.
+        by_tag = {}
+        for e in live:
+            by_tag.setdefault(e["tag"], []).append(e)
+        covered = {tag: control.covered_cameras(self.cfg, evs) for tag, evs in by_tag.items()}
+        covered = {tag: cams for tag, cams in covered.items() if cams}
+        self.manual_cams = set().union(*covered.values()) if covered else set()
+        self.on_demand = {tag: sorted(cams) for tag, cams in covered.items()}
+
+        participating = {c["name"] for c in self.cfg.get("cameras") or []
+                         if isinstance(c, dict) and c.get("name")
+                         and camera_events_enabled(self.cfg, c)}
         tags = dict(self.source_tags)
-        scope = None
-        if self.manual_cams:
-            reasons = list(dict.fromkeys(e["reason"] for e in live if e["reason"]))
-            tags[control.MANUAL_TAG] = ("; ".join(reasons) or "manual event")[:255]
-            limited = control.event_scope(live)
-            if limited is not None:
-                scope = [c for c in limited if c in self.manual_cams]
+        scope = {}
+        for tag, cams in covered.items():
+            evs = by_tag[tag]
+            reasons = list(dict.fromkeys(e["reason"] for e in evs if e["reason"]))
+            opted_out = cams - participating
+            if tag in self.source_tags:
+                # Also running from a tag source: it applies to every
+                # participating camera plus the opted-out cameras an event names.
+                joined = [self.source_tags[tag]] + reasons
+                if opted_out:
+                    scope[tag] = sorted(participating | cams)
+            else:
+                joined = reasons or ["on-demand event"]
+                if opted_out or not any(e["cameras"] is None for e in evs):
+                    scope[tag] = sorted(cams)
+            tags[tag] = "; ".join(joined)[:255]
         self.tags = tags
+        self.scope = scope
 
-        key = (frozenset(tags), None if scope is None else tuple(scope))
+        key = (frozenset(tags), tuple(sorted((t, tuple(c)) for t, c in scope.items())),
+               tuple(sorted((t, tuple(c)) for t, c in self.on_demand.items())))
         if key != self._known and self._worth_logging(tags):
             now = dt.datetime.now()
             log.info("conditions now: %s", sorted(self.tags) or "clear")
             self.log_dir.mkdir(parents=True, exist_ok=True)
             entry = {"ts": now.strftime("%Y-%m-%d %H:%M:%S"),
                      "tags": sorted(self.tags), "detail": self.tags}
-            if scope is not None:
-                entry["scope"] = {control.MANUAL_TAG: scope}
+            if scope:
+                entry["scope"] = scope
+            if self.on_demand:
+                entry["on_demand"] = self.on_demand
             with open(self.log_dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
             # Only now is the change actually recorded. Marking it known
@@ -219,27 +247,43 @@ class Conditions:
         if self.enabled or tags or self._known is not None:
             return True
         last = last_conditions_entry(self.cfg["storage"]["root"])
-        return bool(last and control.MANUAL_TAG in last["tags"])
+        return bool(last and (control.MANUAL_TAG in last["tags"] or last.get("on_demand")))
+
+    def tags_for(self, camera):
+        """The tags that apply to `camera`: a tag limited to some cameras (a
+        scope, or a tag only an on-demand event contributes) only if listed."""
+        out = []
+        for tag in sorted(self.tags):
+            limited = self.scope.get(tag)
+            if limited is None and tag in self.on_demand and tag not in self.source_tags:
+                limited = self.on_demand[tag]
+            if limited is None or camera in limited:
+                out.append(tag)
+        return out
 
     def interval(self, base_seconds, events_enabled=True, camera=None):
         """The effective interval for one camera: shortened to the burst
         interval while a burst tag is active, otherwise its base interval.
 
-        A camera with events_enabled: false never bursts — it holds its base
-        interval through the storm, since the weather isn't visible from it.
-
-        A manual event always bursts the cameras it covers, whether or not
-        `manual` is among events.burst_tags (that is its purpose). It never
-        counts as a weather burst for a camera it does not cover. With no
-        `camera`, any live manual event counts."""
+        A camera with events_enabled: false never bursts for the weather, since
+        the weather isn't visible from it. An on-demand event always bursts the
+        cameras it covers, opted-out ones included when the event names them
+        (RL-50), whatever tag it carries and whether or not that tag is among
+        events.burst_tags: that is its purpose. It never counts as a burst for
+        a camera it does not cover. With no `camera`, any live on-demand event
+        counts."""
+        covered = bool(self.manual_cams) if camera is None else camera in self.manual_cams
+        burst = self.wcfg.get("burst_interval_seconds", 10)
+        if covered:
+            return max(MIN_INTERVAL_SECONDS, burst)
         if not events_enabled:
             return base_seconds
         burst_tags = set(events.effective_tags(self.cfg, "burst_tags"))
-        weather = set(self.tags) - {control.MANUAL_TAG}
-        manual = (bool(self.manual_cams) if camera is None
-                  else camera in self.manual_cams)
-        if (burst_tags & weather) or manual:
-            return max(MIN_INTERVAL_SECONDS, self.wcfg.get("burst_interval_seconds", 10))
+        active = set(self.tags) if camera is None else set(self.tags_for(camera))
+        if camera is None:
+            active -= {t for t in self.on_demand if t not in self.source_tags}
+        if burst_tags & (active - {control.MANUAL_TAG}):
+            return max(MIN_INTERVAL_SECONDS, burst)
         return base_seconds
 
 
@@ -638,7 +682,7 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
     # builds, not metadata — the JPEG comment costs nothing and keeps the
     # frame record complete for the search/filter features built on it.
     tags = sorted(conditions.tags) if conditions else []
-    manual_cams = getattr(conditions, "manual_cams", None)
+    tags_for = getattr(conditions, "tags_for", None)
     out_root = snapshots_dir(cfg)
     # Read fresh on every run, not from the last refresh: a pause asked for in
     # the last slice before a tick must still stop that tick's frame.
@@ -674,9 +718,9 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
             log.info("%s: not at home position, quarantining frame", cam["name"])
         for attempt in (1, 2):
             try:
-                # `manual` is on the frames of the cameras the event covers only.
-                cam_tags = [t for t in tags if t != control.MANUAL_TAG
-                            or manual_cams is None or name in manual_cams]
+                # A tag an on-demand event contributes is on the frames of the
+                # cameras that event covers only (RL-50).
+                cam_tags = tags_for(name) if callable(tags_for) else tags
                 extra = {"expected": sizes[name]} if sizes and name in sizes else {}
                 path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine,
                                            cam_tags, **extra)

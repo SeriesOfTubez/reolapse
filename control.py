@@ -27,11 +27,17 @@ import secrets
 import time
 from pathlib import Path
 
-from common import camera_events_enabled
+from common import camera_events_enabled, last_conditions_entry, newest_frame
 
 log = logging.getLogger("reolapse.control")
 
 MANUAL_TAG = "manual"
+# The weather tags an on-demand event may carry (RL-50), when they also get a
+# clip (events_video.tags). RL-43 extends this in one place.
+EVENT_WEATHER_TAGS = ("storm", "wind", "snow")
+# A camera counts as "in an automatic event" (D7) only while capture is really
+# running for it: its newest frame is at most this old. A guard, not a setting.
+BUSY_FRESH_SECONDS = 15 * 60
 CONTROL_FILE = "control.json"
 LOCK_FILE = "control.lock"
 LOG_FILE = "control_log.jsonl"
@@ -47,6 +53,7 @@ APPLY_GRACE_POLLS = 3
 
 REASON_MAX = 60
 _REASON_DROP = re.compile(r"[^A-Za-z0-9 .,:_/-]")
+_TAG_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 EVENT_ID_RE = re.compile(r"^[0-9a-f]{12}$")
 SOURCES = ("web", "mqtt")
 
@@ -92,6 +99,8 @@ def settings(cfg):
         out[key] = value if value is not None and setting_valid(key, value) else default
     clip = raw.get("manual_event_clip")
     out["manual_event_clip"] = clip if isinstance(clip, bool) else True
+    over = raw.get("manual_event_overrides_opt_out")
+    out["manual_event_overrides_opt_out"] = over if isinstance(over, bool) else True
     # A default longer than the cap can never apply: the cap wins.
     out["manual_event_default_minutes"] = min(out["manual_event_default_minutes"],
                                               out["manual_event_max_minutes"])
@@ -100,6 +109,18 @@ def settings(cfg):
 
 def manual_clip_enabled(cfg):
     return settings(cfg)["manual_event_clip"]
+
+
+def overrides_opt_out(cfg):
+    return settings(cfg)["manual_event_overrides_opt_out"]
+
+
+def event_tags(cfg):
+    """The tags an on-demand event may carry, in display order: `manual`, then
+    the weather tags that also get a clip (a chosen tag always gets a clip)."""
+    import events      # local: events imports this module
+    video = events.effective_tags(cfg, "video_tags")
+    return [MANUAL_TAG] + [t for t in EVENT_WEATHER_TAGS if t in video]
 
 
 def validate_settings(section):
@@ -115,6 +136,9 @@ def validate_settings(section):
     clip = section.get("manual_event_clip")
     if clip is not None and not isinstance(clip, bool):
         problems.append("control.manual_event_clip must be true or false")
+    over = section.get("manual_event_overrides_opt_out")
+    if over is not None and not isinstance(over, bool):
+        problems.append("control.manual_event_overrides_opt_out must be true or false")
     default, maximum = (section.get(k) for k in ("manual_event_default_minutes",
                                                   "manual_event_max_minutes"))
     default = default if setting_valid("manual_event_default_minutes", default) \
@@ -166,7 +190,8 @@ def _norm_event(raw):
                 and all(isinstance(c, str) for c in cameras)):
             return None
     applied = raw.get("applied")
-    return {"id": eid, "cameras": None if cameras is None else list(cameras),
+    tag = raw.get("tag")
+    return {"id": eid, "tag": tag if isinstance(tag, str) and _TAG_RE.match(tag) else MANUAL_TAG, "cameras": None if cameras is None else list(cameras),
             "started": started, "expires": expires,
             "source": raw.get("source") if raw.get("source") in SOURCES else "web",
             "reason": sanitize(raw.get("reason")),
@@ -356,48 +381,135 @@ def camera_names(cfg):
     return [c.get("name") for c in (cfg.get("cameras") or []) if isinstance(c, dict)]
 
 
-def start_event(cfg, cameras, minutes=None, source="web", reason="", now=None):
-    """Start a manual event. `cameras` is "all" or a list of camera names.
+def tag_label(tag):
+    """How a tag reads in a refusal message ("on-demand" for the manual tag)."""
+    return "on-demand" if tag == MANUAL_TAG else tag
 
-    Returns {"ok": True, "event", "clamped", "skipped"} or {"ok": False,
-    "code"} with code one of bad_minutes, bad_cameras, unknown_camera,
-    no_eligible_camera, too_many_active. `skipped` lists named cameras that
-    ignore events (events_enabled: false) and so are not affected."""
+
+def _cameras_by_name(cfg):
+    return {c["name"]: c for c in (cfg.get("cameras") or [])
+            if isinstance(c, dict) and c.get("name")}
+
+
+def event_cameras(cfg, cameras):
+    """The cameras an event aimed at `cameras` takes part with: (eligible,
+    skipped). `cameras` is None/"all" (participating cameras only) or a list of
+    names. A NAMED camera that opted out of events (events_enabled: false) is
+    eligible too while control.manual_event_overrides_opt_out is on (RL-50 D4).
+    One rule, used by start_event and covered_cameras."""
+    by_name = _cameras_by_name(cfg)
+    named = cameras is not None and cameras != "all"
+    wanted = list(by_name) if not named else list(dict.fromkeys(cameras))
+    override = named and overrides_opt_out(cfg)
+    eligible = [c for c in wanted if c in by_name
+                and (override or camera_events_enabled(cfg, by_name[c]))]
+    return eligible, [c for c in wanted if c not in eligible]
+
+
+def _applies(entry, tag, camera):
+    """Whether `tag` of a conditions-log entry applies to `camera` (scope
+    honoured; no scope for the tag = every camera)."""
+    scope = entry.get("scope")
+    limited = scope.get(tag) if isinstance(scope, dict) else None
+    return not isinstance(limited, list) or camera in limited
+
+
+def busy_cameras(cfg, conditions_entry, now=None, live=None):
+    """{camera: label} for cameras already in an event (RL-50 D7).
+
+    (a) a live on-demand event covers it (label = that event's tag), or
+    (b) capture is running for it (its newest frame is at most BUSY_FRESH_SECONDS
+        old) and an AUTOMATIC tag (in burst_tags or video_tags, not `manual`)
+        applies to it in the last conditions-log entry. A camera that opted out
+        of events never has automatic tags, and a tag that only an on-demand
+        event contributes is case (a), not (b). `live` defaults to control.json."""
+    import events      # local: events imports this module
+    now = int(time.time() if now is None else now)
+    if live is None:
+        live = read(cfg, now)["events"]
+    busy = {}
+    for e in live:
+        for cam in covered_cameras(cfg, [e]):
+            busy.setdefault(cam, tag_label(e["tag"]))
+    entry = conditions_entry if isinstance(conditions_entry, dict) else None
+    if entry:
+        auto = (set(events.effective_tags(cfg, "burst_tags"))
+                | set(events.effective_tags(cfg, "video_tags"))) - {MANUAL_TAG}
+        od = entry.get("on_demand") if isinstance(entry.get("on_demand"), dict) else {}
+        for tag in sorted(auto & set(entry.get("tags") or [])):
+            for name, cam in _cameras_by_name(cfg).items():
+                if name in busy or not camera_events_enabled(cfg, cam):
+                    continue
+                if name in (od.get(tag) or []) or not _applies(entry, tag, name):
+                    continue
+                if _fresh(cfg, name, now):
+                    busy[name] = tag_label(tag)
+    return busy
+
+
+def _fresh(cfg, camera, now):
+    """True when the camera's newest frame is at most BUSY_FRESH_SECONDS old."""
+    try:
+        path = newest_frame(cfg, camera)
+        return path is not None and now - path.stat().st_mtime <= BUSY_FRESH_SECONDS
+    except OSError:
+        return False
+
+
+def start_event(cfg, cameras, minutes=None, source="web", reason="", now=None,
+                tag=MANUAL_TAG, conditions_entry="auto"):
+    """Start an on-demand event. `cameras` is "all" or a list of camera names.
+
+    Returns {"ok": True, "event", "clamped", "skipped", "busy"} or {"ok": False,
+    "code"} with code one of bad_minutes, bad_tag, bad_cameras, unknown_camera,
+    no_eligible_camera, event_active, too_many_active. `skipped` lists cameras
+    left out because they opted out of events; `busy` maps cameras left out
+    because they are already in an event (RL-50 D7) to that event's label. A
+    NAMED busy camera refuses the request (event_active, with `busy`).
+    `conditions_entry` is the last conditions-log entry ("auto" reads it)."""
     now = int(time.time() if now is None else now)
     conf = settings(cfg)
     if minutes is None:
         minutes = conf["manual_event_default_minutes"]
     if not _is_int(minutes) or minutes < 1:
         return {"ok": False, "code": "bad_minutes"}
+    if not isinstance(tag, str) or tag not in event_tags(cfg):
+        return {"ok": False, "code": "bad_tag"}
     clamped = minutes > conf["manual_event_max_minutes"]
     minutes = min(minutes, conf["manual_event_max_minutes"])
 
-    by_name = {c["name"]: c for c in (cfg.get("cameras") or [])
-               if isinstance(c, dict) and c.get("name")}
+    by_name = _cameras_by_name(cfg)
     if cameras == "all":
-        wanted, stored = list(by_name), None
+        named = False
     elif isinstance(cameras, list) and cameras and all(isinstance(c, str) for c in cameras):
-        wanted, stored = list(dict.fromkeys(cameras)), None
-        if any(c not in by_name for c in wanted):
+        named = True
+        if any(c not in by_name for c in cameras):
             return {"ok": False, "code": "unknown_camera"}
     else:
         return {"ok": False, "code": "bad_cameras"}
-    eligible = [c for c in wanted if camera_events_enabled(cfg, by_name[c])]
-    skipped = [c for c in wanted if c not in eligible]
+    eligible, skipped = event_cameras(cfg, cameras if named else "all")
     if not eligible:
         return {"ok": False, "code": "no_eligible_camera", "skipped": skipped}
-    if cameras != "all":
-        stored = eligible
-    event = {"id": secrets.token_hex(6), "cameras": stored, "started": now,
-             "expires": now + minutes * 60,
-             "source": source if source in SOURCES else "web",
-             "reason": sanitize(reason), "applied": None}
+    if conditions_entry == "auto":
+        conditions_entry = last_conditions_entry(cfg["storage"]["root"])
 
     def apply(state):
         if len(state["events"]) >= conf["manual_event_max_active"]:
             return {"ok": False, "code": "too_many_active"}
+        busy = busy_cameras(cfg, conditions_entry, now, view(state, now)["events"])
+        taken = {c: busy[c] for c in eligible if c in busy}
+        free = [c for c in eligible if c not in taken]
+        if taken and (named or not free):
+            return {"ok": False, "code": "event_active", "busy": taken}
+        event = {"id": secrets.token_hex(6), "tag": tag,
+                 # "all" with some cameras busy covers only the free ones.
+                 "cameras": free if (named or taken) else None, "started": now,
+                 "expires": now + minutes * 60,
+                 "source": source if source in SOURCES else "web",
+                 "reason": sanitize(reason), "applied": None}
         state["events"].append(event)
-        return {"ok": True, "event": dict(event), "clamped": clamped, "skipped": skipped}
+        return {"ok": True, "event": dict(event), "clamped": clamped,
+                "skipped": skipped, "busy": taken}
 
     return update(cfg, apply, now, actor=source)
 
@@ -464,22 +576,12 @@ def mark_applied(cfg, ids, now=None):
 # --------------------------------------------------------------------------
 
 def covered_cameras(cfg, events):
-    """Camera names covered by `events` (None = every camera), limited to
-    cameras that take part in events."""
-    cams = {c["name"]: c for c in (cfg.get("cameras") or []) if isinstance(c, dict) and c.get("name")}
+    """Camera names covered by `events` (None = every participating camera).
+    Named cameras that opted out count while the override setting is on."""
     out = set()
     for e in events:
-        names = list(cams) if e["cameras"] is None else e["cameras"]
-        out.update(n for n in names if n in cams and camera_events_enabled(cfg, cams[n]))
+        out.update(event_cameras(cfg, e["cameras"])[0])
     return out
-
-
-def event_scope(events):
-    """What the conditions log records for `manual`: None when some event
-    covers every camera, else the sorted union of the named cameras."""
-    if not events or any(e["cameras"] is None for e in events):
-        return None
-    return sorted({c for e in events for c in e["cameras"]})
 
 
 def paused_cameras(cfg, now=None):
