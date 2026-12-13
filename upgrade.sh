@@ -605,7 +605,9 @@ pick_target() {
 
   git -C "$DEST" fetch --tags --force --prune origin >/dev/null 2>&1
   local latest_tag
-  latest_tag="$(git -C "$DEST" tag -l 'v*' | sort -V | tail -1)"
+  # Releases only: a pre-release tag (v0.9.0-rc.1) sorts above its release
+  # under sort -V, so anything but a plain vX.Y.Z is left out.
+  latest_tag="$(git -C "$DEST" tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
   if [ -n "$latest_tag" ]; then
     echo "$latest_tag"
   else

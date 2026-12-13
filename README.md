@@ -116,6 +116,8 @@ through a bundled web app.
 
 ## Supported hardware
 
+### Confirmed
+
 Any Reolink device that exposes the HTTP **`Snap`** CGI command — which is
 essentially all current cameras and NVRs. It works both ways, so use whichever
 is convenient:
@@ -157,6 +159,14 @@ Reported working by users:
 > 10–30s, so ReoLapse's interval polling would keep it awake and drain the
 > battery fast. Only practical with **continuously-powered** cameras behind
 > the hub (wired, or a battery cam left on permanent USB power).
+
+### Other brands
+
+ReoLapse captures from **Reolink devices only** today. To find out what your camera
+answers to, run the `test-camera` tool (`python camera_check.py <camera-ip> --user NAME --report`)
+and post the result with the [camera report form](https://github.com/SeriesOfTubez/reolapse/issues/new?template=camera_report.yml).
+A passing result on another brand is a data point for future support, not support. See the
+[Camera Compatibility wiki page](https://github.com/SeriesOfTubez/reolapse/wiki/Camera-Compatibility).
 
 ## How it works
 

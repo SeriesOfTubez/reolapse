@@ -17,9 +17,11 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Pause a camera.** Capture health has a Pause / Resume toggle per camera. A paused camera takes no frames, records no capture problems, and the paused time counts as neither missing frames nor downtime. It resumes by itself after `control.pause_max_hours` (default 24).
 - **Home Assistant commands (off by default).** With `mqtt.commands_enabled: true`, Home Assistant can start and stop manual events, pause or resume a camera and start today's build, through a pause switch per camera, Record, Stop and Build buttons, and a "Manual event active" sensor. Every command is validated and rate limited, retained messages are ignored, and the broker's logins and ACLs are the protection; see the Security wiki page.
 - New `control:` settings (default and longest event length, events at once, clip on/off, pause limit) on the Config page under Events.
+- `test-camera` (`camera_check.py`): checks what a camera answers to (snapshot URLs, ONVIF, RTSP) and prints a pass/fail report with passwords and the host masked, plus a camera report issue form. Capture still works for Reolink devices only.
 
 ### Fixed
 - A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
+- `install.sh` and `upgrade.sh` now pick only release tags (`vX.Y.Z`) as the latest release, so a future pre-release tag can't be installed by mistake.
 - The storage forecast could report a shortage that was not there, and the header then said storage "runs out in about 1 day". It measured event clips over the last few days of snapshot folders instead of how long ReoLapse has been recording, so clips looked about 10 times faster-growing. Event clips are now spread over the real history, snapshots use the measured size of complete days (storm bursts included), and a real shortage now says when the disk would fill (also the Home Assistant "Disk runway" sensor) instead of reporting 0 days.
 
 ## [0.7.0] - 2026-12-07

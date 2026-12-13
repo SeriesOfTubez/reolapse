@@ -595,7 +595,8 @@ pick_ref() {
   if [ -n "${REOLAPSE_REF:-}" ]; then echo "$REOLAPSE_REF"; return; fi
   local latest
   latest="$(git ls-remote --tags --refs "$REPO_URL" 'v*' 2>/dev/null \
-            | awk -F/ '{print $NF}' | sort -V | tail -1)"
+            | awk -F/ '{print $NF}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -1 || true)"
   if [ -z "$latest" ]; then echo "main"; return; fi          # no releases yet
   if [ "${REOLAPSE_YES:-}" = "1" ] || [ ! -e /dev/tty ]; then
     echo "$latest"; return                                    # non-interactive

@@ -1,0 +1,85 @@
+name: Camera report
+description: Tell us what your camera answers to (any brand), using the test-camera tool
+title: "[Camera report] "
+labels: ["camera-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ReoLapse captures from **Reolink devices only** today. Support for other brands is
+        planned, and it will be built from what real cameras answer to. This form collects that.
+
+        Run the `test-camera` tool against your camera and paste its `--report` output below:
+
+        ```
+        # systemd install
+        /opt/reolapse/venv/bin/python camera_check.py <camera-ip> --user admin --password-env CAM_PW --report
+        # Docker
+        docker compose exec reolapse python camera_check.py <camera-ip> --user admin --password-env CAM_PW --report
+        # a checkout
+        python camera_check.py <camera-ip> --user admin --password-env CAM_PW --report
+        ```
+
+        `CAM_PW` is an environment variable holding the camera password (the tool prompts if you
+        leave `--password-env` out). The tool masks passwords and the camera address, but
+        **read the paste before you submit it**.
+  - type: input
+    id: make
+    attributes:
+      label: Camera make
+      placeholder: "e.g. the brand on the box"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Camera model
+    validations:
+      required: true
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: Optional.
+  - type: dropdown
+    id: connection
+    attributes:
+      label: How did you connect to it?
+      options:
+        - Direct to the camera
+        - Through an NVR or hub
+        - Other (describe below)
+    validations:
+      required: true
+  - type: checkboxes
+    id: worked
+    attributes:
+      label: What worked in the report
+      options:
+        - label: A snapshot URL returned a picture
+        - label: RTSP returned a frame
+        - label: ONVIF device service answered
+        - label: Reolink `Snap` returned a picture
+  - type: textarea
+    id: report
+    attributes:
+      label: The `--report` output
+      description: Paste the whole block printed by `test-camera --report`.
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: captured
+    attributes:
+      label: Has ReoLapse captured from this camera?
+      options:
+        - Not tried
+        - Yes, a Reolink device, captured fine
+        - Other (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: odd
+    attributes:
+      label: Anything odd?
+      description: Optional. Locked accounts, slow answers, a web page asking you to log in, and so on.
