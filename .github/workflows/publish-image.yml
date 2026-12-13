@@ -115,6 +115,12 @@ jobs:
               echo "::error::VERSION is '$file'; a test image needs a plain X.Y.Z."
               exit 1
             fi
+            # release/0.8.0 publishes 0.8.0-rc.N only: a branch that still has the
+            # previous VERSION would otherwise publish a test image of the old number.
+            if [ "$file" != "${GITHUB_REF_NAME#release/}" ]; then
+              echo "::error::VERSION is '$file' but this is $GITHUB_REF_NAME. Bump VERSION on the branch first."
+              exit 1
+            fi
             echo "version=${file}-rc.${RC}" >> "$GITHUB_OUTPUT"
           fi
 
