@@ -60,6 +60,11 @@ class Env(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"REOLINK_PASSWORD": "x"})
         env.start()
         self.addCleanup(env.stop)
+        # The snapshot resolution check (RL-46) asks each camera for its stream
+        # sizes at start and on reload; these tests have no camera to ask.
+        sizes = mock.patch.object(capture, "load_expected_sizes", return_value={})
+        sizes.start()
+        self.addCleanup(sizes.stop)
         self.write(cfg_dict(self.data))
 
     def write(self, cfg, text=None):
@@ -183,7 +188,7 @@ class Latency(Env):
 
         clock = FakeClock(start, on_sleep)
         with mock.patch.object(capture, "run_once",
-                               side_effect=lambda cfg, cond, win, tz, due:
+                               side_effect=lambda cfg, cond, win, tz, due, sizes=None:
                                captures.append((clock.now, cfg["capture"]["interval_seconds"]))), \
                 mock.patch.object(capture, "prune_old_snapshots"), \
                 mock.patch.object(capture, "reload_config", spy_reload), \

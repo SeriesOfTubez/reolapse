@@ -5,7 +5,8 @@
 Add a `ptz_home` block (see `config.example.yaml`). Before each snapshot,
 capture reads `GetPtzCurPos` and compares pan/tilt to the configured home;
 off-home frames go to an `offposition/` subfolder — excluded from videos, still
-pruned normally. Whichever axes the response includes are checked; an NVR
+pruned normally (frames of the wrong *size* get the same treatment in
+`offsize/`: see [Camera Availability](Camera-Availability#snapshots-of-the-wrong-size)). Whichever axes the response includes are checked; an NVR
 relays only pan (usually enough). Set `ptz_home.host` to the camera's own IP if
 you need the tilt axis. The check fails open — a position-query error keeps the
 frame.

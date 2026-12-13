@@ -458,6 +458,8 @@
   tag("now", ["control.manual_event_default_minutes", "control.manual_event_max_minutes",
               "control.manual_event_max_active", "control.pause_max_hours"],
       {by: ["capture", "web"]});
+  // The snapshot resolution check (RL-46) runs in capture and is re-read on every reload.
+  tag("now", ["capture.resolution_check"], {by: ["capture"]});
   // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
   tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
@@ -465,35 +467,39 @@
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
               "webapp.attention_disk_warn_pct"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:1158", "daily_video.crf": "build_timelapse.py:1158",
-    "daily_video.deflicker_size": "build_timelapse.py:1159",
-    "daily_video.max_height": "build_timelapse.py:1160",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:905",
-    "daily_video.preset": "build_timelapse.py:1162",
-    "daily_video.include_events": "common.py:387",
-    "control.manual_event_clip": "build_timelapse.py:1456",
-    "daily_video.retention_days": "build_timelapse.py:1193",
-    "cameras.*.include_events_in_daily": "common.py:385",
-    "yearly.fps": "build_timelapse.py:1578", "yearly.crf": "build_timelapse.py:1578",
-    "yearly.deflicker_size": "build_timelapse.py:1579", "yearly.preset": "build_timelapse.py:1582",
-    "yearly.min_days_before_render": "build_timelapse.py:1557",
-    "yearly.archive_frames_per_day": "build_timelapse.py:947",
-    "yearly.video_frames_per_day": "build_timelapse.py:985",
-    "yearly.video_window": "build_timelapse.py:984",
-    "yearly.retention_years": "build_timelapse.py:1218",
-    "events_video.tags": "build_timelapse.py:1456",
-    "events_video.min_seconds": "common.py:411",
-    "events_video.gap_minutes": "common.py:442",
-    "events_video.fps": "build_timelapse.py:1488", "events_video.crf": "build_timelapse.py:1488",
-    "events_video.deflicker_size": "build_timelapse.py:1469",
-    "events_video.preset": "build_timelapse.py:1495",
-    "events_video.retention_days": "build_timelapse.py:1241",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:277",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1665",
-    "storage.sprite_detail": "build_timelapse.py:1166",
-    "storage.build_history_days": "common.py:862",
-    "daily_video.retry_attempts": "build_timelapse.py:640",
-    "daily_video.retry_per_night": "build_timelapse.py:686",
+    "daily_video.fps": "build_timelapse.py:1599", "daily_video.crf": "build_timelapse.py:1599",
+    "daily_video.deflicker_size": "build_timelapse.py:1600",
+    "daily_video.max_height": "build_timelapse.py:1601",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
+    "daily_video.preset": "build_timelapse.py:1603",
+    "daily_video.include_events": "common.py:389",
+    "control.manual_event_clip": "build_timelapse.py:1901",
+    "daily_video.retention_days": "build_timelapse.py:1637",
+    "cameras.*.include_events_in_daily": "common.py:387",
+    "yearly.fps": "build_timelapse.py:2052", "yearly.crf": "build_timelapse.py:2052",
+    "yearly.deflicker_size": "build_timelapse.py:2053", "yearly.preset": "build_timelapse.py:2056",
+    "yearly.min_days_before_render": "build_timelapse.py:2030",
+    "yearly.archive_frames_per_day": "build_timelapse.py:1371",
+    "yearly.video_frames_per_day": "build_timelapse.py:1409",
+    "yearly.video_window": "build_timelapse.py:1408",
+    "yearly.retention_years": "build_timelapse.py:1662",
+    "events_video.tags": "build_timelapse.py:1901",
+    "events_video.min_seconds": "common.py:413",
+    "events_video.gap_minutes": "common.py:444",
+    "events_video.fps": "build_timelapse.py:1936", "events_video.crf": "build_timelapse.py:1936",
+    "events_video.deflicker_size": "build_timelapse.py:1914",
+    "events_video.preset": "build_timelapse.py:1943",
+    "events_video.retention_days": "build_timelapse.py:1685",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:2150",
+    "storage.sprite_detail": "build_timelapse.py:1607",
+    "storage.build_history_days": "common.py:1235",
+    "daily_video.retry_attempts": "build_timelapse.py:651",
+    "daily_video.retry_per_night": "build_timelapse.py:697",
+    "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
+    "yearly.mismatched_resolution": "build_timelapse.py:2018",
+    "daily_video.encoder": "build_timelapse.py:1026",
+    "daily_video.vaapi_device": "build_timelapse.py:1029",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -928,6 +934,8 @@
   // still visible; a night with no recorded duration has no bar. Status comes from
   // ok: true -> "ok", false -> "failed", anything else -> "unknown" (no history line).
   const NIGHT_ROWS = 7;
+  const NIGHT_ENCODERS = {h264_vaapi: "encoded on the GPU", libx264: "encoded in software",
+                          mixed: "encoded on the GPU and in software"};
   function nightRows(nights, limit) {
     const n = limit || NIGHT_ROWS;
     const shown = (Array.isArray(nights) ? nights : [])
@@ -948,6 +956,8 @@
         status,
         statusLabel: status === "ok" ? "OK" : status === "failed" ? "Failed" : "—",
         reason: status === "failed" ? String(x.reason || "") : "",
+        // Which encoder made the night's videos (RL-45); empty for nights from before it was recorded.
+        encoderLabel: Object.prototype.hasOwnProperty.call(NIGHT_ENCODERS, x.encoder) ? NIGHT_ENCODERS[x.encoder] : "",
         retries: (Array.isArray(x.retries) ? x.retries : []).filter(r => r && typeof r.label === "string")
           .map(r => ({label: r.label, ok: r.ok === true,
                       text: `retried ${shortDate(r.label)} ${r.ok === true ? "✓" : "✗"}`})),

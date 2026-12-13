@@ -14,8 +14,10 @@ import math
 import os
 import re
 import shutil
+import stat
 import subprocess
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -549,6 +551,77 @@ def probe_frame_count(path):
         return None
 
 
+# --- JPEG size (RL-46) ---------------------------------------------------------
+# Only the header is read: the size sits in the first SOF segment, normally in
+# the first couple of KB. The cap stops a corrupt file from making a size check
+# read a whole image (or, for a path, a whole multi-MB frame per call).
+JPEG_SIZE_READ_CAP = 64 * 1024
+_JPEG_SIZE_FIRST_READ = 4096
+_JPEG_SOF_MARKERS = (0xC0, 0xC1, 0xC2)      # baseline, extended sequential, progressive
+_JPEG_NO_LENGTH = frozenset([0x01, 0xD8, 0xD9, *range(0xD0, 0xD8)])
+
+
+def _jpeg_sof(buf):
+    """(w, h) from the first SOF in `buf`; "more" when `buf` ran out before one
+    was found (the caller may have more bytes); None when it cannot be a JPEG
+    or there is no SOF before the scan data starts."""
+    if buf[:2] != b"\xff\xd8":
+        return None
+    i, n = 2, len(buf)
+    while True:
+        # Find the next marker: 0xFF followed by a non-0xFF, non-zero byte.
+        while i < n and buf[i] != 0xFF:
+            i += 1
+        while i < n and buf[i] == 0xFF:
+            i += 1
+        if i >= n:
+            return "more"
+        marker = buf[i]
+        i += 1
+        if marker == 0x00:
+            continue                    # a stuffed 0xFF inside data, not a marker
+        if marker in _JPEG_NO_LENGTH:
+            if marker == 0xD9:
+                return None             # EOI before any frame header
+            continue
+        if marker == 0xDA:
+            return None                 # scan data begins; no frame header seen
+        if i + 2 > n:
+            return "more"
+        length = int.from_bytes(buf[i:i + 2], "big")
+        if length < 2:
+            return None
+        if marker in _JPEG_SOF_MARKERS:
+            if length < 8:
+                return None
+            if i + 7 > n:
+                return "more"
+            height = int.from_bytes(buf[i + 3:i + 5], "big")
+            width = int.from_bytes(buf[i + 5:i + 7], "big")
+            return (width, height) if width and height else None
+        i += length
+
+
+def jpeg_size(source):
+    """(width, height) of a JPEG given as bytes or a path, or None for anything
+    that is not a JPEG with a readable frame header (missing, empty, truncated,
+    not an image). Reads at most JPEG_SIZE_READ_CAP bytes. Never raises."""
+    try:
+        if isinstance(source, (bytes, bytearray, memoryview)):
+            head = bytes(source[:JPEG_SIZE_READ_CAP])
+            found = _jpeg_sof(head)
+        else:
+            with open(source, "rb") as f:
+                head = f.read(_JPEG_SIZE_FIRST_READ)
+                found = _jpeg_sof(head)
+                if found == "more" and len(head) == _JPEG_SIZE_FIRST_READ:
+                    head += f.read(JPEG_SIZE_READ_CAP - len(head))
+                    found = _jpeg_sof(head)
+    except (OSError, ValueError, TypeError):
+        return None
+    return None if found == "more" else found
+
+
 def build_status_path(cfg) -> Path:
     return cfg["storage"]["root"] / "build_status.json"
 
@@ -640,6 +713,98 @@ def daily_retry_attempts(cfg, warn=None):
 def daily_retry_per_night(cfg, warn=None):
     """daily_video.retry_per_night, or its default when absent or invalid."""
     return _daily_video_int(cfg, "retry_per_night", DAILY_RETRY_PER_NIGHT, warn)
+
+
+# daily_video.max_mismatched_frames (RL-46): how many frames of a day may differ
+# in size from the day's usual one before the build resizes them instead of
+# skipping them. (default, min, max), a frame count; 0 = always resize.
+DAILY_MAX_MISMATCHED = (360, 0, 100000)
+
+
+def daily_max_mismatched_valid(value):
+    _default, lo, hi = DAILY_MAX_MISMATCHED
+    return isinstance(value, int) and not isinstance(value, bool) and lo <= value <= hi
+
+
+def daily_max_mismatched_frames(cfg, warn=None):
+    """daily_video.max_mismatched_frames, or its default when absent or invalid."""
+    return _daily_video_int(cfg, "max_mismatched_frames", DAILY_MAX_MISMATCHED, warn)
+
+
+# yearly.mismatched_resolution (RL-46): what the yearly build does with archived
+# frames whose size differs from the year's usual one.
+YEARLY_MISMATCH_MODES = ("resize", "drop")
+DEFAULT_YEARLY_MISMATCH = "resize"
+
+
+def yearly_mismatched_resolution(cfg, warn=None):
+    """yearly.mismatched_resolution, or "resize" when absent or unknown."""
+    yearly = (cfg or {}).get("yearly")
+    value = yearly.get("mismatched_resolution") if isinstance(yearly, dict) else None
+    if value is None:
+        return DEFAULT_YEARLY_MISMATCH
+    if isinstance(value, str) and value in YEARLY_MISMATCH_MODES:
+        return value
+    if warn:
+        warn(f"yearly.mismatched_resolution={value!r} is not one of "
+             f"{', '.join(YEARLY_MISMATCH_MODES)}; using {DEFAULT_YEARLY_MISMATCH}")
+    return DEFAULT_YEARLY_MISMATCH
+
+
+def capture_resolution_check(cfg, warn=None):
+    """capture.resolution_check (RL-46): compare each snapshot's size with the
+    camera's configured main-stream size. On unless explicitly false."""
+    capture = (cfg or {}).get("capture")
+    value = capture.get("resolution_check") if isinstance(capture, dict) else None
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if warn:
+        warn(f"capture.resolution_check={value!r} is not true or false; using true")
+    return True
+
+
+# daily_video.encoder / vaapi_device (RL-45). `auto` uses the GPU when the probe
+# passes and falls back to libx264; `software` never touches it.
+VIDEO_ENCODERS = ("auto", "software")
+DEFAULT_VIDEO_ENCODER = "auto"
+DEFAULT_VAAPI_DEVICE = "/dev/dri/renderD128"
+# One DRM node name under /dev/dri/ and nothing else: the value reaches an
+# ffmpeg argv, so no "..", no extra slashes.
+VAAPI_DEVICE_RE = re.compile(r"^/dev/dri/[A-Za-z0-9_-]+$")
+
+
+def vaapi_device_valid(value):
+    return isinstance(value, str) and bool(VAAPI_DEVICE_RE.match(value))
+
+
+def video_encoder(cfg, warn=None):
+    """daily_video.encoder, or "auto" when absent or unknown."""
+    dv = (cfg or {}).get("daily_video")
+    value = dv.get("encoder") if isinstance(dv, dict) else None
+    if value is None:
+        return DEFAULT_VIDEO_ENCODER
+    if isinstance(value, str) and value in VIDEO_ENCODERS:
+        return value
+    if warn:
+        warn(f"daily_video.encoder={value!r} is not one of "
+             f"{', '.join(VIDEO_ENCODERS)}; using {DEFAULT_VIDEO_ENCODER}")
+    return DEFAULT_VIDEO_ENCODER
+
+
+def vaapi_device(cfg, warn=None):
+    """daily_video.vaapi_device, or the default node when absent or invalid."""
+    dv = (cfg or {}).get("daily_video")
+    value = dv.get("vaapi_device") if isinstance(dv, dict) else None
+    if value is None:
+        return DEFAULT_VAAPI_DEVICE
+    if vaapi_device_valid(value):
+        return value
+    if warn:
+        warn(f"daily_video.vaapi_device={value!r} is not a /dev/dri/ device node; "
+             f"using {DEFAULT_VAAPI_DEVICE}")
+    return DEFAULT_VAAPI_DEVICE
 
 
 # Written into a snapshot day folder once its yearly frames are archived for a
@@ -734,6 +899,206 @@ def clear_sprite_redo_request(cfg):
     sprite_redo_request_path(cfg).unlink(missing_ok=True)
 
 
+# --- Build queue (RL-45) -------------------------------------------------------
+# The web app and capture never run a video encode themselves: they drop a small
+# JSON request here, and a build runner (reolapse-build.service natively, the
+# scheduler in Docker) executes it. Only the runner holds the GPU, so the GPU
+# driver's kernel surface is never behind the LAN-facing web process.
+#
+# Every request file is untrusted input to the runner (a writer with access to
+# the storage directory could put anything in it), so it is parsed through
+# clean_build_request() and the runner builds its argv from the cleaned values.
+BUILD_REQUESTS_DIR = "build_requests"
+BUILD_REQUEST_MAX_BYTES = 4096
+BUILD_REQUEST_MAX_PENDING = 200
+BUILD_REQUEST_KINDS = ("daily", "yearly", "thumbs")
+BUILD_REQUEST_SOURCES = ("web", "capture", "mqtt")
+BUILD_REQUEST_NAME_RE = re.compile(r"^\d{8}T\d{6}Z-[0-9a-f]{32}\.json$")
+_REQUEST_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+# A writer's temp file (".<name>.tmp") is left alone while it is this young.
+BUILD_REQUEST_TMP_GRACE_SECONDS = 60
+
+
+class BuildQueueFull(Exception):
+    pass
+
+
+def build_requests_dir(cfg) -> Path:
+    return cfg["storage"]["root"] / BUILD_REQUESTS_DIR
+
+
+def clean_build_request(cfg, data):
+    """(request, None) for a usable request, else (None, short reason). Only the
+    known keys survive and every value is re-validated: kind from a whitelist,
+    date/year by pattern and parse, camera by membership in the CURRENT config,
+    so nothing from a file can reach an argv unchecked."""
+    if not isinstance(data, dict):
+        return None, "not a JSON object"
+    kind = data.get("kind")
+    if kind not in BUILD_REQUEST_KINDS:
+        return None, "unknown kind"
+    camera = data.get("camera")
+    if camera is not None:
+        names = [c.get("name") for c in (cfg.get("cameras") or []) if isinstance(c, dict)]
+        if not isinstance(camera, str) or camera not in names:
+            return None, "camera is not in the config"
+    date = year = None
+    redo = False
+    if kind == "daily":
+        raw = data.get("date")
+        if not isinstance(raw, str) or not _REQUEST_DATE_RE.match(raw):
+            return None, "bad date"
+        try:
+            date = datetime.strptime(raw, "%Y-%m-%d").date().isoformat()
+        except ValueError:
+            return None, "bad date"
+    elif kind == "yearly":
+        raw = data.get("year")
+        if isinstance(raw, bool) or not isinstance(raw, int) or not 2000 <= raw <= 2100:
+            return None, "bad year"
+        year = raw
+    else:
+        if data.get("redo") is not True:
+            return None, "thumbs requests need redo: true"
+        redo = True
+    source = data.get("source")
+    requested_at = data.get("requested_at")
+    if not (isinstance(requested_at, str) and len(requested_at) <= 40):
+        requested_at = None
+    else:
+        try:
+            datetime.fromisoformat(requested_at)
+        except ValueError:
+            requested_at = None
+    return {"kind": kind, "date": date, "year": year, "camera": camera, "redo": redo,
+            "source": source if source in BUILD_REQUEST_SOURCES else None,
+            "requested_at": requested_at}, None
+
+
+def build_request_key(request):
+    """What makes two requests the same build."""
+    return (request["kind"], request["date"], request["year"], request["camera"], request["redo"])
+
+
+def build_request_label(request):
+    return {"daily": request["date"], "yearly": str(request["year"]),
+            "thumbs": "previews"}[request["kind"]]
+
+
+def read_build_request(cfg, path):
+    """(request, None) or (None, reason) for one request file. The file is
+    opened without following a symlink and at most BUILD_REQUEST_MAX_BYTES + 1
+    bytes are read, so a huge or hostile file costs nothing."""
+    try:
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode):
+            return None, "not a regular file"
+        if st.st_size > BUILD_REQUEST_MAX_BYTES:
+            return None, "too large"
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            raw = os.read(fd, BUILD_REQUEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        if len(raw) > BUILD_REQUEST_MAX_BYTES:
+            return None, "too large"
+        data = json.loads(raw.decode("utf-8"))
+    except OSError:
+        return None, "unreadable"
+    except (ValueError, UnicodeDecodeError):
+        return None, "not valid JSON"
+    return clean_build_request(cfg, data)
+
+
+def _request_entries(cfg):
+    root = build_requests_dir(cfg)
+    try:
+        return sorted(os.scandir(root), key=lambda e: e.name)
+    except OSError:
+        return []
+
+
+def pending_build_requests(cfg):
+    """Paths of the queued request files, oldest first (the name starts with a
+    UTC timestamp). Only well-named regular files; see stray_build_request_entries."""
+    out = []
+    for entry in _request_entries(cfg):
+        try:
+            if BUILD_REQUEST_NAME_RE.match(entry.name) and entry.is_file(follow_symlinks=False):
+                out.append(Path(entry.path))
+        except OSError:
+            continue
+    return out
+
+
+def stray_build_request_entries(cfg, now=None):
+    """Everything in the queue directory that is NOT a well-named request file
+    and not a writer's fresh temp file: the runner deletes these, or the path
+    unit that watches the directory would fire forever."""
+    now = now if now is not None else time.time()
+    out = []
+    for entry in _request_entries(cfg):
+        try:
+            if BUILD_REQUEST_NAME_RE.match(entry.name) and entry.is_file(follow_symlinks=False):
+                continue
+            if entry.name.startswith(".") and entry.name.endswith(".tmp"):
+                if now - entry.stat(follow_symlinks=False).st_mtime < BUILD_REQUEST_TMP_GRACE_SECONDS:
+                    continue
+            out.append(Path(entry.path))
+        except OSError:
+            continue
+    return out
+
+
+def build_request_summaries(cfg, limit=20):
+    """Cleaned view of what is queued, for the web UI: no file names, no
+    paths. Unusable files are left out (the runner deals with them)."""
+    out = []
+    for path in pending_build_requests(cfg):
+        request, _problem = read_build_request(cfg, path)
+        if request:
+            out.append({"kind": request["kind"], "label": build_request_label(request),
+                        "camera": request["camera"], "requested_at": request["requested_at"]})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def queue_build(cfg, now=None, **request):
+    """Queue one build. Returns (request, created): `created` is False when an
+    identical request was already pending (the existing one is returned).
+    Written through a temp file and os.replace so the runner never reads half of
+    it. Raises ValueError for a request clean_build_request refuses and
+    BuildQueueFull past BUILD_REQUEST_MAX_PENDING."""
+    now = now or datetime.now(timezone.utc)
+    stamp = now.replace(microsecond=0)
+    body = dict(request)
+    body.setdefault("redo", False)
+    body["requested_at"] = stamp.isoformat()
+    clean, problem = clean_build_request(cfg, body)
+    if clean is None:
+        raise ValueError(f"invalid build request: {problem}")
+    pending = pending_build_requests(cfg)
+    for path in pending:
+        existing, _problem = read_build_request(cfg, path)
+        if existing and build_request_key(existing) == build_request_key(clean):
+            return existing, False
+    if len(pending) >= BUILD_REQUEST_MAX_PENDING:
+        raise BuildQueueFull(f"{len(pending)} builds are already queued")
+    root = build_requests_dir(cfg)
+    root.mkdir(parents=True, exist_ok=True, mode=0o750)
+    name = f"{stamp.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex}.json"
+    tmp = root / f".{name}.tmp"
+    try:
+        tmp.write_text(json.dumps(clean), encoding="utf-8")
+        os.replace(tmp, root / name)
+    except OSError:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+        raise
+    return clean, True
+
+
 def read_build_status(cfg, stale_seconds=3 * 3600) -> dict:
     """Current video-build status, written by build_timelapse and read by the
     web UI (they share the data dir). Returns {"state": "idle"} if nothing has
@@ -796,6 +1161,7 @@ BUILD_REASONS = {
     "events_failed": "Event clips failed to build",
     "failed": "The build failed",
     "retry_failed": "A retry of a missed daily build failed",
+    "invalid_request": "A queued build request was not valid and was discarded",
 }
 
 
@@ -838,7 +1204,12 @@ def read_build_history(cfg, days=None, now=None):
     return out
 
 
-def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None, retry=False):
+# Encoders a history line may name (RL-45); "mixed" = both were used for one camera.
+BUILD_HISTORY_ENCODERS = ("h264_vaapi", "libx264", "mixed")
+
+
+def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, now=None, retry=False,
+                         encoders=None):
     """Append one finished build and prune lines past storage.build_history_days.
 
     `reason_key` is a key of BUILD_REASONS (anything else becomes "failed"); a
@@ -855,6 +1226,8 @@ def record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key=None
         "finished_at": now.strftime("%Y-%m-%d %H:%M:%S"),
         "reason": "" if ok else BUILD_REASONS.get(reason_key, BUILD_REASONS["failed"]),
     }
+    if encoders:     # {camera: encoder} (RL-45); only known names are stored
+        entry["encoders"] = {str(c): e for c, e in encoders.items() if e in BUILD_HISTORY_ENCODERS}
     if retry:        # a retry of an older day's missed build (RL-36 attributes it to the night it ran in)
         entry["retry"] = True
     path = build_history_path(cfg)

@@ -580,6 +580,9 @@ class ScopedSpans(Env):
         with mock.patch.object(bt, "build_video",
                                side_effect=lambda fr, out, **kw: built.append(out)), \
                 mock.patch.object(bt, "day_frames", return_value=frames), \
+                mock.patch.object(bt, "usable_frames", side_effect=lambda fr, what: fr), \
+                mock.patch.object(bt, "apply_resolution_policy",
+                                  side_effect=lambda cfg, fr, what: (fr, None)), \
                 mock.patch.object(bt, "season_metadata", return_value={}):
             bt.build_event_videos(self.cfg, DAY)
         self.assertEqual([(p.parent.parent.name, p.name) for p in built],
@@ -596,6 +599,9 @@ class ScopedSpans(Env):
         with mock.patch.object(bt, "build_video",
                                side_effect=lambda fr, out, **kw: built.append(out.name)), \
                 mock.patch.object(bt, "day_frames", return_value=frames), \
+                mock.patch.object(bt, "usable_frames", side_effect=lambda fr, what: fr), \
+                mock.patch.object(bt, "apply_resolution_policy",
+                                  side_effect=lambda cfg, fr, what: (fr, None)), \
                 mock.patch.object(bt, "season_metadata", return_value={}):
             bt.build_event_videos(self.cfg, DAY, "front-yard")
         self.assertEqual(built, ["2026-12-01_manual.mp4", "2026-12-01_manual-2.mp4"])
@@ -706,12 +712,10 @@ class Commands(unittest.TestCase):
         self.settings, err = mp.parse_settings(self.cfg["mqtt"])
         self.assertIsNone(err)
         self.sent, self.woke, self.clock = [], [], [1000.0]
-        self.popen = mock.Mock()
         self.handler = mp.CommandHandler(
             lambda: self.cfg, lambda: None,
             lambda topic, payload, retain: self.sent.append((topic, payload, retain)),
-            lambda: self.woke.append(1), "/etc/reolapse/config.yaml",
-            clock=lambda: self.clock[0], popen=self.popen)
+            lambda: self.woke.append(1), clock=lambda: self.clock[0])
 
     T = "reolapse/reolapse/cmd/"
 
@@ -724,6 +728,15 @@ class Commands(unittest.TestCase):
 
     def events(self):
         return control.load(self.cfg)["events"]
+
+    def queued(self):
+        """The build requests on disk, as the runner would read them."""
+        out = []
+        for path in common.pending_build_requests(self.cfg):
+            req, problem = common.read_build_request(self.cfg, path)
+            self.assertIsNone(problem, path)
+            out.append(req)
+        return out
 
     # -- event ---------------------------------------------------------------
 
@@ -860,38 +873,48 @@ class Commands(unittest.TestCase):
         self.assertEqual(control.read(self.cfg)["paused"], {})
         self.assertIsNone(self.handler.handle(self.settings, topic, b"ON", True))   # retained
 
-    def test_build_launches_once_when_idle_and_refuses_when_busy(self):
+    def test_build_is_queued_once_when_idle_and_refused_when_busy(self):
         res = self.send("build", {})
         self.assertTrue(res["ok"], res)
-        self.assertEqual(self.popen.call_count, 1)
-        cmd = self.popen.call_args.args[0]
-        self.assertEqual(cmd[1].rsplit("/", 1)[-1], "build_timelapse.py")
-        self.assertEqual(cmd[2:5], ["daily", "--wait", "--date"])
-        self.assertEqual(cmd[5], common.local_today(None).isoformat())
-        self.assertIn("/etc/reolapse/config.yaml", cmd)
-        self.assertEqual(self.popen.call_args.kwargs["start_new_session"], True)
+        self.assertEqual(res["message"], "build queued")
+        today = common.local_today(None).isoformat()
+        self.assertEqual([(r["kind"], r["date"], r["camera"], r["source"]) for r in self.queued()],
+                         [("daily", today, None, "mqtt")])
+        again = self.send("build", {})                                      # same request
+        self.assertEqual((again["ok"], again["message"]), (True, "build already queued"))
+        self.assertEqual(len(self.queued()), 1)
         (self.root / "build_status.json").write_text(
             json.dumps({"state": "running", "heartbeat_epoch": time.time()}))
-        busy = self.send("build", {})
+        busy = self.send("build", {"camera": "back"})
         self.assertFalse(busy["ok"])
         self.assertIn("busy", busy["message"])
-        self.assertEqual(self.popen.call_count, 1)                         # not launched again
+        self.assertEqual(len(self.queued()), 1)                             # nothing added
 
     def test_build_for_one_camera_and_bad_camera(self):
         self.assertTrue(self.send("build", {"camera": "back"})["ok"])
-        cmd = self.popen.call_args.args[0]
-        self.assertEqual(cmd[cmd.index("--camera") + 1], "back")
-        calls = self.popen.call_count
+        self.assertEqual([r["camera"] for r in self.queued()], ["back"])
         self.assertFalse(self.send("build", {"camera": "nope"})["ok"])
         self.assertFalse(self.send("build", {"x": 1})["ok"])
-        self.assertEqual(self.popen.call_count, calls)
+        self.assertEqual(len(self.queued()), 1)
 
-    def test_build_does_not_use_subprocess_for_validation_failures(self):
-        with mock.patch.object(mp.subprocess, "Popen") as popen:
+    def test_build_never_runs_an_encode_in_capture(self):
+        # RL-45: only the build runner encodes. A retained message is ignored.
+        with mock.patch("subprocess.Popen") as popen:
             handler = mp.CommandHandler(lambda: self.cfg, lambda: None, lambda *a: None, lambda: None)
-            handler.handle(self.settings, self.T + "build", b"{}", False)
-            handler.handle(self.settings, self.T + "build", b"{}", True)     # retained
-            self.assertEqual(popen.call_count, 1)
+            self.assertTrue(handler.handle(self.settings, self.T + "build", b"{}", False)["ok"])
+            self.assertIsNone(handler.handle(self.settings, self.T + "build", b"{}", True))
+        popen.assert_not_called()
+        self.assertEqual(len(self.queued()), 1)
+
+    def test_a_full_queue_or_unwritable_queue_gives_a_fixed_phrase(self):
+        with mock.patch.object(mp, "queue_build", side_effect=common.BuildQueueFull("200 queued")):
+            res = self.send("build", {})
+        self.assertEqual((res["ok"], res["message"]), (False, "busy: too many builds are already queued"))
+        with mock.patch.object(mp, "queue_build", side_effect=OSError("/secret/path denied")), \
+                self.assertLogs("reolapse.mqtt", "ERROR"):
+            res = self.send("build", {})
+        self.assertEqual((res["ok"], res["message"]), (False, "could not queue the build"))
+        self.assertNotIn("secret", json.dumps(res))
 
     def test_an_unwritable_state_gives_a_fixed_failure_phrase(self):
         with mock.patch.object(control, "update", side_effect=OSError("/secret/path denied")):

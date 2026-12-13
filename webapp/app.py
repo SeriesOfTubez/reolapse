@@ -39,7 +39,8 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import control  # noqa: E402
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, BUILD_REASONS, VIDEO_DELETED_MARKER,  # noqa: E402
+from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_ENCODERS, BUILD_REASONS,  # noqa: E402
+                    VIDEO_DELETED_MARKER, BuildQueueFull, build_request_summaries, queue_build,
                     BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
                     camera_events_enabled, camera_interval_seconds, check_storage_writable, clear_sprite_redo_request,
@@ -330,6 +331,19 @@ def _read_build_times(cfg):
     return out
 
 
+def _night_encoder(line):
+    """The one encoder name a night's history line records (RL-45): "h264_vaapi",
+    "libx264", "mixed" when its cameras differ, None when it records none (a
+    night from before 0.8.0). Only names the history writer can produce."""
+    found = set()
+    encoders = line.get("encoders") if isinstance(line, dict) else None
+    if isinstance(encoders, dict):
+        found = {v for v in encoders.values() if v in BUILD_HISTORY_ENCODERS}
+    if not found:
+        return None
+    return found.pop() if len(found) == 1 else "mixed"
+
+
 def build_nights(cfg, history, limit=BUILD_NIGHTS):
     """One entry per nightly daily build, newest date first (RL-36).
 
@@ -386,6 +400,7 @@ def build_nights(cfg, history, limit=BUILD_NIGHTS):
         nights.append({"date": date,
                        "seconds": round(float(t["seconds"]), 1) if t else None,
                        "ok": ok, "reason": reason,
+                       "encoder": _night_encoder(line),
                        "retries": [{"label": k, "ok": v} for k, v in sorted(merged.items())]})
     return nights
 
@@ -1066,7 +1081,14 @@ def create_app(cfg, config_path=None):
     def build_status():
         # Polled by the UI to show a "building videos…" indicator. Cheap: reads
         # one small JSON file the build process writes.
-        return jsonify(read_build_status(state["cfg"]))
+        status = dict(read_build_status(state["cfg"]))
+        try:
+            # Builds waiting for the build runner (RL-45): the UI shows "Queued".
+            status["queued"] = build_request_summaries(state["cfg"])
+        except Exception:
+            log.exception("could not read the build queue")
+            status["queued"] = []
+        return jsonify(status)
 
     @app.get("/api/builds")
     def builds():
@@ -1209,23 +1231,25 @@ def create_app(cfg, config_path=None):
     @app.post("/api/build")
     @require_config_auth
     def start_build():
-        """Start a daily build for one date, or a yearly build for one year,
-        detached.
+        """Queue a daily build for one date, a yearly build for one year, or a
+        hover-preview redo (RL-45).
 
-        Deliberately not routed through the systemd units: reolapse-daily runs
-        a bare `daily` with no --date, which is exactly the case that cannot
-        rebuild a past day, and reolapse-yearly only on its weekly timer. This
-        process already runs as the same user out of the same venv, so it can
-        spawn the build directly -- no privilege escalation of any kind.
+        This process does not run the build: it writes a request file into
+        <storage root>/build_requests/ and a build runner picks it up
+        (reolapse-build.service natively, the scheduler in Docker). The runner
+        is the only process that holds the GPU, so the LAN-facing web service
+        never needs a render node. The request carries only validated values;
+        the runner validates them again before it builds an argv.
 
-        Detached because a build outlives its request by an order of magnitude;
-        progress is reported through build_status.json like any other build.
+        Progress is reported through build_status.json like any other build; until
+        the runner starts, /api/build-status lists the request as `queued`.
         """
         payload = request.get_json(silent=True) or {}
         kind = str(payload.get("kind") or "daily").strip()
         camera = (str(payload.get("camera") or "")).strip() or None
         cfg = state["cfg"]
         today = local_today(resolved_tz())
+        fields = {"kind": kind, "camera": camera}
 
         if kind == "daily":
             try:
@@ -1235,7 +1259,7 @@ def create_app(cfg, config_path=None):
             if date > today:
                 return jsonify({"error": "that date is in the future"}), 400
             label = date.isoformat()
-            args = ["daily", "--date", label]
+            fields["date"] = label
         elif kind == "yearly":
             try:
                 year = int(payload.get("year"))
@@ -1244,16 +1268,14 @@ def create_app(cfg, config_path=None):
             if not 2000 <= year <= today.year:
                 return jsonify({"error": "year out of range"}), 400
             label = str(year)
-            # --force: someone asking for this year by hand has already
-            # decided it is worth rendering, however few days it holds.
-            args = ["yearly", "--year", label, "--force"]
+            fields["year"] = year
         elif kind == "thumbs":
             # Not a video build: remakes the hover previews (sprites) of every
             # existing video with the current storage.sprite_detail.
             if payload.get("redo") is not True:
                 return jsonify({"error": "thumbs builds need redo: true"}), 400
             label = "previews"
-            args = ["thumbs", "--redo"]
+            fields["redo"] = True
         else:
             return jsonify({"error": "kind must be daily, yearly or thumbs"}), 400
         names = [c["name"] for c in cfg.get("cameras") or []]
@@ -1262,34 +1284,26 @@ def create_app(cfg, config_path=None):
 
         # One build at a time: two concurrent encodes on a small host is how
         # you turn a slow build into a swapping one, and they would fight over
-        # the same output paths.
+        # the same output paths. (The runner still takes the build lock for the
+        # real serialisation; this only answers the person clicking.)
         status = read_build_status(cfg)
         if status.get("state") == "running":
             return jsonify({"error": "a build is already running",
                             "status": status}), 409
 
-        # Deliberately no --wait: the person clicking gets the 409 above, and a
-        # request that loses the tiny race between that check and the build's own
-        # lock is refused by build_timelapse (exit 75). Known gap: this request
-        # has already answered "started", and the UI then simply shows the other
-        # build as running.
-        cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"), *args]
-        if camera:
-            cmd += ["--camera", camera]
-        if state["path"]:
-            cmd += ["--config", str(state["path"])]
         try:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            queued, created = queue_build(cfg, source="web", **fields)
+        except BuildQueueFull:
+            return jsonify({"error": "too many builds are already queued"}), 409
         except Exception:
-            log.exception("failed to launch %s build for %s", kind, label)
-            return jsonify({"error": "could not start the build, see the web service log"}), 500
-        log.info("manual %s build started for %s (%s)", kind, label,
-                 camera or "all cameras")
-        return jsonify({"started": True, "kind": kind, "label": label,
+            log.exception("failed to queue %s build for %s", kind, label)
+            return jsonify({"error": "could not queue the build, see the web service log"}), 500
+        if created:
+            log.info("manual %s build queued for %s (%s)", kind, label, camera or "all cameras")
+        return jsonify({"queued": True, "already_queued": not created, "kind": kind, "label": label,
                         "date": label if kind == "daily" else None,
-                        "camera": camera})
+                        "camera": camera,
+                        "requested_at": queued.get("requested_at")}), (202 if created else 200)
 
     # ---- Manual events and camera pause (RL-42) --------------------------
     # The web app only writes <storage.root>/control.json (via control.update);

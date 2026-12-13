@@ -67,7 +67,10 @@ Env-var options: `REOLAPSE_DIR=` (install location), `REOLAPSE_REF=` (a tag or
 `main` to skip the prompt — e.g. `REOLAPSE_REF=main` for dev code, or
 `REOLAPSE_REF=v0.1.0` to pin a release), `REOLAPSE_YES=1` (non-interactive,
 takes the stable default), `REOLAPSE_USER=` (service account name, default
-`reolapse`).
+`reolapse`), `REOLAPSE_HW_ENCODE=yes|no` (GPU video encoding on an Intel GPU:
+`yes` installs the Intel driver without asking, `no` never asks; see
+[Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi) — e.g.
+`curl … | REOLAPSE_HW_ENCODE=yes bash`).
 
 **Who owns what.** You (the account that ran the script) own the code and the
 venv, so a compromised service can't rewrite them. `config.yaml` and

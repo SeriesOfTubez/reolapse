@@ -13,8 +13,8 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import shutil
-import subprocess
 import sys
 import time
 import uuid
@@ -27,13 +27,13 @@ import urllib3
 import control
 import events
 import update_check
-from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
+from common import (APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
                     YEARLY_ARCHIVED_MARKER,
                     camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
                     check_storage_writable, classify_capture_failure,
-                    last_conditions_entry,
-                    config_signature, daily_retry_attempts, load_config, local_now,
+                    capture_resolution_check, config_signature, daily_retry_attempts, jpeg_size,
+                    last_conditions_entry, load_config, local_now, queue_build,
                     local_today, probe_frame_count, read_daily_retries, record_capture_miss,
                     snapshots_dir, tzinfo_for, videos_dir, write_capture_config)
 from config_validation import validate_config
@@ -360,7 +360,8 @@ def ptz_at_home(cam, capture_cfg):
     return True
 
 
-def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
+def fetch_snapshot(cam, capture_cfg) -> bytes:
+    """One Snap from the camera or NVR channel; the JPEG bytes."""
     params = {
         "cmd": "Snap",
         "channel": cam.get("channel", 0),
@@ -379,6 +380,115 @@ def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
     if not data.startswith(JPEG_MAGIC):
         # Reolink returns a JSON error body with HTTP 200 on bad auth etc.
         raise RuntimeError(f"response is not a JPEG: {data[:200]!r}")
+    return data
+
+
+# --- Snapshot resolution check (RL-46) ---------------------------------------
+# A Reolink device answers Snap at its main-stream resolution, but now and then
+# returns a sub-stream-sized frame instead. One such frame in a day's sequence
+# is what broke the daily build (#73). Capture asks the device what its main
+# stream is (GetEnc) and sets aside any snapshot that disagrees.
+OFFSIZE_DIR = "offsize"
+_STREAM_SIZE_RE = re.compile(r"^(\d{2,5})\*(\d{2,5})$")
+SNAP_RETRY_PAUSE_SECONDS = 2
+
+
+def parse_stream_size(text):
+    """(w, h) from GetEnc's "3840*2160", else None."""
+    m = _STREAM_SIZE_RE.match(text) if isinstance(text, str) else None
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+class ExpectedSize:
+    """What one camera's GetEnc said: the main stream's size (what Snap should
+    return) and the sub stream's (only used to word the warning)."""
+
+    def __init__(self, main, sub=None):
+        self.main, self.sub = main, sub
+
+
+def query_expected_size(cam, capture_cfg):
+    """GetEnc for this camera's own channel: an ExpectedSize, or an exception.
+
+    Works the same for a camera connected directly and for an NVR channel: the
+    request goes to api_url(cam) with cam's channel, exactly as take_snapshot's
+    Snap does, never to a separate address. A non-zero `code` or a missing
+    field raises."""
+    resp = requests.post(
+        api_url(cam),
+        params={"cmd": "GetEnc", "user": cam["username"], "password": cam["password"]},
+        json=[{"cmd": "GetEnc", "action": 0, "param": {"channel": cam.get("channel", 0)}}],
+        timeout=capture_cfg.get("timeout_seconds", 15),
+        verify=cam.get("verify_ssl", True),
+    )
+    resp.raise_for_status()
+    reply = resp.json()[0]
+    if reply.get("code") != 0:
+        raise RuntimeError(f"GetEnc answered with code {reply.get('code')!r}")
+    enc = reply["value"]["Enc"]
+    main = parse_stream_size(enc["mainStream"]["size"])
+    if main is None:
+        raise RuntimeError("GetEnc has no usable mainStream size")
+    return ExpectedSize(main, parse_stream_size((enc.get("subStream") or {}).get("size")))
+
+
+def load_expected_sizes(cfg):
+    """{camera name: ExpectedSize} for the cameras whose size could be read.
+    Empty when capture.resolution_check is off. A camera whose query fails is
+    left out, so its check is off until the next start or reload, with one
+    warning (fail open, like ptz_at_home). Reolink only: this is the seam for
+    other camera sources (RL-38), which have no GetEnc and so no check."""
+    if not capture_resolution_check(cfg, warn=log.warning):
+        return {}
+    out = {}
+    for cam in cfg["cameras"]:
+        try:
+            out[cam["name"]] = query_expected_size(cam, cfg["capture"])
+        except Exception as exc:
+            log.warning("%s: could not read the camera's stream sizes (%s); the snapshot "
+                        "resolution check is off for it until capture restarts or reloads",
+                        cam["name"], redact_password(exc, cam.get("password")))
+    return out
+
+
+def _settings_changed(cam, capture_cfg, expected, size):
+    """Re-ask the camera: True (and `expected` updated) when its main stream now
+    is `size`, i.e. someone changed the resolution in the camera's settings."""
+    try:
+        fresh = query_expected_size(cam, capture_cfg)
+    except Exception as exc:
+        log.debug("%s: GetEnc re-check failed: %s", cam["name"],
+                  redact_password(exc, cam.get("password")))
+        return False
+    if size is not None and fresh.main == size:
+        log.info("%s: the camera's main stream is now %dx%d (was %dx%d); using that as "
+                 "the expected snapshot size", cam["name"], size[0], size[1], *expected.main)
+        expected.main, expected.sub = fresh.main, fresh.sub
+        return True
+    return False
+
+
+def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None, expected=None):
+    """Fetch and save one snapshot; (path, bytes). With `expected` (an
+    ExpectedSize) the frame's size is checked against it: a mismatch is
+    re-checked against the camera's settings, then the Snap is retried once,
+    and a frame that is still the wrong size is saved under <day>/offsize/
+    instead (kept, excluded from builds, pruned with the day)."""
+    data = fetch_snapshot(cam, capture_cfg)
+    subdir = None
+    if expected is not None and not quarantine:
+        size = jpeg_size(data)
+        if size != expected.main and not _settings_changed(cam, capture_cfg, expected, size):
+            time.sleep(SNAP_RETRY_PAUSE_SECONDS)
+            data = fetch_snapshot(cam, capture_cfg)
+            size = jpeg_size(data)
+            if size != expected.main:
+                subdir = OFFSIZE_DIR
+                got = f"{size[0]}x{size[1]}" if size else "an unreadable size"
+                log.warning("%s: snapshot is %s, camera is set to %dx%d%s \u2014 kept in %s/",
+                            cam["name"], got, expected.main[0], expected.main[1],
+                            " (that is its sub-stream size)" if size and size == expected.sub else "",
+                            OFFSIZE_DIR)
     if tags:
         data = jpeg_with_comment(data, {"tags": tags})
 
@@ -387,6 +497,8 @@ def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
         # Off-position frames are kept but excluded from video builds
         # (which only read *.jpg directly inside the day folder).
         day_dir = day_dir / "offposition"
+    elif subdir:
+        day_dir = day_dir / subdir      # same mechanism: kept, not built, pruned with the day
     day_dir.mkdir(parents=True, exist_ok=True)
     path = day_dir / (now.strftime("%H%M%S") + ".jpg")
     # Write to a temp file beside the target and rename into place. A partial
@@ -508,13 +620,14 @@ def prune_old_snapshots(cfg, tz=None):
             log.info("pruned snapshots %s/%s", cam_dir.name, day_dir.name)
 
 
-def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
+def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
     """Capture one frame per due camera.
 
     Each camera is gated on its own daylight window, so a night camera and a
     daytime one can coexist in the same tick. `due` optionally limits the run
     to a subset of camera names (used by the loop for per-camera intervals);
-    None means every camera.
+    None means every camera. `sizes` is {camera: ExpectedSize} from
+    load_expected_sizes: a camera in it has its snapshots' resolution checked.
     """
     now = local_now(tz)
     capture_cfg = cfg["capture"]
@@ -564,7 +677,15 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
                 # `manual` is on the frames of the cameras the event covers only.
                 cam_tags = [t for t in tags if t != control.MANUAL_TAG
                             or manual_cams is None or name in manual_cams]
-                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine, cam_tags)
+                extra = {"expected": sizes[name]} if sizes and name in sizes else {}
+                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine,
+                                           cam_tags, **extra)
+                if path.parent.name == OFFSIZE_DIR:
+                    # take_snapshot already warned. The frame is not usable, so for
+                    # availability this is a miss, with its own reason.
+                    record_capture_miss(cfg, name, "wrong_size",
+                                        detail=f"kept in {OFFSIZE_DIR}/ ({path.name})", when=now)
+                    break
                 log.info("%s: saved %s (%d KB)", cam["name"], path.name, size // 1024)
                 break
             except Exception as exc:
@@ -583,27 +704,23 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
                                         detail=msg, when=now)
 
 
-def trigger_night_build(config_path, date, camera=None):
-    """Launch the daily build for a just-completed night as a detached process,
-    so a slow ffmpeg run never stalls capture. build_timelapse handles its own
-    logging and failures; a bad build must not take capture down.
+def trigger_night_build(cfg, date, camera=None):
+    """Queue the daily build for a just-completed night (RL-45). Capture does not
+    run the encode itself: it drops a request into <storage root>/build_requests/
+    and the build runner (the only process with the GPU) picks it up, so a slow
+    ffmpeg run never stalls capture. A queueing failure is logged and must not
+    take capture down.
 
     Scoped to one camera: nights end at that camera's own dawn, and the other
     cameras' videos are built on the normal daily schedule."""
-    cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"),
-           "daily", "--wait", "--date", date.isoformat()]
-    if camera:
-        cmd += ["--camera", camera]
-    if config_path:
-        cmd += ["--config", str(config_path)]
-    log.info("%s: night ended — launching build for %s", camera or "all", date)
+    log.info("%s: night ended \u2014 queueing the build for %s", camera or "all", date)
     try:
-        subprocess.Popen(cmd)
+        queue_build(cfg, source="capture", kind="daily", date=date.isoformat(), camera=camera)
     except Exception:
-        log.exception("failed to launch night build for %s", date)
+        log.exception("failed to queue the night build for %s", date)
 
 
-def start_mqtt(cfg, tz, get_cfg=None, get_tz=None, config_path=None):
+def start_mqtt(cfg, tz, get_cfg=None, get_tz=None):
     """Start the Home Assistant publisher thread if mqtt.enabled. `get_cfg` and
     `get_tz` let the loop hand the publisher the CURRENT config after a live
     reload (RL-26); without them it keeps the dict it was given. Never raises:
@@ -614,8 +731,7 @@ def start_mqtt(cfg, tz, get_cfg=None, get_tz=None, config_path=None):
     try:
         import mqtt_publisher
         mqtt_publisher.ensure_started(get_cfg or (lambda: cfg), get_tz or (lambda: tz),
-                                      update_check.check_for_update,
-                                      config_path=config_path)
+                                      update_check.check_for_update)
     except Exception:
         log.exception("could not start the MQTT publisher")
 
@@ -644,6 +760,9 @@ class Runtime:
         self.windows = windows
         self.intervals = intervals
         self.events_on = events_on
+        # {camera: ExpectedSize} for the snapshot resolution check (RL-46); filled
+        # at capture start and after each reload by load_expected_sizes.
+        self.sizes = {}
 
     @property
     def tz_key(self):
@@ -838,6 +957,7 @@ def reload_config(state, watcher):
     watcher.accept(sig)
 
     new_rt.conditions.adopt(old.conditions)
+    new_rt.sizes = load_expected_sizes(new_rt.cfg)     # the cameras' settings may have changed
     state.rt = new_rt
 
     # Per-camera state survives for cameras that still exist (by name).
@@ -860,8 +980,7 @@ def reload_config(state, watcher):
     if mqtt_needs_restart(old, new_rt):
         if (old.cfg.get("mqtt") or {}).get("enabled"):
             stop_mqtt()
-        start_mqtt(new_rt.cfg, new_rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz,
-                   config_path=watcher.path)
+        start_mqtt(new_rt.cfg, new_rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
 
     write_capture_config(new_rt.cfg, sig, changed, event="reload",
                          storage_root_pending_restart=root_pending)
@@ -908,10 +1027,10 @@ def loop(cfg, config_path=None, signature=None):
     watcher = ConfigWatcher(config_path or DEFAULT_CONFIG,
                             signature if signature is not None
                             else config_signature(Path(config_path or DEFAULT_CONFIG).resolve()))
-    start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz,
-               config_path=watcher.path)
+    start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
     write_capture_config(rt.cfg, watcher.sig, [], event="startup")
     ctl = ControlWatcher()
+    rt.sizes = load_expected_sizes(rt.cfg)
 
     while True:
         rt = state.rt
@@ -939,7 +1058,7 @@ def loop(cfg, config_path=None, signature=None):
                 state.last_slot[name] = slot
                 due.add(name)
         if due:
-            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due)
+            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due, rt.sizes)
 
         now_local = local_now(rt.tz)
         for name, win in rt.windows.items():
@@ -955,7 +1074,7 @@ def loop(cfg, config_path=None, signature=None):
                              name, build_date, build_at.strftime("%H:%M"))
             pending = state.pending_build.get(name)
             if pending and now_local >= pending[1]:
-                trigger_night_build(config_path, pending[0], camera=name)
+                trigger_night_build(rt.cfg, pending[0], camera=name)
                 state.pending_build.pop(name, None)
             if win.night:
                 state.was_in_window[name] = in_window
@@ -1009,7 +1128,7 @@ def main():
         conditions = Conditions(cfg)
         conditions.refresh()
         windows = {cam["name"]: DaylightWindow(cfg, tz, cam) for cam in cfg["cameras"]}
-        run_once(cfg, conditions, windows, tz)
+        run_once(cfg, conditions, windows, tz, sizes=load_expected_sizes(cfg))
         prune_old_snapshots(cfg, tz)
 
 

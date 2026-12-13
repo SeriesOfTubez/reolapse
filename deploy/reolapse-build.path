@@ -1,0 +1,16 @@
+[Unit]
+Description=Watch for video builds queued by the web UI and capture
+
+[Path]
+# The web service and capture write one small JSON file per requested build into
+# this directory; reolapse-build.service runs them. install.sh/upgrade.sh rewrite
+# the path to <storage.root>/build_requests and create the directory owned by the
+# service user (MakeDirectory= below is only a backstop: it would create it as
+# root, which the web service could not write to).
+DirectoryNotEmpty=/opt/reolapse/data/build_requests
+MakeDirectory=yes
+DirectoryMode=0750
+Unit=reolapse-build.service
+
+[Install]
+WantedBy=multi-user.target

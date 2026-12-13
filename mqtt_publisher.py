@@ -27,8 +27,6 @@ import collections
 import json
 import logging
 import re
-import subprocess
-import sys
 import threading
 import time
 from datetime import datetime
@@ -37,8 +35,8 @@ from urllib.parse import quote
 
 import control
 import events
-from common import (APP_ROOT, app_version, local_today, newest_frame, read_build_status,
-                    read_capture_misses, snapshots_dir, videos_dir)
+from common import (BuildQueueFull, app_version, local_today, newest_frame, queue_build,
+                    read_build_status, read_capture_misses, snapshots_dir, videos_dir)
 
 log = logging.getLogger("reolapse.mqtt")
 
@@ -609,18 +607,15 @@ class CommandHandler:
         non-integer/boolean/negative minutes and unknown cameras are rejected;
       * at most `command_rate` messages per minute are processed; the rest are
         dropped with ONE log line per minute;
-      * it writes control.json and launches the build, nothing else.
+      * it writes control.json and queues the build, nothing else.
     Result messages carry fixed phrases, never the raw payload."""
 
-    def __init__(self, get_cfg, tz_fn, publish, wake, config_path=None,
-                 clock=time.monotonic, popen=None):
+    def __init__(self, get_cfg, tz_fn, publish, wake, clock=time.monotonic):
         self._get_cfg = get_cfg
         self._tz_fn = tz_fn
         self._publish = publish
         self._wake = wake
-        self._config_path = config_path
         self._clock = clock
-        self._popen = popen
         self._lock = threading.Lock()
         self._recent = collections.deque()
         self._dropped_logged = None
@@ -785,17 +780,20 @@ class CommandHandler:
         if read_build_status(cfg).get("state") == "running":
             return self._fail("build", "busy: a build is already running")
         date = local_today(self._tz_fn())
-        cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"),
-               "daily", "--wait", "--date", date.isoformat()]
-        if camera:
-            cmd += ["--camera", camera]
-        if self._config_path:
-            cmd += ["--config", str(self._config_path)]
-        (self._popen or subprocess.Popen)(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, start_new_session=True)
-        log.info("MQTT command: started today's build (%s)", camera or "all cameras")
-        return {"command": "build", "ok": True, "message": "build started"}
+        # Queued, not run here (RL-45): the build runner is the only process
+        # with the GPU, and capture (where this runs) must not encode.
+        try:
+            _request, created = queue_build(cfg, source="mqtt", kind="daily",
+                                            date=date.isoformat(), camera=camera)
+        except BuildQueueFull:
+            return self._fail("build", "busy: too many builds are already queued")
+        except (OSError, ValueError):
+            log.exception("MQTT command: could not queue today's build")
+            return self._fail("build", "could not queue the build")
+        log.info("MQTT command: %s today's build (%s)",
+                 "queued" if created else "already queued", camera or "all cameras")
+        return {"command": "build", "ok": True,
+                "message": "build queued" if created else "build already queued"}
 
 
 # --------------------------------------------------------------------------
@@ -809,10 +807,8 @@ class Publisher:
     update_check.check_for_update() dict. All three are injected so this module
     stays independent of its caller."""
 
-    def __init__(self, get_cfg, tz_fn=None, update_fn=None, forecast_fn=None,
-                 config_path=None):
+    def __init__(self, get_cfg, tz_fn=None, update_fn=None, forecast_fn=None):
         self._get_cfg = get_cfg
-        self._config_path = config_path
         self._commands = None
         self._tz_fn = tz_fn or (lambda: None)
         self._update_fn = update_fn
@@ -1033,7 +1029,7 @@ class Publisher:
             commands = CommandHandler(
                 self._get_cfg, self._tz_fn,
                 lambda topic, payload, retain: self._publish(topic, payload, retain=retain),
-                self._wake.set, self._config_path)
+                self._wake.set)
         self._commands = commands
 
         def on_connect(c, _ud, _flags, reason, _props=None):
@@ -1111,13 +1107,13 @@ _instance = None
 _instance_lock = threading.Lock()
 
 
-def ensure_started(get_cfg, tz_fn=None, update_fn=None, config_path=None):
+def ensure_started(get_cfg, tz_fn=None, update_fn=None):
     """Start the publisher once per process (no-op if it is already running,
     so repeated calls are harmless)."""
     global _instance
     with _instance_lock:
         if _instance is None:
-            _instance = Publisher(get_cfg, tz_fn, update_fn, config_path=config_path)
+            _instance = Publisher(get_cfg, tz_fn, update_fn)
             atexit.register(_instance.stop)
         _instance.start()
         return _instance

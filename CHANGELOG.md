@@ -7,10 +7,20 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **GPU video encoding (VAAPI).** `daily_video.encoder: auto` (default) encodes daily, yearly and event videos on an Intel GPU when a test encode works, otherwise in software. About 6 times faster in testing, at slightly lower quality for the same size. A failed hardware encode is retried in software. `daily_video.vaapi_device` picks the render node. Build nights show which encoder ran.
+- **Web and capture now queue builds** (Rebuild, night-mode builds) instead of running them. `reolapse-build.path` and `reolapse-build.service` (systemd) or the scheduler (Docker) run them, so only build runners ever hold the GPU. The header shows "Queued" until the build starts.
+- systemd: `install.sh` and `upgrade.sh` offer to install the Intel driver (`intel-media-va-driver`) and give the build services access to the GPU. `REOLAPSE_HW_ENCODE=yes|no` answers the prompt.
+- Docker: the amd64 image includes Intel's VA driver; `docker-compose.hwaccel.yml` gives the device to the scheduler.
+- Capture checks each snapshot's size against the camera's main-stream setting (`capture.resolution_check`). A wrong-sized frame is kept in `offsize/`, not built, and counts as a missed frame (`wrong_size`).
+- `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution`.
 - **Record now.** Home has a Record now panel: pick a camera (or all), a length (5 to 120 minutes or your own number) and an optional note, and capture runs at the Burst interval until it ends. Each event gets its own `manual` clip, and its frames stay out of that day's daily video like any other event. Cameras with Events turned off are not affected. Needs the Config-page passcode when one is set.
 - **Pause a camera.** Capture health has a Pause / Resume toggle per camera. A paused camera takes no frames, records no capture problems, and the paused time counts as neither missing frames nor downtime. It resumes by itself after `control.pause_max_hours` (default 24).
 - **Home Assistant commands (off by default).** With `mqtt.commands_enabled: true`, Home Assistant can start and stop manual events, pause or resume a camera and start today's build, through a pause switch per camera, Record, Stop and Build buttons, and a "Manual event active" sensor. Every command is validated and rate limited, retained messages are ignored, and the broker's logins and ACLs are the protection; see the Security wiki page.
 - New `control:` settings (default and longest event length, events at once, clip on/off, pause limit) on the Config page under Events.
+
+### Fixed
+- A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
+- The storage forecast could report a shortage that was not there, and the header then said storage "runs out in about 1 day". It measured event clips over the last few days of snapshot folders instead of how long ReoLapse has been recording, so clips looked about 10 times faster-growing. Event clips are now spread over the real history, snapshots use the measured size of complete days (storm bursts included), and a real shortage now says when the disk would fill (also the Home Assistant "Disk runway" sensor) instead of reporting 0 days.
 
 ## [0.7.0] - 2026-12-07
 

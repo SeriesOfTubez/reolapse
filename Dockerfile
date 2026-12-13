@@ -11,7 +11,19 @@ FROM python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b87
 # The ~= pins hold ffmpeg and tini to the minor line the image was tested with
 # while still taking Alpine's patch rebuilds (an exact pin breaks the build as
 # soon as Alpine retires that revision).
-RUN apk upgrade --no-cache && apk add --no-cache ffmpeg~=8.1 tini~=0.19
+#
+# GPU video encoding (VAAPI): ffmpeg here already has h264_vaapi; on amd64 the
+# image also carries Intel's VA driver (intel-media-driver, plus its gmmlib
+# dependency, about 40 MB; Alpine's build includes Intel's pre-built shader
+# kernels, i.e. upstream's default "Full Feature Build"). It does nothing until a
+# GPU is passed in with docker-compose.hwaccel.yml; without one every build is
+# software. Alpine builds it for x86_64 only, hence the TARGETARCH test. AMD is
+# not shipped (RL-48). LIBVA_DRIVER_NAME is deliberately not set: libva picks the
+# driver from the GPU's PCI ID, and you can set it yourself to override.
+ARG TARGETARCH
+RUN apk upgrade --no-cache \
+    && apk add --no-cache ffmpeg~=8.1 tini~=0.19 \
+    && if [ "$TARGETARCH" = "amd64" ]; then apk add --no-cache intel-media-driver~=26.2; fi
 
 WORKDIR /app
 
@@ -29,6 +41,8 @@ RUN adduser -D -u 1000 app \
 USER 1000
 
 ENV PYTHONUNBUFFERED=1
+# Tells the build log why a GPU probe failed ("the image ships Intel's driver only").
+ENV REOLAPSE_CONTAINER=1
 EXPOSE 8080
 
 # Health check targets the web role. The capture/scheduler services don't
