@@ -15,7 +15,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution`.
 
 ### Fixed
-- A daily build no longer loses most of its frames when a few snapshots have another resolution ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)): odd frames are skipped, or resized, before ffmpeg reads them. Event clips now skip unreadable frames too.
+- A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
 
 ## [0.7.0] - 2026-12-07
 
