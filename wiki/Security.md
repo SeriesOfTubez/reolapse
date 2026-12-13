@@ -128,3 +128,14 @@ gh attestation verify oci://ghcr.io/seriesoftubez/reolapse:0.7.0 --repo SeriesOf
 Both commands print an error and exit non-zero if the image doesn't check out.
 The `:edge` image is signed and attested too, but by a run on `main`, so the
 cosign command above (which only accepts release tags) won't match it.
+
+Test images (`:0.8.0-rc.1` and similar) are published by hand from a
+`release/*` branch for testers before a release. They are signed and attested
+the same way, by a run on that branch, so the identity names the branch.
+They are for testing only; run a release for anything you rely on.
+
+```
+cosign verify ghcr.io/seriesoftubez/reolapse:0.8.0-rc.1 \
+  --certificate-identity-regexp '^https://github\.com/SeriesOfTubez/reolapse/\.github/workflows/publish-image\.yml@refs/heads/release/.*$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
