@@ -13,6 +13,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Docker: the amd64 image includes Intel's VA driver; `docker-compose.hwaccel.yml` gives the device to the scheduler.
 - Capture checks each snapshot's size against the camera's main-stream setting (`capture.resolution_check`). A wrong-sized frame is kept in `offsize/`, not built, and counts as a missed frame (`wrong_size`).
 - `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution`.
+- `test-camera` (`camera_check.py`): checks what a camera answers to (snapshot URLs, ONVIF, RTSP) and prints a pass/fail report with passwords and the host masked, plus a camera report issue form. Capture still works for Reolink devices only.
 
 ### Fixed
 - A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
