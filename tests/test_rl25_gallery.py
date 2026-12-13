@@ -34,6 +34,8 @@ from webapp import app as webapp  # noqa: E402
 from test_rl24_dashboard import cfg_for, make_mp4  # noqa: E402
 
 JPEG = b"\xff\xd8\xff\xe0JFIF"
+# A real (tiny) JPEG for tests that go through the size check (RL-46).
+REAL_JPEG = (Path(__file__).resolve().parent / "fixtures" / "frame_64x48.jpg").read_bytes()
 
 
 class Recorder:
@@ -857,7 +859,7 @@ class SpriteDetailSetting(Base):
         self.cfg["daily_video"] = {"fps": 10, "crf": 30}
         frames = [self.tmp / "080000.jpg", self.tmp / "080100.jpg", self.tmp / "080200.jpg"]
         for f in frames:
-            f.write_bytes(JPEG)
+            f.write_bytes(REAL_JPEG)
         date = dt.date(2026, 12, 1)
         seen = {}
 
@@ -885,7 +887,7 @@ class SpriteDetailSetting(Base):
         archived = self.root / "yearly_frames" / "front" / "2026"
         archived.mkdir(parents=True)
         for name in ("12-01_080000.jpg", "12-01_080100.jpg", "12-01_080200.jpg"):
-            (archived / name).write_bytes(JPEG)
+            (archived / name).write_bytes(REAL_JPEG)
         with mock.patch.object(bt, "build_video", spy("yearly")), \
                 mock.patch.object(bt, "usable_frames", side_effect=lambda f, _l: f), \
                 mock.patch.object(bt, "prune_yearly_videos"):
@@ -1141,57 +1143,51 @@ class SpriteRedoWeb(Base):
                       webapp={"config_passcode_hash": webapp.hash_passcode("1234")})
         return self.client(cfg)
 
-    def test_build_thumbs_redo_spawns_the_redo_command(self):
+    def requests(self):
+        return [common.read_build_request(self.cfg, p)[0] for p in common.pending_build_requests(self.cfg)]
+
+    def test_build_thumbs_redo_queues_the_redo_request(self):
         with mock.patch.object(webapp.subprocess, "Popen") as popen:
             res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True})
-        self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-        argv = popen.call_args.args[0]
-        self.assertIsInstance(argv, list, "an argument list, never a shell string")
-        self.assertEqual(argv[1], str(webapp.APP_ROOT / "build_timelapse.py"))
-        self.assertEqual(argv[2:4], ["thumbs", "--redo"])
-        self.assertNotIn("--wait", argv)
-        self.assertIs(popen.call_args.kwargs.get("shell"), None)
+        self.assertEqual(res.status_code, 202, res.get_data(as_text=True))
+        self.assertEqual(popen.call_count, 0, "the web service never starts the build itself")
+        [req] = self.requests()
+        self.assertEqual((req["kind"], req["redo"], req["camera"], req["source"]),
+                         ("thumbs", True, None, "web"))
         self.assertEqual(res.get_json()["kind"], "thumbs")
 
     def test_build_thumbs_redo_with_a_camera(self):
-        with mock.patch.object(webapp.subprocess, "Popen") as popen:
-            res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True, "camera": "back"})
-        self.assertEqual(res.status_code, 200)
-        argv = popen.call_args.args[0]
-        self.assertEqual(argv[argv.index("--camera") + 1], "back")
-        with mock.patch.object(webapp.subprocess, "Popen") as popen:
-            res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True, "camera": "nope"})
+        res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True, "camera": "back"})
+        self.assertEqual(res.status_code, 202)
+        self.assertEqual([r["camera"] for r in self.requests()], ["back"])
+        res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True, "camera": "nope"})
         self.assertEqual(res.status_code, 400)
-        self.assertEqual(popen.call_count, 0)
+        self.assertEqual(len(self.requests()), 1, "the refused request queued nothing")
 
     def test_build_thumbs_without_redo_is_refused(self):
-        with mock.patch.object(webapp.subprocess, "Popen") as popen:
-            res = self.client().post("/api/build", json={"kind": "thumbs"})
+        res = self.client().post("/api/build", json={"kind": "thumbs"})
         self.assertEqual(res.status_code, 400)
-        self.assertEqual(popen.call_count, 0)
+        self.assertEqual(self.requests(), [])
 
     def test_build_thumbs_needs_the_config_login(self):
-        with mock.patch.object(webapp.subprocess, "Popen") as popen:
-            res = self.locked_client().post("/api/build", json={"kind": "thumbs", "redo": True})
+        res = self.locked_client().post("/api/build", json={"kind": "thumbs", "redo": True})
         self.assertEqual(res.status_code, 401)
-        self.assertEqual(popen.call_count, 0)
+        self.assertEqual(self.requests(), [])
 
     def test_build_thumbs_is_a_409_while_a_build_runs(self):
         running = {"state": "running", "kind": "daily", "label": "x"}
-        with mock.patch.object(webapp.subprocess, "Popen") as popen, \
-                mock.patch.object(webapp, "read_build_status", return_value=running):
+        with mock.patch.object(webapp, "read_build_status", return_value=running):
             res = self.client().post("/api/build", json={"kind": "thumbs", "redo": True})
         self.assertEqual(res.status_code, 409)
-        self.assertEqual(popen.call_count, 0)
+        self.assertEqual(self.requests(), [])
 
-    def test_a_thumbs_launch_never_writes_a_history_line(self):
-        with mock.patch.object(webapp.subprocess, "Popen"):
-            self.client().post("/api/build", json={"kind": "thumbs", "redo": True})
+    def test_a_thumbs_request_never_writes_a_history_line(self):
+        self.client().post("/api/build", json={"kind": "thumbs", "redo": True})
         self.assertFalse(common.build_history_path(self.cfg).exists())
 
-    def test_a_launch_failure_returns_a_fixed_message_without_the_exception_text(self):
+    def test_a_queue_failure_returns_a_fixed_message_without_the_exception_text(self):
         for body in ({"kind": "thumbs", "redo": True}, {"kind": "daily", "date": "2020-01-02"}):
-            with mock.patch.object(webapp.subprocess, "Popen",
+            with mock.patch.object(webapp, "queue_build",
                                    side_effect=OSError("/srv/secret/venv/bin/python: denied")), \
                     self.assertLogs("reolapse.web", "ERROR"):
                 res = self.client().post("/api/build", json=body)

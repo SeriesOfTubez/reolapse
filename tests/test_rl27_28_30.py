@@ -30,7 +30,8 @@ from webapp import app as webapp  # noqa: E402
 from test_rl24_dashboard import cfg_for  # noqa: E402
 from test_webapp_fields import Env as WebEnv, base_config  # noqa: E402
 
-JPEG = b"\xff\xd8\xff\xe0 frame"
+# A real (tiny) JPEG: the build reads each frame's size from its header (RL-46).
+JPEG = (Path(__file__).resolve().parent / "fixtures" / "frame_64x48.jpg").read_bytes()
 APP_JS = (ROOT / "webapp" / "static" / "js" / "app.js").read_text(encoding="utf-8")
 MODEL_JS = (ROOT / "webapp" / "static" / "js" / "model.js").read_text(encoding="utf-8")
 EXAMPLE = (ROOT / "config.example.yaml").read_text(encoding="utf-8")
