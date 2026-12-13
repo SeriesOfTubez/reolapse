@@ -312,13 +312,20 @@ class Callers(unittest.TestCase):
             scheduler.run("yearly")
         self.assertIn("--wait", run.call_args.args[0])
 
-    def test_night_build_passes_wait(self):
+    def test_night_build_is_queued_not_launched(self):
         import datetime as dt
-        with mock.patch.object(capture.subprocess, "Popen") as popen:
-            capture.trigger_night_build("/x/config.yaml", dt.date(2026, 12, 5), "front")
-        argv = popen.call_args.args[0]
-        self.assertIn("--wait", argv)
-        self.assertEqual(argv[argv.index("--camera") + 1], "front")
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = {"storage": {"root": Path(tmp)},
+                   "cameras": [{"name": "front", "host": "192.0.2.20", "channel": 0,
+                                "username": "admin", "password": "x"}]}
+            with mock.patch.object(subprocess, "Popen") as popen:
+                capture.trigger_night_build(cfg, dt.date(2026, 12, 5), "front")
+            self.assertEqual(popen.call_count, 0)
+            [request] = common.pending_build_requests(cfg)
+            clean, problem = common.read_build_request(cfg, request)
+        self.assertIsNone(problem)
+        self.assertEqual((clean["kind"], clean["date"], clean["camera"], clean["source"]),
+                         ("daily", "2026-12-05", "front", "capture"))
 
     def test_systemd_units_pass_wait(self):
         for unit in ("daily", "yearly"):
@@ -327,13 +334,13 @@ class Callers(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             self.assertIn(f"build_timelapse.py {unit} --wait", lines[0])
 
-    def test_web_build_does_not_pass_wait(self):
+    def test_web_build_is_queued_not_launched(self):
         with tempfile.TemporaryDirectory() as tmp:
             tmp = Path(tmp)
             (tmp / "data").mkdir()
             cfg_path = tmp / "config.yaml"
             cfg_path.write_text(yaml.safe_dump({
-                "cameras": [{"name": "front", "host": "192.168.1.20", "channel": 0,
+                "cameras": [{"name": "front", "host": "192.0.2.20", "channel": 0,
                              "username": "admin", "password": "x"}],
                 "capture": {"interval_seconds": 60},
                 "storage": {"root": str(tmp / "data")},
@@ -342,14 +349,13 @@ class Callers(unittest.TestCase):
             state.mkdir()
             with mock.patch.dict(os.environ, {"STATE_DIRECTORY": str(state)}), \
                     mock.patch.object(webapp.subprocess, "Popen") as popen:
-                app = webapp.create_app(common.load_config(str(cfg_path)), cfg_path)
+                cfg = common.load_config(str(cfg_path))
+                app = webapp.create_app(cfg, cfg_path)
                 res = app.test_client().post(
                     "/api/build", json={"kind": "daily", "date": "2020-01-02"})
-            self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
-            argv = popen.call_args.args[0]
-            self.assertIn("build_timelapse.py", " ".join(argv))
-            self.assertIn("daily", argv)
-            self.assertNotIn("--wait", argv)
+            self.assertEqual(res.status_code, 202, res.get_data(as_text=True))
+            self.assertEqual(popen.call_count, 0)
+            self.assertEqual(len(common.pending_build_requests(cfg)), 1)
 
 
 FAKE_FFMPEG = "#!/bin/sh\nexit 0\n"

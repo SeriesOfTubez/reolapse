@@ -318,7 +318,8 @@ video in about 45–50 minutes; encoding is the bottleneck and threads across
 available cores. See the
 [Storage & Performance](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#performance)
 wiki page for tuning options and what the Storage tab tracks for your own
-hardware.
+hardware. An Intel GPU can do the encoding about 6 times faster (see
+[Hardware encoding](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#hardware-encoding-vaapi)).
 
 ## Usage
 

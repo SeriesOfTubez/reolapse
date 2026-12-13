@@ -1501,6 +1501,7 @@ const REASON_LABELS = {
   bad_response: "bad response (not a JPEG)",
   http_error: "HTTP error",
   write_failed: "disk write failed",
+  wrong_size: "snapshot of the wrong size (kept in offsize/)",
   error: "other error",
 };
 
@@ -1551,8 +1552,9 @@ async function startBuild(label, camera, btn, kind = "daily") {
     toast("error", "Could not start the build: " + (data.error || res.status));
     return false;
   }
-  toast("success", kind === "thumbs" ? "Remaking the hover previews. Progress shows in the header."
-                                      : `Build started${label ? " for " + label : ""}.`);
+  // The web service only queues the build; the build runner starts it within seconds.
+  toast("success", kind === "thumbs" ? "Queued: remaking the hover previews. Progress shows in the header."
+                                      : `Build queued${label ? " for " + label : ""}. Progress shows in the header.`);
   pollBuildStatus();   // surface it in the header without waiting for the next tick
   return true;
 }
@@ -2916,6 +2918,12 @@ function buildCaptureSection() {
     + "halving it doubles frame count, storage, and video length alike. Minimum 10s — faster polling risks "
     + "overloading the camera/NVR.",
     numberField("capture.interval_seconds", {default: 60, min: 10})));
+  sec.appendChild(fieldRow("Check snapshot resolution",
+    "Asks each camera what resolution its main stream is set to, and keeps a snapshot of any other size "
+    + "(the camera sometimes answers with its small sub-stream picture) in the day's offsize/ folder instead "
+    + "of the timelapse. Those frames count as missed on Camera availability. Turn it off if a camera "
+    + "misbehaves when asked; a camera that cannot be asked is simply not checked.",
+    checkboxField("capture.resolution_check", {default: true})));
   sec.appendChild(fieldRow("Auto daylight window",
     "Instead of a fixed clock window, computes actual sunrise/sunset for your location each day and captures "
     + "only within it (plus the buffer below). Useful for cameras that switch to IR/black-and-white at night — "
@@ -3127,14 +3135,21 @@ function buildVideoSection() {
     + "compression artifacts and smaller files. There's no fixed unit; each step up or down roughly halves or "
     + "doubles the file size. 18-23 is the commonly recommended \"visually lossless to very good\" range for "
     + "x264 — 18 looks close to the source but costs more disk, 23 is noticeably more compressed but much "
-    + "smaller. This project defaults to 20 as a middle ground.",
+    + "smaller. This project defaults to 20 as a middle ground. Hardware encoding (Encoder, below) uses "
+    + "this number as its quality target too.",
     numberField("daily_video.crf", {default: 20})));
   daily.appendChild(fieldRow("Encode preset", "x264's speed-vs-compression tradeoff during encoding. Slower "
     + "presets (toward veryslow) spend more CPU time finding a smaller file at the same Quality (CRF) above; "
     + "faster presets (toward ultrafast) encode quicker but produce a larger file for the same quality. This "
     + "only affects encode time and file size — not the frame rate or resolution of the result. \"medium\" is "
-    + "ffmpeg's own default and a reasonable starting point.",
+    + "ffmpeg's own default and a reasonable starting point. Applies to software encoding only: the "
+    + "hardware encoder ignores it.",
     selectField("daily_video.preset", X264_PRESETS, {default: "medium"})));
+  daily.appendChild(fieldRow("Encoder", "auto uses the GPU when an Intel GPU is available (about 6 times "
+    + "faster in testing, at slightly lower quality for the same file size) and falls back to software "
+    + "automatically if the GPU cannot encode; software always uses the CPU. Applies to daily, yearly and "
+    + "event videos. Encode preset applies to software only.",
+    selectField("daily_video.encoder", ["auto", "software"], {default: "auto"})));
   daily.appendChild(fieldRow("Deflicker window", "Number of neighboring frames averaged together to smooth out "
     + "brightness flicker between snapshots. Common with auto-exposure cameras, especially at dawn/dusk or in "
     + "changing cloud cover. Larger windows smooth more but can blur fast lighting changes; 0 disables "
@@ -3152,16 +3167,30 @@ function buildVideoSection() {
 
   // Yearly and event-clip encoding: their own keys and defaults, behind a fold.
   const adv = h("details", {class: "cfg-advanced"},
-    h("summary", {text: "Advanced: yearly and event-clip encoding"}));
+    h("summary", {text: "Advanced: hardware encoding, frame sizes, yearly and event-clip encoding"}));
+  const hardware = groupBox("Hardware encoding and frame sizes");
+  hardware.appendChild(fieldRow("VAAPI device", "The render node the hardware encoder uses when Encoder is "
+    + "auto. The default is the first GPU. It has to be a device under /dev/dri/.",
+    textField("daily_video.vaapi_device", {mono: true, default: "/dev/dri/renderD128"})));
+  hardware.appendChild(fieldRow("Max mismatched frames", "A day's frames normally share one size. When some "
+    + "are another size (a camera that briefly reported its sub-stream), up to this many are skipped; more "
+    + "than this are resized to the day's usual size instead. 0 always resizes. Applies to daily videos and "
+    + "event clips.",
+    numberField("daily_video.max_mismatched_frames", {default: 360, min: 0, max: 100000})));
   const yearly = groupBox("Yearly video");
   yearly.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered yearly video, in frames per "
     + "second — same idea as Daily video's Frame rate above.", numberField("yearly.fps", {default: 30})));
   yearly.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video, on the same scale as Daily video's "
-    + "Quality (CRF) above. Lower is higher quality and bigger file, higher is more compressed and smaller.",
+    + "Quality (CRF) above. Lower is higher quality and bigger file, higher is more compressed and smaller. "
+    + "The hardware encoder uses it as its quality target too.",
     numberField("yearly.crf", {default: 20})));
   yearly.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for the yearly video — same "
-    + "tradeoff as Daily video's Encode preset above.",
+    + "tradeoff as Daily video's Encode preset above (software encoding only; the hardware encoder ignores it).",
     selectField("yearly.preset", X264_PRESETS, {default: "medium"})));
+  yearly.appendChild(fieldRow("Mismatched frames", "Archived frames are permanent, so a frame of another size "
+    + "than the year's usual one is resized to it by default. Choose drop to leave such frames out of the "
+    + "yearly video instead.",
+    selectField("yearly.mismatched_resolution", ["resize", "drop"], {default: "resize"})));
   yearly.appendChild(fieldRow("Deflicker window", "Frames averaged to smooth exposure flicker in the yearly "
     + "video — same idea as Daily video's Deflicker window above, just wider by default since exposure varies "
     + "more day-to-day than minute-to-minute.", numberField("yearly.deflicker_size", {default: 15})));
@@ -3169,10 +3198,11 @@ function buildVideoSection() {
   clips.appendChild(fieldRow("Frame rate (fps)", "Playback speed of event clips, in frames per second — same "
     + "idea as Daily video's Frame rate.", numberField("events_video.fps", {default: 30})));
   clips.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips, on the same scale as Daily video's "
-    + "Quality (CRF). Lower is higher quality and bigger file, higher is more compressed and smaller.",
+    + "Quality (CRF). Lower is higher quality and bigger file, higher is more compressed and smaller. "
+    + "The hardware encoder uses it as its quality target too.",
     numberField("events_video.crf", {default: 20})));
   clips.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for event clips — same "
-    + "tradeoff as Daily video's Encode preset.",
+    + "tradeoff as Daily video's Encode preset (software encoding only; the hardware encoder ignores it).",
     selectField("events_video.preset", X264_PRESETS, {default: "medium"})));
   clips.appendChild(fieldRow("Deflicker window",
     "Frames averaged to smooth exposure flicker in event clips. Defaults to 0 (off) here specifically because "
@@ -3180,7 +3210,7 @@ function buildVideoSection() {
     + "concern (e.g. snow) can look better. Per-tag overrides aren't editable in this UI — set "
     + "events_video.deflicker_by_tag directly in config.yaml.",
     numberField("events_video.deflicker_size", {default: 0})));
-  adv.append(yearly, clips);
+  adv.append(hardware, yearly, clips);
   sec.appendChild(adv);
 
   return sec;
@@ -3941,7 +3971,8 @@ const HOME_RENDER = {
         badge = h("span", {class: `type-chip night-status is-${r.status}`, text: r.statusLabel,
                            title: r.status === "ok" ? "Built" : "No outcome recorded for this night"});
       }
-      const notes = [r.reason ? h("div", {class: "night-note is-failed", text: r.reason}) : null]
+      const notes = [r.reason ? h("div", {class: "night-note is-failed", text: r.reason}) : null,
+                     r.encoderLabel ? h("div", {class: "night-note", text: r.encoderLabel}) : null]
         .concat(r.retries.map(t => h("div", {class: `night-note${t.ok ? "" : " is-failed"}`, text: t.text})))
         .filter(Boolean);
       return h("li", {class: "night-row"},
@@ -4131,7 +4162,7 @@ async function showBuildFailure(entry, opts) {
   // Nightly builds run under reolapse-daily, night-mode builds are started by
   // capture, and Rebuild / Redo previews by the web app: name all three.
   const logs = "Check the service logs for the reason: "
-    + "`journalctl -u reolapse-daily -u reolapse-web -u reolapse-capture`";
+    + "`journalctl -u reolapse-daily -u reolapse-build -u reolapse-web -u reolapse-capture`";
   const rebuildable = !readOnly && (kind === "daily" || kind === "yearly") && last.label;
   const trigger = (opts && opts.trigger) || document.getElementById("build-indicator");
   const again = await confirmDialog({
@@ -4166,7 +4197,10 @@ async function pollBuildStatus() {
     const running = s.state === "running";
     const last = s.last || {};
     _lastBuild = s.last || null;
-    const failed = !running && last.ok === false;
+    // Builds the web app or capture queued that the build runner has not started yet.
+    const queued = Array.isArray(s.queued) ? s.queued : [];
+    const waiting = !running && queued.length > 0;
+    const failed = !running && !waiting && last.ok === false;
     el.classList.toggle("build-failed", failed);
     // Keyboard users get the same details the click opens.
     if (failed) { el.setAttribute("role", "button"); el.tabIndex = 0; }
@@ -4181,6 +4215,21 @@ async function pollBuildStatus() {
       if (s.detail) el.append(` — ${s.detail}`);
       el.append("…");
       el.title = el.textContent.trim();   // full text when the header truncates
+      el.hidden = false;
+    } else if (waiting) {
+      // Queued, not started. Say since when once it has waited a little, so a
+      // build runner that is not running shows up instead of failing silently.
+      const first = queued[0];
+      const since = Date.parse(first.requested_at || "");
+      const late = Number.isFinite(since) && Date.now() - since > 60000;
+      el.textContent = "";
+      el.appendChild(h("span", {class: "build-dot", "aria-hidden": "true"}));
+      el.append(first.kind === "thumbs" ? "Queued: remaking hover previews"
+                                         : `Queued: ${first.kind} build${first.label ? " for " + first.label : ""}`);
+      if (queued.length > 1) el.append(` (+${queued.length - 1} more)`);
+      if (late) el.append(` since ${new Date(since).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`);
+      el.title = late ? "Waiting for the build runner (reolapse-build.service, or the scheduler in Docker)"
+                      : "Waiting for the build runner to start it";
       el.hidden = false;
     } else if (last.ok === false) {
       // A failed build used to render nothing at all -- the indicator simply

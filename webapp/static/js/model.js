@@ -453,6 +453,8 @@
     "mqtt.tls_ca", "mqtt.node_id", "mqtt.discovery_prefix", "mqtt.base_url",
     "mqtt.publish_interval_seconds",
   ], {by: ["capture"]});
+  // The snapshot resolution check (RL-46) runs in capture and is re-read on every reload.
+  tag("now", ["capture.resolution_check"], {by: ["capture"]});
   // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
   tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
@@ -460,34 +462,38 @@
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
               "webapp.attention_disk_warn_pct"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:1157", "daily_video.crf": "build_timelapse.py:1157",
-    "daily_video.deflicker_size": "build_timelapse.py:1158",
-    "daily_video.max_height": "build_timelapse.py:1159",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:904",
-    "daily_video.preset": "build_timelapse.py:1161",
-    "daily_video.include_events": "common.py:387",
-    "daily_video.retention_days": "build_timelapse.py:1192",
-    "cameras.*.include_events_in_daily": "common.py:385",
-    "yearly.fps": "build_timelapse.py:1555", "yearly.crf": "build_timelapse.py:1555",
-    "yearly.deflicker_size": "build_timelapse.py:1556", "yearly.preset": "build_timelapse.py:1559",
-    "yearly.min_days_before_render": "build_timelapse.py:1534",
-    "yearly.archive_frames_per_day": "build_timelapse.py:946",
-    "yearly.video_frames_per_day": "build_timelapse.py:984",
-    "yearly.video_window": "build_timelapse.py:983",
-    "yearly.retention_years": "build_timelapse.py:1217",
-    "events_video.tags": "build_timelapse.py:1433",
-    "events_video.min_seconds": "common.py:411",
-    "events_video.gap_minutes": "common.py:442",
-    "events_video.fps": "build_timelapse.py:1465", "events_video.crf": "build_timelapse.py:1465",
-    "events_video.deflicker_size": "build_timelapse.py:1446",
-    "events_video.preset": "build_timelapse.py:1472",
-    "events_video.retention_days": "build_timelapse.py:1240",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:276",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1642",
-    "storage.sprite_detail": "build_timelapse.py:1165",
-    "storage.build_history_days": "common.py:862",
-    "daily_video.retry_attempts": "build_timelapse.py:639",
-    "daily_video.retry_per_night": "build_timelapse.py:685",
+    "daily_video.fps": "build_timelapse.py:1598", "daily_video.crf": "build_timelapse.py:1598",
+    "daily_video.deflicker_size": "build_timelapse.py:1599",
+    "daily_video.max_height": "build_timelapse.py:1600",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:1239",
+    "daily_video.preset": "build_timelapse.py:1602",
+    "daily_video.include_events": "common.py:389",
+    "daily_video.retention_days": "build_timelapse.py:1636",
+    "cameras.*.include_events_in_daily": "common.py:387",
+    "yearly.fps": "build_timelapse.py:2029", "yearly.crf": "build_timelapse.py:2029",
+    "yearly.deflicker_size": "build_timelapse.py:2030", "yearly.preset": "build_timelapse.py:2033",
+    "yearly.min_days_before_render": "build_timelapse.py:2007",
+    "yearly.archive_frames_per_day": "build_timelapse.py:1370",
+    "yearly.video_frames_per_day": "build_timelapse.py:1408",
+    "yearly.video_window": "build_timelapse.py:1407",
+    "yearly.retention_years": "build_timelapse.py:1661",
+    "events_video.tags": "build_timelapse.py:1878",
+    "events_video.min_seconds": "common.py:413",
+    "events_video.gap_minutes": "common.py:444",
+    "events_video.fps": "build_timelapse.py:1913", "events_video.crf": "build_timelapse.py:1913",
+    "events_video.deflicker_size": "build_timelapse.py:1891",
+    "events_video.preset": "build_timelapse.py:1920",
+    "events_video.retention_days": "build_timelapse.py:1684",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:287",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:2127",
+    "storage.sprite_detail": "build_timelapse.py:1606",
+    "storage.build_history_days": "common.py:1235",
+    "daily_video.retry_attempts": "build_timelapse.py:650",
+    "daily_video.retry_per_night": "build_timelapse.py:696",
+    "daily_video.max_mismatched_frames": "build_timelapse.py:1313",
+    "yearly.mismatched_resolution": "build_timelapse.py:1995",
+    "daily_video.encoder": "build_timelapse.py:1025",
+    "daily_video.vaapi_device": "build_timelapse.py:1028",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -922,6 +928,8 @@
   // still visible; a night with no recorded duration has no bar. Status comes from
   // ok: true -> "ok", false -> "failed", anything else -> "unknown" (no history line).
   const NIGHT_ROWS = 7;
+  const NIGHT_ENCODERS = {h264_vaapi: "encoded on the GPU", libx264: "encoded in software",
+                          mixed: "encoded on the GPU and in software"};
   function nightRows(nights, limit) {
     const n = limit || NIGHT_ROWS;
     const shown = (Array.isArray(nights) ? nights : [])
@@ -942,6 +950,8 @@
         status,
         statusLabel: status === "ok" ? "OK" : status === "failed" ? "Failed" : "—",
         reason: status === "failed" ? String(x.reason || "") : "",
+        // Which encoder made the night's videos (RL-45); empty for nights from before it was recorded.
+        encoderLabel: Object.prototype.hasOwnProperty.call(NIGHT_ENCODERS, x.encoder) ? NIGHT_ENCODERS[x.encoder] : "",
         retries: (Array.isArray(x.retries) ? x.retries : []).filter(r => r && typeof r.label === "string")
           .map(r => ({label: r.label, ok: r.ok === true,
                       text: `retried ${shortDate(r.label)} ${r.ok === true ? "✓" : "✗"}`})),
