@@ -174,6 +174,13 @@ class Probing(unittest.TestCase):
         self.assertRegex(out, r"PASS\s+200 image/jpeg 800x600")
         self.assertEqual(code, 0)
 
+    def test_env_var_name_not_printed(self):
+        c = self.cam(lambda h: h.send(404))
+        code, out, err = run([c.target, "--user", USER, "--password-env", "RL41_CAM_SECRET_VAR"],
+                             {"RL41_CAM_SECRET_VAR": PW})
+        self.assertIn("login    user set, password set", out, "the login line must have printed")
+        self.assertNotIn("RL41_CAM_SECRET_VAR", out + err)
+
     def test_reolink_json_error_200_is_fail(self):
         c = self.cam(lambda h: h.send(200, b'[{"error":{"detail":"please login first"}}]',
                                       {"Content-Type": "application/json"}))
@@ -373,13 +380,14 @@ class Masking(unittest.TestCase):
         self.assert_clean(*outs)
 
     def test_masking_functions_directly(self):
-        m = cc.mask_secrets
-        self.assertEqual(m(f"x={PW}", USER, PW), "x=***")
-        self.assertEqual(m(f"x={quote_plus(PW)}", USER, PW), "x=***")
-        self.assertEqual(m(f"x={quote(PW, safe='')}", USER, PW), "x=***")
-        self.assertEqual(m(f"u {USER} {quote_plus(USER)}", USER, PW), "u *** ***")
-        self.assertEqual(m("rtsp://bob:zz@h/x", USER, PW), "rtsp://***:***@h/x")
-        self.assertEqual(m("/a?usr=bob&pwd=zz&cmd=1", USER, PW), "/a?usr=***&pwd=***&cmd=1")
+        m = cc.Redactor(USER, PW)
+        self.assertEqual(m(f"x={PW}"), "x=***")
+        self.assertEqual(m(f"x={quote_plus(PW)}"), "x=***")
+        self.assertEqual(m(f"x={quote(PW, safe='')}"), "x=***")
+        self.assertEqual(m(f"u {USER} {quote_plus(USER)}"), "u *** ***")
+        self.assertEqual(m("rtsp://bob:zz@h/x"), "rtsp://***:***@h/x")
+        self.assertEqual(m("/a?usr=bob&pwd=zz&cmd=1"), "/a?usr=***&pwd=***&cmd=1")
+        self.assertEqual(cc.Redactor(None, None)("plain"), "plain")
 
     def test_host_masking(self):
         c = self.cam(lambda h: h.send(200, make_jpeg(), {"Content-Type": "image/jpeg"}))

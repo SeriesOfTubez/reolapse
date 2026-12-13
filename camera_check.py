@@ -149,15 +149,24 @@ _QUERY_CRED = re.compile(r"(?i)\b(user|usr|username|password|pwd|pass)=[^&\s'\"]
 _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]*@")
 
 
-def mask_secrets(text, user, password):
-    """Replace the password and the user name (raw, quote_plus, quote), URL
-    userinfo and credential-looking query values."""
-    text = str(text)
-    for secret in (password, user):
-        for form in sorted(_forms(secret), key=len, reverse=True):
+class Redactor:
+    """Replaces the user name and password (raw, quote_plus, quote), URL
+    userinfo and credential-looking query values with ***.
+
+    Built once from the credentials. Everything that prints (result lines,
+    --report, --json, error messages) gets only a Redactor, never the
+    credentials themselves."""
+
+    def __init__(self, user, password):
+        forms = _forms(password) | _forms(user)
+        self._forms = sorted(forms, key=len, reverse=True)
+
+    def __call__(self, text):
+        text = str(text)
+        for form in self._forms:
             text = text.replace(form, "***")
-    text = _USERINFO.sub(r"\1***:***@", text)
-    return _QUERY_CRED.sub(lambda m: m.group(1) + "=***", text)
+        text = _USERINFO.sub(r"\1***:***@", text)
+        return _QUERY_CRED.sub(lambda m: m.group(1) + "=***", text)
 
 
 def mask_host(text, host):
@@ -194,10 +203,12 @@ def parse_target(text):
 
 class Check:
     def __init__(self, target, user, password, *, timeout, max_auth_failures,
-                 verify_ssl, emit, channel=0):
+                 verify_ssl, emit, channel=0, redact=None):
         self.t = target
         self.host = target["host"]
+        # The credentials are only for requests. Output goes through self.redact.
         self.user, self.password = user, password
+        self.redact = redact or Redactor(user, password)
         self.timeout = timeout
         self.max_auth_failures = max_auth_failures
         self.verify = verify_ssl
@@ -210,17 +221,14 @@ class Check:
         self.challenge = None  # "Digest" / "Basic" / None
         self.open_ports = {}
 
-    # ---- masking / recording ----
-    def mask(self, text):
-        return mask_secrets(text, self.user, self.password)
-
+    # ---- recording ----
     def add(self, label, ok, detail, *, kind="info", status=None, width=None,
             height=None, nbytes=None, seconds=None):
         r = {
-            "method": self.mask(label), "kind": kind, "ok": ok, "status": status,
+            "method": self.redact(label), "kind": kind, "ok": ok, "status": status,
             "width": width, "height": height, "bytes": nbytes,
             "seconds": None if seconds is None else round(seconds, 2),
-            "detail": self.mask(detail),
+            "detail": self.redact(detail),
         }
         self.results.append(r)
         self.emit(self.format_line(len(self.results), r))
@@ -279,14 +287,14 @@ class Check:
     def _body_prefix(self, body):
         text = body[:BODY_PREFIX_CHARS].decode("ascii", "replace")
         text = "".join(c if c.isprintable() else "." for c in text)
-        return self.mask(text)
+        return self.redact(text)
 
     def _exc_detail(self, e):
         if isinstance(e, requests.Timeout):
             return f"no answer within {self.timeout:g} s"
         if isinstance(e, requests.ConnectionError):
-            return "connection failed: " + self.mask(str(e))[:120]
-        return f"{type(e).__name__}: {self.mask(str(e))[:120]}"
+            return "connection failed: " + self.redact(str(e))[:120]
+        return f"{type(e).__name__}: {self.redact(str(e))[:120]}"
 
     # ---- steps ----
     def check_port(self, port):
@@ -353,7 +361,7 @@ class Check:
         if 300 <= st < 400:
             loc = r.headers.get("Location", "")
             same = urlsplit(loc).netloc in ("", urlsplit(url).netloc)
-            where = "to another host" if not same else f"to {self.mask(loc)[:80]}"
+            where = "to another host" if not same else f"to {self.redact(loc)[:80]}"
             return self.add(label, False, f"HTTP {st}, redirected {where} - not followed" + tls,
                             kind="snapshot", status=st, seconds=secs)
         dims = parse_jpeg(body) if st == 200 else None
@@ -417,7 +425,7 @@ class Check:
             return self.add(label, False, "ffmpeg timed out", kind="snapshot",
                             seconds=time.monotonic() - t0)
         except OSError as e:
-            return self.add(label, None, f"could not run ffmpeg: {self.mask(str(e))[:80]}")
+            return self.add(label, None, f"could not run ffmpeg: {self.redact(str(e))[:80]}")
         secs = time.monotonic() - t0
         dims = parse_jpeg(proc.stdout) if proc.returncode == 0 else None
         if dims:
@@ -618,16 +626,15 @@ def main(argv=None):
 
     quiet = args.report or args.json
     out = (lambda s: None) if quiet else print
-    secrets = (user, password)
+    redact = Redactor(user, password)
     try:
         urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
         chk = Check(target, user, password, timeout=args.timeout,
                     max_auth_failures=args.max_auth_failures,
-                    verify_ssl=args.verify_ssl, emit=out, channel=channel)
+                    verify_ssl=args.verify_ssl, emit=out, channel=channel, redact=redact)
         version = common.APP_VERSION
         out(f"{PROG} {version} (ReoLapse)  {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC")
-        login = "no login (unauthenticated probes only)" if not user else (
-            "user set, password set" + (f" (from env {args.password_env})" if args.password_env else ""))
+        login = "user set, password set" if user else "no login (unauthenticated probes only)"
         out(f"target   {chk.host}\nlogin    {login}\n")
         chk.run()
         summary, _ = chk.summary()
@@ -647,10 +654,10 @@ def main(argv=None):
         print("interrupted", file=sys.stderr)
         return 1
     except Exception as e:  # never a traceback to the user
-        msg = mask_secrets(f"{type(e).__name__}: {e}", *secrets)
+        msg = redact(f"{type(e).__name__}: {e}")
         print(f"{PROG}: unexpected error: {msg}", file=sys.stderr)
         if args.verbose:
-            print(mask_secrets(traceback.format_exc(), *secrets), file=sys.stderr)
+            print(redact(traceback.format_exc()), file=sys.stderr)
         return 1
 
 
