@@ -1559,7 +1559,32 @@ async function startBuild(label, camera, btn, kind = "daily") {
   return true;
 }
 
-function availCameraRow(c) {
+// Pause / resume for one camera, with "Paused · resumes 18:00" beside it.
+// `ctl` is {paused: {name: {since, until}}, repaint(): void}.
+function pauseToggle(name, ctl) {
+  const pause = (ctl.paused || {})[name];
+  const label = M.pauseLabel(pause);
+  const btn = h("button", {type: "button", class: "button is-small is-text",
+    text: pause ? "Resume" : "Pause",
+    title: pause ? `Resume capturing ${name}` : `Stop capturing ${name} until resumed (a deliberate pause is not counted as downtime)`});
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const r = await controlPost(pause ? "/api/control/resume" : "/api/control/pause", {camera: name});
+    btn.disabled = false;
+    if (!r.ok) {
+      toast("error", r.status === 401
+        ? "Pausing a camera needs the Config-page passcode \u2014 open the Config tab and sign in first."
+        : controlRefusal(r, pause ? "Resume the camera" : "Pause the camera"));
+      return;
+    }
+    toast("success", pause ? `Resumed ${name}.` : `Paused ${name}.`);
+    ctl.repaint();
+  };
+  return h("span", {class: "avail-pause"},
+    label ? h("span", {class: "avail-pause-label", text: label}) : null, btn);
+}
+
+function availCameraRow(c, pauseCtl) {
   const row = document.createElement("div");
   row.className = "avail-row";
 
@@ -1583,6 +1608,7 @@ function availCameraRow(c) {
   pctEl.className = "avail-pct";
   pctEl.textContent = pct === null ? "—" : pct + "%";
   line.appendChild(pctEl);
+  if (pauseCtl) line.appendChild(pauseToggle(c.camera, pauseCtl));
   row.appendChild(line);
 
   const bits = [];
@@ -1645,6 +1671,12 @@ async function renderAvailability() {
     return;
   }
 
+  let control = null;
+  try {
+    const cres = await fetch("/api/control");
+    if (cres.ok) control = await cres.json();
+  } catch (e) { /* the page works without the pause toggles */ }
+
   area.innerHTML = `<div id="cameras-view"></div>`;
   const view = area.querySelector("#cameras-view");
 
@@ -1668,6 +1700,8 @@ async function renderAvailability() {
       h("div", {class: "page-sub", text: "Frames captured against the schedule, last 14 days."})),
     h("div", {class: "build-row", role: "group", "aria-label": "Build videos for a date"},
       dateInput, selectWrap(camSel), go)));
+  const manualLine = control && M.manualLine(control.events);
+  if (manualLine) view.appendChild(h("div", {class: "avail-manual", role: "status", text: manualLine}));
   view.appendChild(explain("Build rebuilds the timelapse for a day from the frames still on disk. Only possible "
     + "while those frames survive the snapshot retention window — past that, the day is gone. "
     + "One build runs at a time.", "build-hint", "building videos"));
@@ -1684,7 +1718,9 @@ async function renderAvailability() {
       head.appendChild(rebuild);
     }
     const card = h("div", {class: "avail-day"}, head);
-    (day.cameras || []).forEach(c => card.appendChild(availCameraRow(c)));
+    const pauseCtl = control && day.date === today
+      ? {paused: control.paused, repaint: renderAvailability} : null;
+    (day.cameras || []).forEach(c => card.appendChild(availCameraRow(c, pauseCtl)));
     view.appendChild(card);
   });
 
@@ -3262,6 +3298,28 @@ function buildEventsSection() {
     + "overrides aren't editable in this UI — set events_video.gap_minutes_by_tag directly in config.yaml "
     + "(a hand-set value there survives a save from this page untouched).",
     numberField("events_video.gap_minutes", {default: 20, min: 0})));
+
+  const manual = groupBox("Manual events & control",
+    "\"Record now\" on Home captures at the Burst interval for a chosen number of minutes. Cameras with "
+    + "Events turned off are not affected. Pausing a camera (Capture health) stops its frames without "
+    + "counting as downtime.");
+  manual.appendChild(fieldRow("Default length (minutes)", "What Record now starts with, and what an "
+    + "MQTT command without a length uses. Cannot be larger than the maximum.",
+    intField("control.manual_event_default_minutes", {default: 30, min: 1, max: 1440})));
+  manual.appendChild(fieldRow("Longest event (minutes)", "A longer request is shortened to this, "
+    + "whether it comes from the web page or from MQTT. At most 1440 (a day).",
+    intField("control.manual_event_max_minutes", {default: 240, min: 1, max: 1440})));
+  manual.appendChild(fieldRow("Events at once", "How many manual events can run together, so a runaway "
+    + "automation cannot pile them up.",
+    intField("control.manual_event_max_active", {default: 5, min: 1, max: 50})));
+  manual.appendChild(fieldRow("Build a clip for each event", "Each manual event gets its own `manual` "
+    + "clip (events a few minutes apart merge into one, per Merge gap above). Manual-event frames are "
+    + "always left out of that day's daily video, so turning clips off puts those frames back in it.",
+    checkboxField("control.manual_event_clip", {default: true})));
+  manual.appendChild(fieldRow("Pause lasts at most (hours)", "A paused camera resumes by itself after "
+    + "this long. 0 means it stays paused until you resume it.",
+    intField("control.pause_max_hours", {default: 24, min: 0, max: 720})));
+  sec.appendChild(manual);
   return sec;
 }
 
@@ -3517,6 +3575,15 @@ function buildHomeAssistantSection() {
     textField("mqtt.base_url", {mono: true, default: "", placeholder: "http://192.168.1.20:8080"}))));
   sec.appendChild(dep("mqtt", fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
     + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10}))));
+  sec.appendChild(dep("mqtt", fieldRow("Accept commands from MQTT", "Off by default. **When on, anything that "
+    + "can publish to your broker on `reolapse/<node>/cmd/...` can start a recording, pause a camera or "
+    + "start today's build.** Home Assistant then gets a pause switch per camera, Record, Stop and Build "
+    + "buttons. The broker's own logins and ACLs are the protection; see the Security page of the wiki "
+    + "before turning this on.",
+    checkboxField("mqtt.commands_enabled", {default: false}))));
+  sec.appendChild(dep("mqtt", fieldRow("Commands per minute", "Messages handled per minute; the rest are "
+    + "dropped. Retained messages are always ignored.",
+    intField("mqtt.command_rate_per_minute", {default: 20, min: 1, max: 600}))));
   return sec;
 }
 
@@ -3631,16 +3698,18 @@ const HOME_SOURCES = {
   status: "/api/build-status",             // polled
   builds: "/api/builds?days=7",            // polled
   forecast: "/api/forecast",               // once per load
+  control: "/api/control",                 // manual events + paused cameras (polled)
 };
 // Which panels repaint when a source changes.
 const HOME_PANELS = {
   today: ["banner", "tiles", "cams"], history: ["cams"], storage: ["banner", "tiles", "storage"],
   status: ["banner", "tiles"], builds: ["tiles", "builds", "nights"], forecast: ["coming"],
-  videos: ["builds", "cams"],
+  videos: ["builds", "cams"], control: ["record", "cams"],
 };
 const HOME_TILE_SOURCES = {cameras: ["today"], captured: ["today"], disk: ["storage"], builds: ["builds"]};
 const HOME_SOURCE_NAMES = {today: "camera status", history: "the 14-day history", storage: "storage",
-  status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list"};
+  status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list",
+  control: "manual recording"};
 
 const HOME = {root: null, gen: 0, data: {}, errors: {}, panels: {}, cards: {}, tiles: {},
               timer: null, lastPoll: 0};
@@ -3700,7 +3769,7 @@ function homeVideosFailed() {
 function homePoll() {
   if (!homeMounted()) return;
   HOME.lastPoll = Date.now();
-  ["today", "status", "builds"].forEach(homeFetch);
+  ["today", "status", "builds", "control"].forEach(homeFetch);
 }
 function homeTick() {
   if (!homeMounted()) { clearInterval(HOME.timer); HOME.timer = null; return; }
@@ -3769,7 +3838,134 @@ function homeCameras() {
     name, latest: (today.latest || {})[name], today: row.find(c => c.camera === name) || {}}));
 }
 
+// POST to a /api/control route. Resolves {ok, status, data}; a network failure
+// reads as status 0 so callers need one failure path.
+async function controlPost(url, body) {
+  try {
+    const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                  body: JSON.stringify(body || {})});
+    const data = await res.json().catch(() => ({}));
+    return {ok: res.ok, status: res.status, data};
+  } catch (e) {
+    return {ok: false, status: 0, data: {}};
+  }
+}
+
+// What a refused control request says, as one sentence for a toast.
+function controlRefusal(r, what) {
+  if (r.status === 401) return `${what} needs the Config-page passcode.`;
+  if (r.status === 0) return `Could not reach the server to ${what.toLowerCase()}.`;
+  return (r.data && r.data.error) || `Could not ${what.toLowerCase()}.`;
+}
+
+// Home's "Record now" panel. Built once and kept across polls, so a half-typed
+// note survives the 60 s refresh; only the list of running events repaints.
+function buildRecordPanel() {
+  const cameraSel = h("select", {"aria-label": "Camera to record"});
+  const minutes = h("input", {class: "input is-small rec-minutes", type: "text", inputmode: "numeric",
+    maxlength: "4", "aria-label": "Minutes to record"});
+  const note = h("input", {class: "input is-small", type: "text", maxlength: "60",
+    placeholder: "Note (optional)", "aria-label": "Note for this recording"});
+  const quick = h("div", {class: "rec-quick", role: "group", "aria-label": "Duration in minutes"});
+  const start = h("button", {type: "button", class: "button is-small", text: "Start"});
+  const message = h("div", {class: "rec-message", role: "status"});
+  const pass = h("input", {class: "input is-small", type: "password", placeholder: "Passcode",
+    "aria-label": "Config passcode"});
+  const unlock = h("button", {type: "button", class: "button is-small", text: "Unlock"});
+  const passRow = h("div", {class: "rec-pass", hidden: true},
+    h("span", {class: "rec-pass-text", text: "Recording needs the Config-page passcode."}), pass, unlock);
+  const running = h("div", {class: "rec-running"});
+  const form = h("div", {class: "rec-form"},
+    h("div", {class: "rec-row"}, selectWrap(cameraSel), quick,
+      h("span", {class: "rec-unit"}, minutes, h("span", {text: " min"}))),
+    h("div", {class: "rec-row"}, note, start),
+    passRow, message);
+  const el = h("div", {class: "rec-panel"}, running, form);
+  const panel = {el, cameraSel, minutes, quick, running, message, passRow, max: 240, built: null, retry: null};
+
+  const say = (text, bad) => { message.textContent = text || ""; message.dataset.tone = bad ? "danger" : "neutral"; };
+  const submit = async () => {
+    const n = M.parseManualMinutes(minutes.value, panel.max);
+    if (n === null) { say(`Enter whole minutes from 1 to ${panel.max}.`, true); return; }
+    start.disabled = true;
+    const r = await controlPost("/api/control/event",
+      {minutes: n, cameras: cameraSel.value ? [cameraSel.value] : "all", reason: note.value});
+    start.disabled = false;
+    if (r.status === 401) { passRow.hidden = false; panel.retry = submit; pass.focus(); say(""); return; }
+    if (!r.ok) { say(controlRefusal(r, "Start recording"), true); return; }
+    passRow.hidden = true;
+    note.value = "";
+    say(r.data.clamped ? `Recording started (shortened to the ${panel.max}-minute limit).` : "Recording started.");
+    homeFetch("control");
+    setTimeout(() => { if (homeMounted()) homeFetch("control"); }, 7000);
+  };
+  start.onclick = submit;
+  unlock.onclick = async () => {
+    unlock.disabled = true;
+    try {
+      const res = await fetch("/api/auth", {method: "POST", headers: {"Content-Type": "application/json"},
+                                            body: JSON.stringify({passcode: pass.value})});
+      if (res.ok) { pass.value = ""; passRow.hidden = true; if (panel.retry) panel.retry(); }
+      else say("Incorrect passcode.", true);
+    } catch (e) { say("Could not check the passcode.", true); }
+    unlock.disabled = false;
+  };
+  pass.addEventListener("keydown", e => { if (e.key === "Enter") unlock.click(); });
+  panel.say = say;
+  return panel;
+}
+
+function paintRecordPanel(panel, ctl) {
+  const conf = ctl.settings || {};
+  panel.max = conf.max_minutes || 240;
+  const key = JSON.stringify([ctl.cameras, panel.max, conf.default_minutes]);
+  if (panel.built !== key) {                    // camera list or limits changed: rebuild the controls
+    panel.built = key;
+    const current = panel.cameraSel.value;
+    panel.cameraSel.replaceChildren(h("option", {value: "", text: "All cameras"}),
+      ...(ctl.cameras || []).map(c => h("option", {value: c.name, disabled: !c.events_enabled,
+        text: c.events_enabled ? c.name : `${c.name} (events off)`})));
+    panel.cameraSel.value = current;
+    if (!panel.minutes.value) panel.minutes.value = String(conf.default_minutes || 30);
+    panel.quick.replaceChildren(...M.manualDurations(panel.max).map(m => {
+      const b = h("button", {type: "button", class: "button is-small", text: String(m)});
+      b.onclick = () => { panel.minutes.value = String(m); };
+      return b;
+    }));
+  }
+  const now = ctl.now || Math.floor(Date.now() / 1000);
+  const events = ctl.events || [];
+  const line = M.manualLine(events);
+  panel.running.replaceChildren(...(line ? [h("div", {class: "rec-line", text: line})] : []),
+    ...events.map(e => {
+      const stop = h("button", {type: "button", class: "button is-small", text: "Stop"});
+      stop.onclick = async () => {
+        stop.disabled = true;
+        const r = await controlPost("/api/control/event/stop", {id: e.id});
+        stop.disabled = false;
+        if (r.status === 401) { panel.passRow.hidden = false; panel.retry = () => stop.click(); return; }
+        if (!r.ok && r.status !== 404) { panel.say(controlRefusal(r, "Stop recording"), true); return; }
+        homeFetch("control");
+      };
+      return h("div", {class: "rec-event"},
+        h("span", {class: "rec-event-text"},
+          h("strong", {class: "mono", text: M.manualEventCameras(e)}),
+          h("span", {text: ` \u00b7 ${M.manualEventState(e)} \u00b7 ${M.minutesLeft(e, now)} min left`
+            + (e.reason ? ` \u00b7 ${e.reason}` : "")})),
+        stop);
+    }));
+}
+
 const HOME_RENDER = {
+  record() {
+    const box = HOME.panels.record;
+    const status = homeStatus(["control"]);
+    if (status === "loading") { box.replaceChildren(skel("skel-line"), skel("skel-line")); HOME.rec = null; return; }
+    if (status === "error") { box.replaceChildren(homeError(["control"])); HOME.rec = null; return; }
+    if (!HOME.rec || !HOME.rec.el.isConnected) { HOME.rec = buildRecordPanel(); box.replaceChildren(HOME.rec.el); }
+    paintRecordPanel(HOME.rec, HOME.data.control);
+  },
+
   banner() {
     const box = HOME.panels.banner;
     const items = M.attentionItems({cameras: homeCameras() || [], storage: HOME.data.storage,
@@ -4054,6 +4250,8 @@ function updateCamCard(card, c) {
     ? frame.split("/")[1].replace(/^(\d\d)(\d\d)(\d\d)\.jpg$/, "$1:$2:$3") : null;
   card.last.textContent = clock
     ? `Last frame ${clock} · ${M.ageLabel(c.latest.age_seconds)}` : "No frames yet";
+  const paused = M.pauseLabel(((HOME.data.control || {}).paused || {})[c.name]);
+  if (paused) card.last.textContent += ` · ${paused}`;
 
   // The 14-day strip: oldest to newest, today's cell from the live answer.
   const hist = HOME.data.history;
@@ -4118,21 +4316,23 @@ function renderHome() {
   const cams = h("div", {id: "home-cams"});
   const builds = homePanel("home-builds", "Latest builds", "daily", "All videos");
   const nights = homePanel("home-nights", "Build nights", "storage", "Storage");
+  const record = homePanel("home-record", "Record now");
   const coming = homePanel("home-coming", "Coming up", "forecast", "Forecast");
   const storage = homePanel("home-storage", "Storage", "storage", "Storage");
-  HOME.panels = {banner, tiles, cams, builds: builds.body, nights: nights.body, coming: coming.body, storage: storage.body};
+  HOME.rec = null;
+  HOME.panels = {banner, tiles, cams, record: record.body, builds: builds.body, nights: nights.body, coming: coming.body, storage: storage.body};
   HOME.root = h("div", {id: "home-view"},
     h("div", {class: "page-head"}, h("div", null,
       h("h2", {class: "page-title", text: "Home"}),
       h("div", {class: "page-sub", text: "How the cameras and builds are doing right now."}))),
     banner, tiles, cams,
-    h("div", {class: "home-columns"}, h("div", {class: "home-side"}, builds.el, nights.el), h("div", {class: "home-side"}, coming.el, storage.el)));
+    h("div", {class: "home-columns"}, h("div", {class: "home-side"}, record.el, builds.el, nights.el), h("div", {class: "home-side"}, coming.el, storage.el)));
   area.replaceChildren(HOME.root);
 
   // Paint every panel once (placeholders), then ask for the data. The cheap
   // current-state calls go first; the 14-day history is the slow one.
   Object.keys(HOME_RENDER).forEach(p => HOME_RENDER[p]());
-  ["today", "status", "builds", "storage", "forecast", "history"].forEach(homeFetch);
+  ["today", "status", "builds", "control", "storage", "forecast", "history"].forEach(homeFetch);
   HOME.lastPoll = Date.now();
   if (!HOME.timer) HOME.timer = setInterval(homeTick, M.HOME_POLL_MS);
 }

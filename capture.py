@@ -24,6 +24,7 @@ from urllib.parse import quote, quote_plus
 import requests
 import urllib3
 
+import control
 import events
 import update_check
 from common import (APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
@@ -32,7 +33,7 @@ from common import (APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
                     camera_events_enabled, camera_interval_seconds,
                     check_storage_writable, classify_capture_failure,
                     capture_resolution_check, config_signature, daily_retry_attempts, jpeg_size,
-                    load_config, local_now, queue_build,
+                    last_conditions_entry, load_config, local_now, queue_build,
                     local_today, probe_frame_count, read_daily_retries, record_capture_miss,
                     snapshots_dir, tzinfo_for, videos_dir, write_capture_config)
 from config_validation import validate_config
@@ -79,6 +80,13 @@ class Conditions:
         self.log_dir = cfg["storage"]["root"] / "conditions"
         self.ephem_dir = cfg["storage"]["root"] / "ephemeris"
         self.tags = {}
+        # Tags from weather/lunar/season only; self.tags is these plus `manual`.
+        self.source_tags = {}
+        # Live manual events (control.json) as of the last refresh, and the
+        # cameras they cover. A manual event does not depend on any tag source.
+        self.manual = []
+        self.manual_cams = set()
+        # (frozenset of tags, scope) as last written to the conditions log.
         self._known = None
         self._last_poll = None
         # Last successful result per source, so a failed poll can carry the
@@ -91,10 +99,13 @@ class Conditions:
         set is not logged again as a change. _last_poll stays unset on purpose:
         the first refresh() polls straight away, so new thresholds apply now
         rather than a poll_minutes later. When weather/lunar/season tagging has
-        been turned off, nothing is carried: refresh() would never clear them."""
+        been turned off, no source tags are carried: refresh() would never clear
+        them. What the log last recorded is always carried, so the reload neither
+        repeats a line nor leaves a stale tag open in the log."""
+        self._known = previous._known
         if self.enabled:
             self.tags = dict(previous.tags)
-            self._known = None if previous._known is None else set(previous._known)
+            self.source_tags = dict(previous.source_tags)
             self._last_good = dict(previous._last_good)
 
     def _stale_grace(self):
@@ -113,8 +124,14 @@ class Conditions:
         return self.wcfg.get("poll_minutes", 5) * 60 * 3
 
     def refresh(self):
-        if not self.enabled:
-            return
+        try:
+            if self.enabled:
+                self._poll_sources()
+        finally:
+            # A failing weather lookup must not hold back a manual event.
+            self._merge_manual()
+
+    def _poll_sources(self):
         now = dt.datetime.now()
         poll_secs = self.wcfg.get("poll_minutes", 5) * 60
         if self._last_poll and (now - self._last_poll).total_seconds() < poll_secs:
@@ -143,13 +160,38 @@ class Conditions:
 
         for tag in self.wcfg.get("force_tags") or []:  # testing hook
             tags.setdefault(tag, "forced via config")
+        self.source_tags = tags
+
+    def _merge_manual(self):
+        """Fold manual events into the tag set on EVERY pass (not throttled by
+        poll_minutes, and independent of the weather/lunar/season switches),
+        write the conditions log when the tag set or a tag's camera scope
+        changes, then acknowledge the events to the web app."""
+        now_epoch = int(time.time())
+        raw = control.load(self.cfg)
+        live = control.view(raw, now_epoch)["events"]
+        self.manual = live
+        self.manual_cams = control.covered_cameras(self.cfg, live)
+
+        tags = dict(self.source_tags)
+        scope = None
+        if self.manual_cams:
+            reasons = list(dict.fromkeys(e["reason"] for e in live if e["reason"]))
+            tags[control.MANUAL_TAG] = ("; ".join(reasons) or "manual event")[:255]
+            limited = control.event_scope(live)
+            if limited is not None:
+                scope = [c for c in limited if c in self.manual_cams]
         self.tags = tags
 
-        if set(self.tags) != self._known:
+        key = (frozenset(tags), None if scope is None else tuple(scope))
+        if key != self._known and self._worth_logging(tags):
+            now = dt.datetime.now()
             log.info("conditions now: %s", sorted(self.tags) or "clear")
             self.log_dir.mkdir(parents=True, exist_ok=True)
             entry = {"ts": now.strftime("%Y-%m-%d %H:%M:%S"),
                      "tags": sorted(self.tags), "detail": self.tags}
+            if scope is not None:
+                entry["scope"] = {control.MANUAL_TAG: scope}
             with open(self.log_dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
             # Only now is the change actually recorded. Marking it known
@@ -157,19 +199,46 @@ class Conditions:
             # change for good: the next poll saw no difference and never
             # retried, so a storm could begin and end with nothing in the
             # log to rebuild its event clip from.
-            self._known = set(self.tags)
+            self._known = key
+        elif key != self._known:
+            self._known = key
 
-    def interval(self, base_seconds, events_enabled=True):
+        if control.needs_housekeeping(raw, now_epoch):
+            try:
+                control.mark_applied(self.cfg, [e["id"] for e in live if e["applied"] is None],
+                                     now_epoch)
+            except Exception as exc:
+                log.warning("could not update %s (%s); will retry", control.CONTROL_FILE, exc)
+
+    def _worth_logging(self, tags):
+        """Whether a change should reach the conditions log. With tagging on,
+        always (as before). With every tag source off, only when manual events
+        are involved: a first look finding nothing to say writes nothing, but a
+        manual tag left open in the log by an earlier run (an event that ended
+        while capture was stopped) is closed with a line."""
+        if self.enabled or tags or self._known is not None:
+            return True
+        last = last_conditions_entry(self.cfg["storage"]["root"])
+        return bool(last and control.MANUAL_TAG in last["tags"])
+
+    def interval(self, base_seconds, events_enabled=True, camera=None):
         """The effective interval for one camera: shortened to the burst
         interval while a burst tag is active, otherwise its base interval.
 
         A camera with events_enabled: false never bursts — it holds its base
         interval through the storm, since the weather isn't visible from it.
-        """
+
+        A manual event always bursts the cameras it covers, whether or not
+        `manual` is among events.burst_tags (that is its purpose). It never
+        counts as a weather burst for a camera it does not cover. With no
+        `camera`, any live manual event counts."""
         if not events_enabled:
             return base_seconds
         burst_tags = set(events.effective_tags(self.cfg, "burst_tags"))
-        if burst_tags & set(self.tags):
+        weather = set(self.tags) - {control.MANUAL_TAG}
+        manual = (bool(self.manual_cams) if camera is None
+                  else camera in self.manual_cams)
+        if (burst_tags & weather) or manual:
             return max(MIN_INTERVAL_SECONDS, self.wcfg.get("burst_interval_seconds", 10))
         return base_seconds
 
@@ -569,10 +638,23 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
     # builds, not metadata — the JPEG comment costs nothing and keeps the
     # frame record complete for the search/filter features built on it.
     tags = sorted(conditions.tags) if conditions else []
+    manual_cams = getattr(conditions, "manual_cams", None)
     out_root = snapshots_dir(cfg)
+    # Read fresh on every run, not from the last refresh: a pause asked for in
+    # the last slice before a tick must still stop that tick's frame.
+    try:
+        paused = control.paused_cameras(cfg)
+    except Exception:
+        log.exception("could not read the pause state; capturing normally")
+        paused = set()
     for cam in cfg["cameras"]:
         name = cam["name"]
         if due is not None and name not in due:
+            continue
+        # A pause is not an incident: skipped BEFORE any network call and with
+        # no capture-miss record, so it never raises a "camera down" banner.
+        if name in paused:
+            log.debug("%s: paused, skipping", name)
             continue
         daylight = windows.get(name)
         if not within_window(now, capture_cfg, daylight):
@@ -592,8 +674,12 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
             log.info("%s: not at home position, quarantining frame", cam["name"])
         for attempt in (1, 2):
             try:
+                # `manual` is on the frames of the cameras the event covers only.
+                cam_tags = [t for t in tags if t != control.MANUAL_TAG
+                            or manual_cams is None or name in manual_cams]
                 extra = {"expected": sizes[name]} if sizes and name in sizes else {}
-                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine, tags, **extra)
+                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine,
+                                           cam_tags, **extra)
                 if path.parent.name == OFFSIZE_DIR:
                     # take_snapshot already warned. The frame is not usable, so for
                     # availability this is a miss, with its own reason.
@@ -763,6 +849,54 @@ class ConfigWatcher:
                   "previous config until it is fixed: %s", exc)
 
 
+class ControlWatcher:
+    """Notices control.json changing (a manual event started or stopped, a
+    camera paused or resumed), by (mtime_ns, size, inode) signature, and notices
+    the moment an event or pause is due to end, so capture reacts within one
+    CONFIG_POLL_SECONDS slice instead of at the next tick. Like try_reload, it
+    never raises."""
+
+    def __init__(self):
+        self.sig = None
+        self.deadline = None      # epoch of the next expiry/resume we know of
+
+    @staticmethod
+    def _signature(cfg):
+        try:
+            st = control.control_path(cfg).stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def prime(self, cfg):
+        """Remember what the file looks like now. Called BEFORE the refresh
+        reads it: a write landing in between then shows up as a change rather
+        than being lost."""
+        self.sig = self._signature(cfg)
+        state = control.load(cfg)
+        ends = [e["expires"] for e in state["events"]]
+        ends += [p["until"] for p in state["paused"].values() if p["until"] is not None]
+        # Only ends still ahead: one already past is dealt with by the refresh
+        # that follows, which drops it from the file.
+        now = time.time()
+        ends = [t for t in ends if t > now]
+        self.deadline = min(ends) if ends else None
+
+    def changed(self, cfg, now=None):
+        now = time.time() if now is None else now
+        if self.deadline is not None and now >= self.deadline:
+            return True
+        return self._signature(cfg) != self.sig
+
+
+def try_control(state, ctl):
+    try:
+        return ctl.changed(state.rt.cfg)
+    except Exception:
+        log.exception("control check failed unexpectedly; carrying on")
+        return False
+
+
 def changed_sections(old_cfg, new_cfg):
     """Top-level config sections whose contents differ."""
     return sorted(k for k in set(old_cfg) | set(new_cfg)
@@ -895,20 +1029,25 @@ def loop(cfg, config_path=None, signature=None):
                             else config_signature(Path(config_path or DEFAULT_CONFIG).resolve()))
     start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
     write_capture_config(rt.cfg, watcher.sig, [], event="startup")
+    ctl = ControlWatcher()
     rt.sizes = load_expected_sizes(rt.cfg)
 
     while True:
         rt = state.rt
+        try:
+            ctl.prime(rt.cfg)
+        except Exception:
+            log.exception("could not read the control state; carrying on")
         refresh_conditions(rt.conditions)
         # Burst tags (storm/wind/snow) shorten the interval; pick a burst interval
         # that divides the base one so burst frames stay clock-aligned too.
         # Resolved per camera, so a camera that ignores events keeps its own
         # interval while the rest burst.
-        effective = {name: rt.conditions.interval(secs, rt.events_on.get(name, True))
+        effective = {name: rt.conditions.interval(secs, rt.events_on.get(name, True), name)
                      for name, secs in rt.intervals.items()}
         # Tick at the fastest camera's rate; slower ones simply aren't due yet.
         tick = min(effective.values()) if effective else rt.conditions.interval(MIN_INTERVAL_SECONDS)
-        if wait_for_next_tick(tick, lambda: try_reload(state, watcher)):
+        if wait_for_next_tick(tick, lambda: try_reload(state, watcher) or try_control(state, ctl)):
             continue  # new config: recompute intervals and tick from it
 
         now = time.time()

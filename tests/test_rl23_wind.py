@@ -128,7 +128,7 @@ class EffectiveTags(unittest.TestCase):
     def test_legacy_config_gets_wind_next_to_storm(self):
         cfg = legacy_cfg()
         self.assertEqual(events.effective_tags(cfg, "burst_tags"), ["storm", "snow", "wind"])
-        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm", "wind"])
+        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm", "wind", "manual"])
 
     def test_legacy_config_without_storm_in_a_list_adds_nothing(self):
         cfg = legacy_cfg(events={"burst_tags": ["snow"]})
@@ -139,7 +139,7 @@ class EffectiveTags(unittest.TestCase):
         del cfg["events"]["storm_gust_kmh"]
         cfg["events"]["wind_gust_kmh"] = 60
         self.assertEqual(events.effective_tags(cfg, "burst_tags"), ["storm", "snow"])
-        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm"])
+        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm", "manual"])
 
     def test_both_gust_keys_present_is_not_pre_split(self):
         cfg = legacy_cfg(events={"wind_gust_kmh": 45})      # storm_gust_kmh still there too
@@ -156,7 +156,7 @@ class EffectiveTags(unittest.TestCase):
     def test_wind_listed_without_storm_adds_no_storm(self):
         cfg = legacy_cfg(events={"burst_tags": ["wind"]}, events_video={"tags": ["wind"]})
         self.assertEqual(events.effective_tags(cfg, "burst_tags"), ["wind"])
-        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["wind"])
+        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["wind", "manual"])
 
     def test_wind_in_either_list_ends_the_implicit_rule(self):
         cfg = legacy_cfg(events_video={"tags": ["storm", "wind"]})
@@ -165,7 +165,7 @@ class EffectiveTags(unittest.TestCase):
     def test_fresh_config_without_either_gust_key_is_the_listed_tags(self):
         cfg = {"events": {"burst_tags": ["storm"]}, "events_video": {"tags": ["storm"]}}
         self.assertEqual(events.effective_tags(cfg, "burst_tags"), ["storm"])
-        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm"])
+        self.assertEqual(events.effective_tags(cfg, "video_tags"), ["storm", "manual"])
         self.assertEqual(events.effective_tags({}, "burst_tags"), [])
 
     def test_does_not_mutate_the_config(self):
@@ -221,18 +221,18 @@ class BurstDecisions(unittest.TestCase):
             cfg["cameras"] = [{"name": "front"}]
             cfg["daily_video"] = {}
             with mock.patch.object(bt, "tag_spans",
-                                   side_effect=lambda c, d, t: asked.append(t) or []), \
+                                   side_effect=lambda c, d, t, camera=None: asked.append(t) or []), \
                     mock.patch.object(bt, "day_frames", return_value=[]), \
                     mock.patch.object(bt, "season_metadata", return_value={}):
                 bt.build_event_videos(cfg, dt.date(2026, 12, 7))
-        self.assertEqual(asked, ["storm", "wind"])
+        self.assertEqual(asked, ["storm", "wind", "manual"])
 
     def test_daily_exclusion_follows_effective_burst_tags(self):
         cfg = legacy_cfg()
         cfg["events"]["burst_interval_seconds"] = 10
         cfg["capture"] = {"interval_seconds": 60}
         cam = {"name": "front"}
-        self.assertEqual(bt.daily_exclusion_tags(cfg, cam), ["storm", "snow", "wind"])
+        self.assertEqual(bt.daily_exclusion_tags(cfg, cam), ["storm", "snow", "wind", "manual"])
 
 
 def hourly(day, **series):

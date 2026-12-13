@@ -1,11 +1,16 @@
-"""Publish ReoLapse's on-disk state to MQTT for Home Assistant (phase 1: read only).
+"""Publish ReoLapse's on-disk state to MQTT for Home Assistant, and (opt-in)
+accept a small set of commands back.
 
 A daemon thread inside the capture service (`capture.py --loop`) wakes every
 `mqtt.publish_interval_seconds`, reads the files capture/build already write (frames, capture_misses.jsonl,
 conditions/, build_status.json, storage_stats.json, videos/) and publishes what
-changed, using Home Assistant MQTT discovery. There are NO command topics; the
-only subscription is `<discovery_prefix>/status`, so HA's "birth" message can
-trigger a full republish.
+changed, using Home Assistant MQTT discovery. By default there are NO command
+topics; the only subscription is `<discovery_prefix>/status`, so HA's "birth"
+message can trigger a full republish. With `mqtt.commands_enabled: true` it also
+subscribes to exactly four command topics (see CommandHandler): start/stop a
+manual event, pause/resume one camera, and start today's build. Every command
+message is validated strictly; the broker's own login and ACLs remain the real
+protection.
 
 Layout of the file:
   * pure helpers (settings parsing, frame/miss/conditions/video readers, payload
@@ -18,6 +23,7 @@ Credentials are never logged and never put in a payload.
 """
 
 import atexit
+import collections
 import json
 import logging
 import re
@@ -27,9 +33,10 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
+import control
 import events
-from common import (app_version, local_today, newest_frame, read_build_status,
-                    read_capture_misses, snapshots_dir, videos_dir)
+from common import (BuildQueueFull, app_version, local_today, newest_frame, queue_build,
+                    read_build_status, read_capture_misses, snapshots_dir, videos_dir)
 
 log = logging.getLogger("reolapse.mqtt")
 
@@ -40,7 +47,12 @@ SLUG_RE = re.compile(r"^[a-z0-9_-]+$")
 PREFIX_RE = re.compile(r"^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$")
 # Keys whose change means the connection itself must be rebuilt.
 CONN_KEYS = ("host", "port", "username", "password", "tls", "tls_ca",
-             "client_id", "node_id", "discovery_prefix")
+             "client_id", "node_id", "discovery_prefix", "commands_enabled")
+# The command channel (RL-6 phase 2). Keep COMMAND_RATE_MAX in step with
+# config_validation.COMMAND_RATE_MAX.
+COMMAND_RATE_DEFAULT = 20
+COMMAND_RATE_MAX = 600
+MAX_COMMAND_BYTES = 512
 STATE_FIELDS = ("state_topic", "json_attributes_topic", "url_topic")
 ONLINE, OFFLINE = "online", "offline"
 NONE_PAYLOAD = "None"   # HA MQTT entities read this as "unknown"
@@ -86,7 +98,14 @@ def parse_settings(raw):
         interval = max(MIN_INTERVAL_SECONDS, int(raw.get("publish_interval_seconds") or 30))
     except (TypeError, ValueError):
         interval = 30
+    try:
+        rate = int(raw.get("command_rate_per_minute") or COMMAND_RATE_DEFAULT)
+    except (TypeError, ValueError):
+        rate = COMMAND_RATE_DEFAULT
+    rate = min(max(1, rate), COMMAND_RATE_MAX)
     return {
+        "commands_enabled": raw.get("commands_enabled") is True,
+        "command_rate": rate,
         "host": host,
         "port": port,
         "username": str(raw.get("username") or ""),
@@ -116,6 +135,22 @@ HA_INTERNAL_HINT = ("only resolves inside Home Assistant; use your Home Assistan
 
 def conn_signature(settings):
     return tuple(settings[k] for k in CONN_KEYS)
+
+
+def command_topics(settings, cameras):
+    """{topic: command} for every command topic, nothing wider: three global
+    ones and one pause switch per camera. `cameras` is [(name, slug)]."""
+    node = settings["node_id"]
+    out = {f"{base_topic(node)}/cmd/event": "event",
+           f"{base_topic(node)}/cmd/event_stop": "event_stop",
+           f"{base_topic(node)}/cmd/build": "build"}
+    for _name, slug in cameras:
+        out[f"{base_topic(node)}/{slug}/cmd/pause"] = "pause"
+    return out
+
+
+def result_topic(node_id):
+    return f"{base_topic(node_id)}/cmd/result"
 
 
 def configured_cameras(cfg):
@@ -257,28 +292,67 @@ def read_current_conditions(cfg):
     return None
 
 
+def manual_events(cfg, now=None):
+    """Live manual events from control.json (never raises)."""
+    try:
+        return control.read(cfg, now)["events"]
+    except Exception:
+        log.debug("could not read the control state", exc_info=True)
+        return []
+
+
 def current_tags(cfg):
     """Active tags, treating the log as stale (empty) when no tag source is
     enabled: capture then never refreshes it, so an old line must not pin a
-    burst ON forever."""
+    burst ON forever. `manual` comes from control.json, not from the log: it is
+    present exactly while a live manual event exists, whether or not any tag
+    source is on."""
     ev = cfg.get("events") or {}
-    if not (ev.get("weather_enabled") or ev.get("lunar_enabled") or ev.get("season_enabled")):
-        return {"tags": [], "detail": {}, "ts": None}
-    return read_current_conditions(cfg) or {"tags": [], "detail": {}, "ts": None}
+    cond = {"tags": [], "detail": {}, "ts": None}
+    if ev.get("weather_enabled") or ev.get("lunar_enabled") or ev.get("season_enabled"):
+        logged = read_current_conditions(cfg)
+        if logged:
+            cond = {"tags": [t for t in logged["tags"] if t != control.MANUAL_TAG],
+                    "detail": {k: v for k, v in logged["detail"].items()
+                               if k != control.MANUAL_TAG},
+                    "ts": logged["ts"]}
+    live = manual_events(cfg)
+    if live:
+        cond["tags"] = sorted(set(cond["tags"]) | {control.MANUAL_TAG})
+        reasons = list(dict.fromkeys(e["reason"] for e in live if e["reason"]))
+        cond["detail"][control.MANUAL_TAG] = "; ".join(reasons) or "manual event"
+        if cond["ts"] is None:
+            first = min(e["started"] for e in live)
+            cond["ts"] = datetime.fromtimestamp(first).strftime("%Y-%m-%d %H:%M:%S")
+    return cond
 
 
 def burst_state(cfg, conditions=None):
     """(active, tags, since_iso). Burst tags come from events.burst_tags, the
     same key capture.Conditions.interval reads (it has no built-in default, so
-    an unset key means no tag ever bursts)."""
+    an unset key means no tag ever bursts). A manual event always bursts."""
     cond = conditions if conditions is not None else current_tags(cfg)
     burst_tags = set(events.effective_tags(cfg, "burst_tags"))
-    active = bool(burst_tags & set(cond["tags"]))
+    active = bool(burst_tags & (set(cond["tags"]) - {control.MANUAL_TAG})
+                  or control.MANUAL_TAG in cond["tags"])
     since = None
     epoch = _miss_epoch(cond.get("ts"))
     if epoch is not None:
         since = iso_local(epoch)
     return active, cond["tags"], since
+
+
+def manual_attributes(cfg):
+    """(active, attrs) for the "Manual event active" sensor."""
+    live = manual_events(cfg)
+    if not live:
+        return False, {}
+    cams = None if any(e["cameras"] is None for e in live) else sorted(
+        {c for e in live for c in e["cameras"]})
+    first = min(live, key=lambda e: e["started"])
+    return True, {"cameras": "all" if cams is None else cams,
+                  "until": iso_local(max(e["expires"] for e in live)),
+                  "source": first["source"]}
 
 
 def list_videos(cfg):
@@ -437,6 +511,22 @@ def build_discovery(settings, cameras, version):
         json_attributes_topic=glob_topic(node, "next_forecast_event_attrs"))
     add("update", "reolapse", "ReoLapse",
         state_topic=glob_topic(node, "update"))
+    if settings.get("commands_enabled"):
+        add("binary_sensor", "manual_active", "Manual event active",
+            payload_on="ON", payload_off="OFF",
+            state_topic=glob_topic(node, "manual_active"),
+            json_attributes_topic=glob_topic(node, "manual_active_attrs"))
+        add("button", "record_now", "Record event now", retain=False,
+            command_topic=f"{base_topic(node)}/cmd/event", payload_press='{"camera":"all"}')
+        add("button", "stop_manual", "Stop manual events", retain=False,
+            command_topic=f"{base_topic(node)}/cmd/event_stop", payload_press="{}")
+        add("button", "build_now", "Build now", retain=False,
+            command_topic=f"{base_topic(node)}/cmd/build", payload_press="{}")
+        for name, slug in cameras:
+            add("switch", f"{slug}_paused", f"{name} capture paused", retain=False,
+                payload_on="ON", payload_off="OFF", state_on="ON", state_off="OFF",
+                state_topic=cam_topic(node, slug, "paused"),
+                command_topic=f"{base_topic(node)}/{slug}/cmd/pause")
     return out
 
 
@@ -478,6 +568,17 @@ def build_states(cfg, settings, tz):
     out[glob_topic(node, "conditions")] = (", ".join(tags) or "clear")[:255]
     out[glob_topic(node, "conditions_attrs")] = _js(cond["detail"])
 
+    if settings.get("commands_enabled"):
+        try:
+            paused = set(control.read(cfg)["paused"])
+        except Exception:
+            paused = set()
+        for name, slug in configured_cameras(cfg):
+            out[cam_topic(node, slug, "paused")] = "ON" if name in paused else "OFF"
+        active, attrs = manual_attributes(cfg)
+        out[glob_topic(node, "manual_active")] = "ON" if active else "OFF"
+        out[glob_topic(node, "manual_active_attrs")] = _js(attrs)
+
     status = read_build_status(cfg)
     out[glob_topic(node, "build")] = str(status.get("state", "idle"))
     out[glob_topic(node, "build_attrs")] = _js(build_attributes(status))
@@ -486,6 +587,213 @@ def build_states(cfg, settings, tz):
     for leaf, val in (("disk_free", free), ("storage_used", used), ("disk_runway", runway)):
         out[glob_topic(node, leaf)] = NONE_PAYLOAD if val is None else str(val)
     return out
+
+
+# --------------------------------------------------------------------------
+# Commands (RL-6 phase 2) -- opt-in, strictly validated
+# --------------------------------------------------------------------------
+
+EVENT_KEYS = {"minutes", "camera", "reason"}
+
+
+class CommandHandler:
+    """Validates and runs command messages. It runs on paho's network thread, so
+    it only validates, calls control.*, publishes a result and wakes the
+    publisher; a build is launched detached and never waited for.
+
+    This is the security boundary of the channel:
+      * retained messages are ignored (they would replay on every reconnect);
+      * payloads over MAX_COMMAND_BYTES, non-UTF-8, non-JSON, unknown keys,
+        non-integer/boolean/negative minutes and unknown cameras are rejected;
+      * at most `command_rate` messages per minute are processed; the rest are
+        dropped with ONE log line per minute;
+      * it writes control.json and queues the build, nothing else.
+    Result messages carry fixed phrases, never the raw payload."""
+
+    def __init__(self, get_cfg, tz_fn, publish, wake, clock=time.monotonic):
+        self._get_cfg = get_cfg
+        self._tz_fn = tz_fn
+        self._publish = publish
+        self._wake = wake
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._recent = collections.deque()
+        self._dropped_logged = None
+
+    def _allow(self, rate):
+        now = self._clock()
+        with self._lock:
+            while self._recent and now - self._recent[0] >= 60:
+                self._recent.popleft()
+            if len(self._recent) >= rate:
+                if self._dropped_logged is None or now - self._dropped_logged >= 60:
+                    self._dropped_logged = now
+                    log.warning("MQTT command rate limit (%d/min) reached; dropping "
+                                "further commands", rate)
+                return False
+            self._recent.append(now)
+            return True
+
+    def handle(self, settings, topic, payload, retain):
+        """Process one message. Returns the result dict that was published, or
+        None when the message was ignored (retained, rate-limited, unknown)."""
+        if retain:
+            log.debug("ignoring retained message on %s", topic)
+            return None
+        cfg = self._get_cfg()
+        cameras = configured_cameras(cfg)
+        command = command_topics(settings, cameras).get(topic)
+        if command is None:
+            return None
+        if not self._allow(settings.get("command_rate", COMMAND_RATE_DEFAULT)):
+            return None
+        try:
+            result = self._run(cfg, settings, command, topic, payload, cameras)
+        except OSError:
+            log.exception("MQTT command %s could not be saved", command)
+            result = self._fail(command, "could not save the change, see the capture log")
+        except Exception:
+            log.exception("MQTT command %s failed", command)
+            result = self._fail(command, "command failed, see the capture log")
+        self._publish(result_topic(settings["node_id"]), json.dumps(result), False)
+        self._wake()
+        return result
+
+    @staticmethod
+    def _fail(command, message):
+        return {"command": command, "ok": False, "message": message}
+
+    @staticmethod
+    def _decode(payload):
+        if len(payload) > MAX_COMMAND_BYTES:
+            return None, "payload too large"
+        try:
+            return payload.decode("utf-8"), None
+        except UnicodeDecodeError:
+            return None, "payload is not valid UTF-8"
+
+    def _json_object(self, payload, allow_empty=False):
+        text, err = self._decode(payload)
+        if err:
+            return None, err
+        if allow_empty and not text.strip():
+            return {}, None
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            return None, "payload is not valid JSON"
+        if not isinstance(obj, dict):
+            return None, "payload must be a JSON object"
+        return obj, None
+
+    @staticmethod
+    def _camera(cameras, value):
+        """The configured camera name for a name or slug given exactly."""
+        if not isinstance(value, str):
+            return None
+        for name, slug in cameras:
+            if value == name or value == slug:
+                return name
+        return None
+
+    def _run(self, cfg, settings, command, topic, payload, cameras):
+        if command == "pause":
+            text, err = self._decode(payload)
+            if err:
+                return self._fail(command, err)
+            name = next(n for n, slug in cameras
+                        if topic == f"{base_topic(settings['node_id'])}/{slug}/cmd/pause")
+            if text == "ON":
+                res = control.pause_camera(cfg, name, None, "mqtt")
+                return {"command": command, "ok": True, "message": "camera paused",
+                        **({"clamped": True} if res.get("clamped") else {})}
+            if text == "OFF":
+                control.resume_camera(cfg, name, "mqtt")
+                return {"command": command, "ok": True, "message": "camera resumed"}
+            return self._fail(command, "payload must be ON or OFF")
+
+        if command == "event_stop":
+            obj, err = self._json_object(payload, allow_empty=True)
+            if err:
+                return self._fail(command, err)
+            if set(obj) - {"id"}:
+                return self._fail(command, "unknown key in payload")
+            event_id = obj.get("id")
+            if "id" in obj and not (isinstance(event_id, str)
+                                    and control.EVENT_ID_RE.match(event_id)):
+                return self._fail(command, "id is not a valid event id")
+            stopped = control.stop_events(cfg, event_id, "mqtt")
+            if event_id is not None and not stopped:
+                return self._fail(command, "no such event")
+            return {"command": command, "ok": True,
+                    "message": "manual events stopped" if stopped else "no manual events were running"}
+
+        obj, err = self._json_object(payload)
+        if err:
+            return self._fail(command, err)
+
+        if command == "build":
+            if set(obj) - {"camera"}:
+                return self._fail(command, "unknown key in payload")
+            camera = None
+            if "camera" in obj:
+                camera = self._camera(cameras, obj["camera"])
+                if camera is None:
+                    return self._fail(command, "unknown camera")
+            return self._build(cfg, camera)
+
+        # event
+        if set(obj) - EVENT_KEYS:
+            return self._fail(command, "unknown key in payload")
+        minutes = obj.get("minutes")
+        if "minutes" in obj and (isinstance(minutes, bool) or not isinstance(minutes, int)
+                                 or minutes < 1):
+            return self._fail(command, "minutes must be a whole number above zero")
+        reason = obj.get("reason", "")
+        if not isinstance(reason, str):
+            return self._fail(command, "reason must be text")
+        target = "all"
+        if "camera" in obj:
+            if obj["camera"] == "all":
+                target = "all"
+            else:
+                camera = self._camera(cameras, obj["camera"])
+                if camera is None:
+                    return self._fail(command, "unknown camera")
+                target = [camera]
+        res = control.start_event(cfg, target, minutes, "mqtt", reason)
+        if not res["ok"]:
+            msg = {"no_eligible_camera": "no camera that takes part in events matched",
+                   "too_many_active": "too many manual events are already running"
+                   }.get(res["code"], "request refused")
+            return self._fail(command, msg)
+        out = {"command": command, "ok": True,
+               "message": "event started (minutes clamped)" if res["clamped"] else "event started",
+               "id": res["event"]["id"]}
+        if res["clamped"]:
+            out["clamped"] = True
+        if res["skipped"]:
+            out["skipped"] = res["skipped"]
+        return out
+
+    def _build(self, cfg, camera):
+        if read_build_status(cfg).get("state") == "running":
+            return self._fail("build", "busy: a build is already running")
+        date = local_today(self._tz_fn())
+        # Queued, not run here (RL-45): the build runner is the only process
+        # with the GPU, and capture (where this runs) must not encode.
+        try:
+            _request, created = queue_build(cfg, source="mqtt", kind="daily",
+                                            date=date.isoformat(), camera=camera)
+        except BuildQueueFull:
+            return self._fail("build", "busy: too many builds are already queued")
+        except (OSError, ValueError):
+            log.exception("MQTT command: could not queue today's build")
+            return self._fail("build", "could not queue the build")
+        log.info("MQTT command: %s today's build (%s)",
+                 "queued" if created else "already queued", camera or "all cameras")
+        return {"command": "build", "ok": True,
+                "message": "build queued" if created else "build already queued"}
 
 
 # --------------------------------------------------------------------------
@@ -501,6 +809,7 @@ class Publisher:
 
     def __init__(self, get_cfg, tz_fn=None, update_fn=None, forecast_fn=None):
         self._get_cfg = get_cfg
+        self._commands = None
         self._tz_fn = tz_fn or (lambda: None)
         self._update_fn = update_fn
         self._forecast_fn = forecast_fn
@@ -715,13 +1024,24 @@ class Publisher:
         client.reconnect_delay_set(min_delay=1, max_delay=120)
         host, port = settings["host"], settings["port"]
         birth = birth_topic(settings["discovery_prefix"])
+        commands = None
+        if settings["commands_enabled"]:
+            commands = CommandHandler(
+                self._get_cfg, self._tz_fn,
+                lambda topic, payload, retain: self._publish(topic, payload, retain=retain),
+                self._wake.set)
+        self._commands = commands
 
         def on_connect(c, _ud, _flags, reason, _props=None):
             if reason.is_failure:
                 self._log_conn("down", "MQTT broker %s:%s refused the connection: %s",
                                host, port, reason)
                 return
-            c.subscribe(birth, qos=1)      # the only subscription we ever make
+            c.subscribe(birth, qos=1)
+            if commands is not None:       # opt-in: exactly these, never a wildcard
+                for topic in command_topics(self._settings or settings,
+                                            configured_cameras(self._get_cfg())):
+                    c.subscribe(topic, qos=1)
             self._connected.set()
             self._need_full.set()
             self._log_conn("up", "MQTT connected to %s:%s", host, port)
@@ -738,9 +1058,16 @@ class Publisher:
             self._on_disconnect(host, port, reason)
 
         def on_message(_c, _ud, msg):
-            if msg.topic == birth and msg.payload == b"online":
-                self._need_full.set()
-                self._wake.set()
+            if msg.topic == birth:
+                if msg.payload == b"online":
+                    self._need_full.set()
+                    self._wake.set()
+            elif commands is not None:
+                try:
+                    commands.handle(self._settings or settings, msg.topic,
+                                    msg.payload, bool(msg.retain))
+                except Exception:
+                    log.exception("MQTT command handling failed")
 
         client.on_connect = on_connect
         client.on_connect_fail = on_connect_fail

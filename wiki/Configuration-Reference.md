@@ -23,6 +23,12 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `storage.build_lock_wait_minutes` | Only one build runs at a time (a `build.lock` file in the storage root). Automatic builds (the daily and yearly timers, the Docker scheduler, night-mode builds) wait up to this many minutes for a running build to finish before giving up (default `360`, whole minutes, `1`-`1440`). |
 | `storage.build_history_days` | How long the build history (Home's Latest builds and Build nights, failed-build cards in Videos) is kept (default `90`, 7-3650). Applies at the next build. On the Config page (Storage & retention) |
 | `storage.sprite_detail` | Hover-preview detail: `fast` (default, keyframes only) or `exact` (every frame, much slower). Applies to videos built from now on; Config has "Redo previews now" and "Redo tonight" — see [Thumbnails](Storage-and-Performance#thumbnails) |
+| `control.manual_event_default_minutes` / `manual_event_max_minutes` | Length of a **Record now** event when none is given (default `30`) and the longest one allowed (default `240`, 1-1440); longer requests, from the web page or MQTT, are shortened to it. The default cannot exceed the maximum |
+| `control.manual_event_max_active` | Manual events running at once (default `5`) |
+| `control.manual_event_clip` | Build a `manual` event clip for each manual event (default `true`). Events less than the merge gap apart become one clip. Manual-event frames are always left out of that day's daily video, so `false` puts them back in it |
+| `control.pause_max_hours` | A paused camera resumes by itself after this long (default `24`; `0` = never) |
+| `mqtt.commands_enabled` | Let Home Assistant start/stop manual events, pause cameras and start today's build over MQTT (default `false`) — see [Commands](Home-Assistant#commands-optional) and [Security](Security#mqtt-commands) |
+| `mqtt.command_rate_per_minute` | Command messages handled per minute; the rest are dropped (default `20`, 1-600) |
 | `daily_video.deflicker_size` | Deflicker window; `0` disables |
 | `daily_video.max_height` | Downscale sources taller than this (px); `0` = original resolution. Also applies to yearly and event videos |
 | `daily_video.max_bitrate_mbps` | Bitrate cap in Mbps (default `30`); `0` = uncapped. Also applies to yearly and event videos. Set together with `max_height` by the Config page's **Video quality** slider: Compact (720p, 8), Balanced (1080p, 20), High (1440p, 30), Original (full resolution, uncapped) |

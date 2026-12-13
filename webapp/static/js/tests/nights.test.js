@@ -99,7 +99,7 @@ test.describe("the panel's source", () => {
     assert.match(block, /showBuildFailure\([\s\S]*readOnly: true/);
   });
   test("the panel sits under Latest builds in the left column", () => {
-    assert.match(APP_JS, /h\("div", \{class: "home-side"\}, builds\.el, nights\.el\)/);
+    assert.match(APP_JS, /h\("div", \{class: "home-side"\}, record\.el, builds\.el, nights\.el\)/);
   });
   test("css: columns level only from 1024px up; last panel per column grows; no accent in the night rules", () => {
     assert.match(APP_CSS, /@media \(min-width: 1024px\) \{\s*\.home-columns \{ align-items: stretch; \}\s*\.home-columns > \.home-side > \.home-panel:last-child \{ flex: 1; \}/);

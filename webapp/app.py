@@ -37,12 +37,13 @@ import yaml
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import control  # noqa: E402
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_ENCODERS, BUILD_REASONS,  # noqa: E402
                     VIDEO_DELETED_MARKER, BuildQueueFull, build_request_summaries, queue_build,
                     BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
                     DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
-                    camera_events_enabled, check_storage_writable, clear_sprite_redo_request,
+                    camera_events_enabled, camera_interval_seconds, check_storage_writable, clear_sprite_redo_request,
                     load_config, read_capture_config, read_sprite_redo_request,
                     write_sprite_redo_request,
                     local_today, mp4_duration_seconds, newest_frame, read_build_history,
@@ -1303,6 +1304,132 @@ def create_app(cfg, config_path=None):
                         "date": label if kind == "daily" else None,
                         "camera": camera,
                         "requested_at": queued.get("requested_at")}), (202 if created else 200)
+
+    # ---- Manual events and camera pause (RL-42) --------------------------
+    # The web app only writes <storage.root>/control.json (via control.update);
+    # capture notices it within a few seconds. Reads are open like the other
+    # status routes; every write needs the Config passcode, same as /api/build.
+    # Responses carry fixed phrases, never exception text.
+
+    CONTROL_ERRORS = {
+        "bad_minutes": (400, "minutes must be a whole number above zero"),
+        "bad_cameras": (400, "cameras must be \"all\" or a list of camera names"),
+        "unknown_camera": (400, "unknown camera"),
+        "no_eligible_camera": (400, "no camera that takes part in events matched"),
+        "too_many_active": (409, "too many manual events are already running"),
+    }
+
+    def control_error(code):
+        status, text = CONTROL_ERRORS.get(code, (400, "request refused"))
+        return jsonify({"error": text, "code": code}), status
+
+    def control_unavailable(what):
+        log.exception("control change failed: %s", what)
+        return jsonify({"error": "could not save the change, see the web service log"}), 500
+
+    @app.get("/api/control")
+    def control_state():
+        cfg = state["cfg"]
+        now = int(time.time())
+        try:
+            current = control.read(cfg, now)
+            seen = read_capture_config(cfg) is not None
+        except Exception:
+            log.exception("control state failed")
+            return jsonify({"error": "control state unavailable, see the web service log",
+                            "events": [], "paused": {}}), 500
+        hint = max([camera_interval_seconds(cfg, c) for c in cfg.get("cameras") or []] or [60])
+        conf = control.settings(cfg)
+        all_names = control.camera_names(cfg)
+        events_out = []
+        for e in current["events"]:
+            events_out.append({
+                "id": e["id"], "cameras": e["cameras"], "started": e["started"],
+                "expires": e["expires"], "source": e["source"], "reason": e["reason"],
+                "applied": e["applied"],
+                "state": control.event_state(e, now, hint, seen),
+            })
+        return jsonify({
+            "now": now, "events": events_out, "paused": current["paused"],
+            "capture_seen": seen,
+            "cameras": [{"name": n, "events_enabled": camera_events_enabled(cfg, c)}
+                        for n, c in ((c.get("name"), c) for c in cfg.get("cameras") or [])
+                        if n in all_names],
+            "settings": {
+                "default_minutes": conf["manual_event_default_minutes"],
+                "max_minutes": conf["manual_event_max_minutes"],
+                "max_active": conf["manual_event_max_active"],
+                "pause_max_hours": conf["pause_max_hours"],
+            },
+        })
+
+    @app.post("/api/control/event")
+    @require_config_auth
+    def control_start_event():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        minutes = payload.get("minutes")
+        cameras = payload.get("cameras", "all")
+        if isinstance(cameras, str) and cameras != "all":
+            cameras = [cameras]
+        reason = payload.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            return jsonify({"error": "reason must be text"}), 400
+        try:
+            res = control.start_event(state["cfg"], cameras, minutes, "web", reason or "")
+        except OSError:
+            return control_unavailable("start event")
+        if not res["ok"]:
+            return control_error(res["code"])
+        return jsonify({"event": res["event"], "clamped": res["clamped"],
+                        "skipped": res["skipped"]})
+
+    @app.post("/api/control/event/stop")
+    @require_config_auth
+    def control_stop_event():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        event_id = payload.get("id")
+        if event_id is not None and not (isinstance(event_id, str)
+                                         and control.EVENT_ID_RE.match(event_id)):
+            return jsonify({"error": "id is not a valid event id"}), 400
+        try:
+            stopped = control.stop_events(state["cfg"], event_id, "web")
+        except OSError:
+            return control_unavailable("stop event")
+        if event_id is not None and not stopped:
+            return jsonify({"error": "no such event"}), 404
+        return jsonify({"stopped": stopped})
+
+    @app.post("/api/control/pause")
+    @require_config_auth
+    def control_pause():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        camera = payload.get("camera")
+        if not isinstance(camera, str):
+            return control_error("unknown_camera")
+        try:
+            res = control.pause_camera(state["cfg"], camera, payload.get("minutes"), "web")
+        except OSError:
+            return control_unavailable("pause")
+        if not res["ok"]:
+            return control_error(res["code"])
+        return jsonify({"paused": camera, "until": res["until"], "clamped": res["clamped"]})
+
+    @app.post("/api/control/resume")
+    @require_config_auth
+    def control_resume():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        camera = payload.get("camera")
+        if not (isinstance(camera, str) and camera in control.camera_names(state["cfg"])):
+            return control_error("unknown_camera")
+        try:
+            control.resume_camera(state["cfg"], camera, "web")
+        except OSError:
+            return control_unavailable("resume")
+        return jsonify({"resumed": camera})
 
     @app.post("/api/sprite-redo")
     @require_config_auth

@@ -42,6 +42,7 @@ try:
 except ImportError:  # Windows: no advisory locks, builds are not serialised
     fcntl = None
 
+import control
 import events
 from common import (NO_VIDEO_MARKERS, YEARLY_ARCHIVED_MARKER, build_lock_wait_minutes, build_status_path,
                     build_request_key, build_request_label, build_requests_dir,
@@ -1577,7 +1578,7 @@ def build_camera_day(cfg, cam, date, season, progress=None):
         log.warning("%s: only %d frame(s) for %s, skipping", cam["name"], len(frames), date)
         return used
     tags = daily_exclusion_tags(cfg, cam)
-    daily_frames = frames_outside_spans(cfg, date, frames, tags) if tags else frames
+    daily_frames = frames_outside_spans(cfg, date, frames, tags, cam["name"]) if tags else frames
     dropped = len(frames) - len(daily_frames)
     if dropped:
         log.info("%s: excluded %d event-burst frame(s) from the daily video for %s "
@@ -1728,7 +1729,7 @@ def sync_events_index(cfg):
     return dropped
 
 
-def tag_spans(cfg, date, tag, gap_minutes=None):
+def tag_spans(cfg, date, tag, gap_minutes=None, camera=None):
     """Reconstruct when a tag was active on a date from the conditions log.
 
     The log records tag-set *changes*, so state at midnight is seeded from
@@ -1739,6 +1740,12 @@ def tag_spans(cfg, date, tag, gap_minutes=None):
     daily-video-event-frames) frames_outside_spans — agree per tag without
     either needing to remember to pass it. The explicit parameter stays for
     one-off overrides and manual testing.
+
+    `camera` matters for tags limited to some cameras (a manual event for one
+    camera): a log entry may carry `scope: {tag: [cameras]}`, and then the tag
+    counts for `camera` only when it is listed. An entry with no scope for the
+    tag means every camera, so every log written before scopes existed reads
+    exactly as it did. With no `camera`, scope is ignored.
     """
     if gap_minutes is None:
         gap_minutes = event_gap_minutes(cfg, tag)
@@ -1764,15 +1771,22 @@ def tag_spans(cfg, date, tag, gap_minutes=None):
 
     day_start = dt.datetime.combine(date, dt.time.min)
 
+    def covers(entry):
+        if tag not in entry["tags"]:
+            return False
+        scope = entry.get("scope")
+        limited = scope.get(tag) if isinstance(scope, dict) else None
+        return camera is None or not isinstance(limited, list) or camera in limited
+
     active_since = None
     prev = entries(date - dt.timedelta(days=1))
-    if prev and tag in prev[-1]["tags"]:
+    if prev and covers(prev[-1]):
         active_since = day_start
 
     spans = []
     for entry in entries(date):
         ts = dt.datetime.strptime(entry["ts"], "%Y-%m-%d %H:%M:%S")
-        has = tag in entry["tags"]
+        has = covers(entry)
         if has and active_since is None:
             active_since = ts
         elif not has and active_since is not None:
@@ -1819,17 +1833,26 @@ def daily_exclusion_tags(cfg, cam):
     burst = ecfg.get("burst_interval_seconds")
     if burst is None or burst >= camera_interval_seconds(cfg, cam):
         return []
-    return events.effective_tags(cfg, "burst_tags")
+    # A manual event (RL-42) always bursts the cameras it covers, so its frames
+    # are extra frames too, whatever burst_tags says. They are only taken out of
+    # the daily video while they get a clip of their own: with
+    # control.manual_event_clip off they would otherwise land in no video at all
+    # (the Config page and wiki promise that turning clips off keeps them).
+    tags = events.effective_tags(cfg, "burst_tags")
+    if control.MANUAL_TAG in tags or not control.manual_clip_enabled(cfg):
+        return tags
+    return tags + [control.MANUAL_TAG]
 
 
-def frames_outside_spans(cfg, date, frames, tags):
+def frames_outside_spans(cfg, date, frames, tags, camera=None):
     """`frames` minus any whose HHMMSS stem falls inside an active span of
     `tags` on `date`. Same span reconstruction (and 20-minute gap merge) the
     event clips use, so a frame is excluded from the daily video exactly when
-    it's inside the span that produced an event clip."""
+    it's inside the span that produced an event clip. `camera` applies a tag's
+    per-camera scope (see tag_spans)."""
     windows = []
     for tag in tags:
-        for start, end in tag_spans(cfg, date, tag):
+        for start, end in tag_spans(cfg, date, tag, camera=camera):
             windows.append((start.strftime("%H%M%S"), end.strftime("%H%M%S")))
     if not windows:
         return list(frames)
@@ -1900,7 +1923,7 @@ def build_event_videos(cfg, date, camera=None, encoders=None):
         all_frames = usable_frames(day_frames(cfg, cam["name"], date), f"{cam['name']} {date}")
         all_frames, target_size = apply_resolution_policy(cfg, all_frames, f"{cam['name']} {date}")
         for tag in tags:
-            for i, (start, end) in enumerate(tag_spans(cfg, date, tag)):
+            for i, (start, end) in enumerate(tag_spans(cfg, date, tag, camera=cam["name"])):
                 frames = pad_to_min_frames(
                     all_frames, start.strftime("%H%M%S"), end.strftime("%H%M%S"), min_frames)
                 if not frames:
