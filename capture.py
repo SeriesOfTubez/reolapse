@@ -836,7 +836,7 @@ def build_runtime(cfg):
                         "are ignored for this camera", name)
         log.info("%s: %s mode, every %ds%s", name,
                  win.mode if win.enabled else "all-day", intervals[name],
-                 "" if events_on[name] else " (ignores events: no burst, no event videos)")
+                 "" if events_on[name] else " (ignores weather events)")
     if any(w.night for w in windows.values()):
         log.info("night mode active; each night's video is built ~%d min after "
                  "that camera's window closes at dawn", NIGHT_BUILD_DELAY.seconds // 60)
