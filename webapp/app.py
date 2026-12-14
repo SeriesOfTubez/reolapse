@@ -37,12 +37,14 @@ import yaml
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import common  # noqa: E402
 import control  # noqa: E402
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_ENCODERS, BUILD_REASONS,  # noqa: E402
                     VIDEO_DELETED_MARKER, BuildQueueFull, build_request_summaries, queue_build,
                     BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
-                    DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
+                    WEBAPP_SETTINGS, config_path_or_default, config_write_problem,
+                    config_write_error_text, default_config_path, config_signature, build_lock_wait_minutes_valid,
                     camera_events_enabled, camera_interval_seconds, check_storage_writable, clear_sprite_redo_request,
                     load_config, read_capture_config, read_sprite_redo_request,
                     write_sprite_redo_request,
@@ -1481,9 +1483,20 @@ def create_app(cfg, config_path=None):
             detected_tz = events.detect_timezone(state["cfg"])
         except Exception:
             detected_tz = None
+        # RL-54: a config that can't be saved from here, and a stale second copy.
+        # The both-exist warning applies only when the default lookup picked
+        # this file; an explicit --config / REOLAPSE_CONFIG gets none.
+        default_warnings = []
+        try:
+            if Path(state["path"]).resolve() == Path(common.DEFAULT_CONFIG).resolve():
+                default_warnings = list(default_config_path()[1])
+        except OSError:
+            pass
         return jsonify({
             "config": parsed,
             "path": str(state["path"]),
+            "write_problem": config_write_problem(state["path"]),
+            "config_warnings": default_warnings,
             "accent_colors": list(ACCENT_COLORS),
             "password_vars": available_password_vars(),
             "mqtt_password_vars": available_mqtt_password_vars(),
@@ -1547,10 +1560,11 @@ def create_app(cfg, config_path=None):
             # see common.locked_config_file).
             write_config_text(path, yaml.safe_dump(
                 new_cfg, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError:
+        except OSError as exc:
             log.exception("config save: writing the config file failed")
-            return jsonify({"error": "could not save the config file; "
-                                     "see the web service log"}), 500
+            # Built from the errno only: str(exc) can carry paths.
+            return jsonify({"error": config_write_error_text(exc, path) or
+                            "could not save the config file; see the web service log"}), 500
 
         # RL-26: the web workers and capture pick the file up by themselves and
         # every build reads it fresh, so the page says only "Saved", then
@@ -1729,10 +1743,10 @@ def create_app(cfg, config_path=None):
                 shutil.copyfile(path, backup)
             write_config_text(path, yaml.safe_dump(
                 parsed, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError:
+        except OSError as exc:
             log.exception("passcode change: writing the config file failed")
-            return jsonify({"error": "could not save the passcode; "
-                                     "see the web service log"}), 500
+            return jsonify({"error": config_write_error_text(exc, path) or
+                            "could not save the passcode; see the web service log"}), 500
         try:
             adopt_saved_config()
         except SystemExit as exc:
@@ -1853,7 +1867,7 @@ def wsgi():
     app from the file and later follows it via the reload hook.
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    config_path = Path(os.environ.get("REOLAPSE_CONFIG") or DEFAULT_CONFIG).resolve()
+    config_path = config_path_or_default(os.environ.get("REOLAPSE_CONFIG"), log).resolve()
     cfg = load_config(str(config_path))
     # Same as main(): keep serving when storage isn't writable so the Config
     # page can fix it.
@@ -1864,14 +1878,14 @@ def wsgi():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default=None, help="path to config.yaml")
+    parser.add_argument("--config", default=None, help="path to config/config.yaml")
     args = parser.parse_args()
 
     # Same setup as capture/scheduler/build. Without it Python's fallback only
     # prints WARNING and up, so every INFO line here (build starts, restarts)
     # was silently dropped.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
+    config_path = config_path_or_default(args.config, log).resolve()
     cfg = load_config(str(config_path))
     # Unlike capture, keep running when storage isn't writable: the Config page
     # is how the user fixes storage.root, so it has to stay reachable.

@@ -87,7 +87,7 @@ These are free services and they hand out 502s, 503s, and timeouts routinely.
 
 ## Settings
 
-Both live under `events:` in `config.yaml`, and both are editable from the
+Both live under `events:` in `config/config.yaml`, and both are editable from the
 Config page:
 
 | Key | Default | What it does |

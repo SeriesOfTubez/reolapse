@@ -7,14 +7,15 @@
 # or, from your install dir:  bash upgrade.sh
 #
 # Upgrades the code to the latest release, reinstalls dependencies, refreshes
-# the systemd units, and restarts the services. Your data, config.yaml, and
+# the systemd units, and restarts the services. Your data, config (now in
+# config/config.yaml; an older config.yaml is moved there), and
 # .env are gitignored, so their CONTENTS are never touched.
 #
 # It also migrates older installs to the dedicated, sandboxed `reolapse`
 # service user (see the CHANGELOG): the first run changes file ownership and
 # the units, removes the old Restart-button sudoers rule, and prints each
 # change. Later runs print "ok:" lines and change nothing. Run it again after
-# changing storage.root in config.yaml so the sandbox allows the new path.
+# changing storage.root in config/config.yaml so the sandbox allows the new path.
 #
 # Env-var options:
 #   REOLAPSE_DIR=/opt/reolapse   install location
@@ -47,8 +48,8 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # --- Service user, ownership and systemd units (RL-1) -------------------------
 # The services run as a dedicated no-login user, never as the admin who runs
 # this script. The admin owns the code (so a compromised service can't rewrite
-# it); the service user owns only the data and can write only the two config
-# files. This block is identical in install.sh and upgrade.sh: both are fetched
+# it); the service user owns only the data and can write only the config
+# files in $DEST/config/ (a directory, so a replaced file can't break saving). This block is identical in install.sh and upgrade.sh: both are fetched
 # on their own (curl | bash), so they can't share a file.
 
 SVC_USER="${REOLAPSE_USER:-reolapse}"
@@ -77,11 +78,45 @@ validate_service_user() {
   fi
 }
 
-# Sets STORAGE_ROOT from config.yaml, resolving it the way common.load_config
-# does (a relative root is relative to config.yaml's directory). Falls back to
+# RL-54: the config lives in its own directory, $DEST/config/, so replacing
+# config.yaml (mv, sed -i, an editor) can't detach a single-file bind mount of
+# it from the web service's sandbox. Moves the old $DEST/config.yaml and
+# config.yaml.bak in with mv (same filesystem: inode, owner and mode are kept).
+# A file that exists in both places is never overwritten, only reported.
+migrate_config_dir() {
+  local f src dst tomove=0 conflict=0
+  sudo mkdir -p -- "$DEST/config"
+  for f in config.yaml config.yaml.bak; do
+    src="$DEST/$f"; dst="$DEST/config/$f"
+    if [ -e "$src" ] && [ -e "$dst" ]; then
+      warn "Both $src and $dst exist. $dst is the one in use; $src is ignored (delete it, or merge anything you still need into the new one)."
+      conflict=1
+    elif [ -e "$src" ]; then
+      tomove=1
+    fi
+  done
+  if [ "$tomove" -eq 1 ]; then
+    stop_services_once
+    for f in config.yaml config.yaml.bak; do
+      src="$DEST/$f"; dst="$DEST/config/$f"
+      if [ -e "$src" ] && [ ! -e "$dst" ]; then
+        sudo mv -- "$src" "$dst"
+        changed "Moved $src to $dst (the config now lives in its own directory)."
+      fi
+    done
+  elif [ "$conflict" -eq 0 ]; then
+    unchanged "config already in $DEST/config"
+  fi
+}
+
+# config/config.yaml is the config; the old $DEST/config.yaml is read only when
+# the new one is absent (same rule as common.default_config_path).
+# Sets STORAGE_ROOT from it, resolving it the way common.load_config does (a
+# relative root is relative to the install directory). Falls back to
 # $DEST/data with a warning when that can't be read.
 resolve_storage_root() {
-  local cfg="$DEST/config.yaml" out="" py_code
+  local cfg="$DEST/config/config.yaml" out="" py_code
+  [ -e "$cfg" ] || [ ! -e "$DEST/config.yaml" ] || cfg="$DEST/config.yaml"
   DEST_REAL="$(realpath -m -- "$DEST")"
   py_code='
 import sys
@@ -95,11 +130,11 @@ if chr(36) in root:   # an env-var reference: let the caller fall back
     sys.exit(3)
 root = Path(root)
 if not root.is_absolute():
-    root = (p.parent / root).resolve()
+    root = (Path(sys.argv[2]) / root).resolve()
 print(root)
 '
   if [ -r "$cfg" ] && [ -x "$DEST/venv/bin/python" ] \
-      && out="$("$DEST/venv/bin/python" -c "$py_code" "$cfg" 2>/dev/null)" && [ -n "$out" ]; then
+      && out="$("$DEST/venv/bin/python" -c "$py_code" "$cfg" "$DEST_REAL" 2>/dev/null)" && [ -n "$out" ]; then
     STORAGE_ROOT="$(realpath -m -- "$out")"
   else
     warn "Could not read storage.root from $cfg — assuming $DEST/data."
@@ -111,6 +146,11 @@ print(root)
   case "$STORAGE_ROOT" in
     *[$'\n"\\']*) err "storage.root contains a quote, backslash or newline — not supported."; return 1 ;;
   esac
+  # config/ isn't tracked by git, so the check below can't see it: refuse it here.
+  if [ "$STORAGE_ROOT" = "$DEST_REAL/config" ] || [[ "$STORAGE_ROOT/" == "$DEST_REAL/config/"* ]]; then
+    err "storage.root ($STORAGE_ROOT) is the config directory ($DEST_REAL/config). Point it at a data directory."
+    return 1
+  fi
   if [ "$STORAGE_ROOT" = "/" ] || [ "$STORAGE_ROOT" = "$DEST_REAL" ] \
       || [[ "$DEST_REAL/" == "$STORAGE_ROOT/"* ]]; then
     err "storage.root ($STORAGE_ROOT) is, or contains, the install dir ($DEST_REAL). Point it at a data directory."
@@ -159,8 +199,8 @@ set_owner_mode() {
 # Code and venv belong to the admin and are not writable by the service user.
 # Skips what the service user owns or shares (data, storage root, config, .env).
 fix_code_ownership() {
-  local skip=( \( -path "$STORAGE_ROOT" -o -path "$DEST_REAL/data" -o -path "$DEST_REAL/config.yaml" \
-                  -o -path "$DEST_REAL/config.yaml.bak" -o -path "$DEST_REAL/.env" \) -prune )
+  local skip=( \( -path "$STORAGE_ROOT" -o -path "$DEST_REAL/data" -o -path "$DEST_REAL/config" \
+                  -o -path "$DEST_REAL/.env" \) -prune )
   local bad
   bad="$(sudo find "$DEST_REAL" "${skip[@]}" -o \( ! -user "$ADMIN_USER" -o ! -group "$ADMIN_GROUP" \) -print -quit)"
   if [ -n "$bad" ]; then
@@ -181,19 +221,25 @@ fix_code_ownership() {
   fi
 }
 
-# config.yaml / config.yaml.bak: the admin edits them, the web app (group) saves
-# them. .env: the service reads it, never writes it. The .bak is created here so
-# the Config page never needs to create a file in $DEST.
+# config/ (2750), config/config.yaml and config.yaml.bak (660): the admin edits
+# them, the web app (group) saves them in place. The directory is not writable
+# by the service, so a save can never create a file there. .env: the service
+# reads it, never writes it. The .bak is created here so the Config page never
+# needs to create a file.
 fix_config_files() {
-  if [ ! -f "$DEST/config.yaml" ]; then
-    warn "No $DEST/config.yaml yet — skipping its ownership."
+  local dir="$DEST/config" cfg="$DEST/config/config.yaml"
+  if [ -d "$dir" ]; then
+    set_owner_mode "$dir" "$ADMIN_USER" "$SVC_GROUP" 2750
+  fi
+  if [ ! -f "$cfg" ]; then
+    warn "No $cfg yet — skipping its ownership."
   else
-    if [ ! -e "$DEST/config.yaml.bak" ]; then
-      cp "$DEST/config.yaml" "$DEST/config.yaml.bak"
-      changed "Created $DEST/config.yaml.bak (copy of config.yaml)."
+    if [ ! -e "$cfg.bak" ]; then
+      cp "$cfg" "$cfg.bak"
+      changed "Created $cfg.bak (copy of config.yaml)."
     fi
-    set_owner_mode "$DEST/config.yaml" "$ADMIN_USER" "$SVC_GROUP" 660
-    set_owner_mode "$DEST/config.yaml.bak" "$ADMIN_USER" "$SVC_GROUP" 660
+    set_owner_mode "$cfg" "$ADMIN_USER" "$SVC_GROUP" 660
+    set_owner_mode "$cfg.bak" "$ADMIN_USER" "$SVC_GROUP" 660
   fi
   if [ -f "$DEST/.env" ]; then
     set_owner_mode "$DEST/.env" "$ADMIN_USER" "$SVC_GROUP" 640
@@ -206,7 +252,7 @@ fix_config_files() {
 # otherwise a running capture would lose write access mid-upgrade.
 stop_services_once() {
   if [ "$SERVICES_STOPPED" -eq 0 ]; then
-    info "Stopping capture and web while data ownership changes…"
+    info "Stopping capture and web for the upgrade…"
     sudo systemctl stop reolapse-capture.service reolapse-web.service || true
     SERVICES_STOPPED=1
   fi
@@ -527,9 +573,9 @@ verify_service_access() {
   local bad=0
   { sudo -u "$SVC_USER" test -r "$DEST/capture.py" && sudo -u "$SVC_USER" test -x "$DEST/venv/bin/python"; } \
     || { warn "$SVC_USER can't read the code or venv in $DEST (parent directory permissions?)."; bad=1; }
-  if [ -f "$DEST/config.yaml" ]; then
-    { sudo -u "$SVC_USER" test -r "$DEST/config.yaml" && sudo -u "$SVC_USER" test -w "$DEST/config.yaml"; } \
-      || { warn "$SVC_USER can't read+write $DEST/config.yaml."; bad=1; }
+  if [ -f "$DEST/config/config.yaml" ]; then
+    { sudo -u "$SVC_USER" test -r "$DEST/config/config.yaml" && sudo -u "$SVC_USER" test -w "$DEST/config/config.yaml"; } \
+      || { warn "$SVC_USER can't read+write $DEST/config/config.yaml."; bad=1; }
   fi
   [ ! -f "$DEST/.env" ] || sudo -u "$SVC_USER" test -r "$DEST/.env" \
     || { warn "$SVC_USER can't read $DEST/.env."; bad=1; }
@@ -543,6 +589,7 @@ verify_service_access() {
 migrate_service_user() {
   info "Setting up the '$SVC_USER' service user (code owned by $ADMIN_USER)…"
   validate_service_user
+  migrate_config_dir
   resolve_storage_root
   ensure_service_user
   fix_code_ownership
@@ -632,7 +679,7 @@ finish_upgrade() {
 
   local after; after="$(cat "$DEST/VERSION" 2>/dev/null || echo unknown)"
   printf '\n%sUpgraded: %s -> %s%s\n' "$c_bold" "$before" "$after" "$c_rst"
-  echo "Your config.yaml, .env, and data contents were left untouched (ownership may have changed — see above)."
+  echo "Your config (now in $DEST/config/), .env, and data contents were left untouched (ownership may have changed — see above)."
 }
 
 main() {

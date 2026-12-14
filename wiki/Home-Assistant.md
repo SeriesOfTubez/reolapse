@@ -42,7 +42,7 @@ warns if you enter it.
 ## 2. Configure ReoLapse
 
 On the Config page, open **Home Assistant (MQTT)** under App Settings, or edit
-`config.yaml`:
+`config/config.yaml`:
 
 ```yaml
 mqtt:
@@ -65,7 +65,7 @@ If your broker needs no login, leave `password` out entirely. Referencing a
 unset camera password.
 
 Capture picks up changed MQTT settings (on the Config page or in
-`config.yaml`) within a few seconds: it disconnects cleanly, publishing
+`config/config.yaml`) within a few seconds: it disconnects cleanly, publishing
 `offline`, and reconnects with the new settings. A change elsewhere, such as
 a weather threshold or the capture interval, leaves the connection alone.
 Adding, removing or renaming a camera, or changing the time zone, also

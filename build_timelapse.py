@@ -2095,7 +2095,7 @@ def main():
     # and a subparser's own default would otherwise overwrite a value given
     # BEFORE the subcommand (`--wait daily` silently didn't wait).
     shared = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    shared.add_argument("--config", help="path to config.yaml")
+    shared.add_argument("--config", help="path to config/config.yaml")
     shared.add_argument("--wait", action="store_true",
                         help="if another build is running, wait for it (up to "
                              "storage.build_lock_wait_minutes) instead of exiting 75")

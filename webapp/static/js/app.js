@@ -1779,6 +1779,8 @@ async function renderConfig() {
   state.detectedTimezone = data.detected_timezone || null;
   state.webappLimits = data.webapp_limits || {};
   state.spriteRedo = data.sprite_redo || {queued: false};
+  state.configWriteProblem = data.write_problem || null;
+  state.configWarnings = Array.isArray(data.config_warnings) ? data.config_warnings : [];
   renderConfigForm(area);
 }
 
@@ -2238,6 +2240,14 @@ function renderConfigForm(area) {
   phoneSelect.onchange = () => { location.hash = M.hashForSection(phoneSelect.value); };
   wrap.append(h("div", {class: "cfg-phone-nav"},
     h("div", {class: "select is-small is-fullwidth"}, phoneSelect)));
+  // RL-54: say so up front when the file can't be saved from here, or when two
+  // config files exist. Text only (textContent), never markup.
+  const notes = [];
+  if (state.configWriteProblem) {
+    notes.push(h("div", {id: "cfg-write-problem", class: "notification is-warning", role: "alert", text: state.configWriteProblem}));
+  }
+  (state.configWarnings || []).forEach(w => notes.push(h("div", {class: "notification is-warning cfg-config-warning", text: String(w)})));
+  notes.forEach(n => wrap.append(n));
   wrap.append(h("div", {id: "cfg-section-body"}));
 
   area.innerHTML = "";
@@ -2269,8 +2279,8 @@ function renderConfigForm(area) {
   // Validation problems from a refused save, above the buttons.
   const problems = h("div", {id: "cfg-problems", class: "notification is-danger", role: "alert", hidden: true});
   const showProblems = (error, list) => {
-    problems.replaceChildren(h("strong", {text: String(error)}),
-      list && list.length ? h("ul", null, ...list.map(x => h("li", {text: String(x)}))) : null);
+    problems.replaceChildren(...M.compactChildren([h("strong", {text: String(error)}),
+      list && list.length ? h("ul", null, ...list.map(x => h("li", {text: String(x)}))) : null]));
     problems.hidden = false;
   };
 
@@ -2438,7 +2448,7 @@ function renderConfigForm(area) {
   };
 
   const fine = h("span", {class: "cfg-footnote",
-    text: "Saves keep a backup in config.yaml.bak; comments in the file aren't kept."});
+    text: "Saves keep a backup in config/config.yaml.bak; comments in the file aren't kept."});
   footer.append(problems, saveBtn, restartBtn, dirtyEl, msg, fine);
   updateCfgDirty();
 }
@@ -2449,7 +2459,10 @@ function updateCfgDirty() {
   const el = document.getElementById("cfg-dirty");
   if (el) { el.textContent = M.dirtyLabel(n); el.hidden = n === 0; }
   const save = document.getElementById("cfg-save");
-  if (save) save.disabled = n === 0 || !!state.cfgSaving;
+  if (save) {
+    save.disabled = M.saveDisabled(n, state.cfgSaving, state.configWriteProblem);
+    if (state.configWriteProblem) save.title = state.configWriteProblem; else save.removeAttribute("title");
+  }
 }
 
 // A page reload or tab close would lose unsaved Config edits too.
@@ -4208,9 +4221,9 @@ const HOME_RENDER = {
     const runway = f.verdict === "runway" && f.runway_label ? `Disk lasts ${f.runway_label}`
       : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}` + (f.runway_label ? ` \u00b7 ${f.runway_label}` : "")
       : f.runway_label ? f.runway_label.replace(/^./, c => c.toUpperCase()) : null;
-    body.replaceChildren(bar, legend,
+    body.replaceChildren(...M.compactChildren([bar, legend,
       runway ? h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Runway"}), h("span", {text: runway})) : null,
-      h("div", {class: "home-retention", text: retentionText(s.retention || {})}));
+      h("div", {class: "home-retention", text: retentionText(s.retention || {})})]));
   },
 };
 

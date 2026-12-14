@@ -2,6 +2,7 @@
 .env
 config.yaml
 config.yaml.bak
+config/
 
 # --- Captured frames & generated videos ---
 data/

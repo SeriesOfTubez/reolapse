@@ -27,7 +27,7 @@ import urllib3
 import control
 import events
 import update_check
-from common import (APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
+from common import (APP_VERSION, VIDEO_DELETED_MARKER, config_path_or_default,
                     YEARLY_ARCHIVED_MARKER,
                     camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
@@ -1024,9 +1024,10 @@ def loop(cfg, config_path=None, signature=None):
     state = LoopState(rt)
     # `signature` is the file's signature from BEFORE main() loaded it, so an
     # edit landing between that load and here is still noticed.
-    watcher = ConfigWatcher(config_path or DEFAULT_CONFIG,
+    config_path = config_path or config_path_or_default()
+    watcher = ConfigWatcher(config_path,
                             signature if signature is not None
-                            else config_signature(Path(config_path or DEFAULT_CONFIG).resolve()))
+                            else config_signature(Path(config_path).resolve()))
     start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
     write_capture_config(rt.cfg, watcher.sig, [], event="startup")
     ctl = ControlWatcher()
@@ -1101,7 +1102,7 @@ def load_startup_config(config_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default=None, help="path to config.yaml")
+    parser.add_argument("--config", default=None, help="path to config/config.yaml")
     parser.add_argument("--loop", action="store_true", help="run continuously")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -1113,8 +1114,9 @@ def main():
     log.info("ReoLapse capture v%s", APP_VERSION)
     # Taken before the load: an edit landing in between is then noticed as a
     # change by the loop rather than lost.
-    signature = config_signature(Path(args.config or DEFAULT_CONFIG).resolve())
-    cfg = load_startup_config(args.config)
+    config_path = config_path_or_default(args.config, log)
+    signature = config_signature(config_path.resolve())
+    cfg = load_startup_config(config_path)
 
     # Fail fast and loudly if the sandboxed service can't write to storage
     # (typically: storage.root was changed without re-running upgrade.sh).
@@ -1122,7 +1124,7 @@ def main():
         sys.exit(1)
 
     if args.loop:
-        loop(cfg, args.config, signature)
+        loop(cfg, config_path, signature)
     else:
         tz = tzinfo_for(events.resolve_timezone(cfg))
         conditions = Conditions(cfg)

@@ -24,7 +24,7 @@ python camera_check.py 192.0.2.10 --user admin --password-env CAM_PW
 
 Give an `http(s)://` URL to probe that exact snapshot URL, or an `rtsp://` URL (no credentials in
 the URL; use `--user`) to grab one frame with ffmpeg. `--camera NAME` reads the host and login of a
-camera in `config.yaml`. Exit code: 0 = a method returned a picture, 1 = none did, 2 = bad usage.
+camera in `config/config.yaml`. Exit code: 0 = a method returned a picture, 1 = none did, 2 = bad usage.
 
 It checks, in order: which of ports 80, 443 and 554 are open; what the camera says when asked
 without a login (Basic or Digest); the Reolink `Snap` command; the snapshot URLs below; whether an

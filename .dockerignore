@@ -1,6 +1,7 @@
 # Never bake secrets or local state into the image
 .env
 config.yaml
+config/
 data/
 
 # Local dev cruft

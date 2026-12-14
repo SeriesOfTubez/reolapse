@@ -270,6 +270,18 @@
     return n > 0 ? `${n} unsaved ${n === 1 ? "change" : "changes"}` : "";
   }
 
+  // DOM replaceChildren() stringifies null/undefined/false into a "null" text
+  // node, so anything built with a conditional goes through here first.
+  function compactChildren(list) {
+    return (list || []).filter(Boolean);
+  }
+
+  // Why Save is off, or "" when it isn't (RL-54). `dirty` is the unsaved-change
+  // count, `writeProblem` the server's config_write_problem text (or null).
+  function saveDisabled(dirty, saving, writeProblem) {
+    return !!writeProblem || !dirty || !!saving;
+  }
+
   // ---- Slider presets ------------------------------------------------------
   // The slider's position is derived by matching the config's raw numbers
   // against a preset table; nothing about the choice itself is stored.
@@ -472,10 +484,10 @@
     "daily_video.max_height": "build_timelapse.py:1601",
     "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
     "daily_video.preset": "build_timelapse.py:1603",
-    "daily_video.include_events": "common.py:389",
+    "daily_video.include_events": "common.py:481",
     "control.manual_event_clip": "build_timelapse.py:1901",
     "daily_video.retention_days": "build_timelapse.py:1637",
-    "cameras.*.include_events_in_daily": "common.py:387",
+    "cameras.*.include_events_in_daily": "common.py:479",
     "yearly.fps": "build_timelapse.py:2052", "yearly.crf": "build_timelapse.py:2052",
     "yearly.deflicker_size": "build_timelapse.py:2053", "yearly.preset": "build_timelapse.py:2056",
     "yearly.min_days_before_render": "build_timelapse.py:2030",
@@ -484,8 +496,8 @@
     "yearly.video_window": "build_timelapse.py:1408",
     "yearly.retention_years": "build_timelapse.py:1662",
     "events_video.tags": "build_timelapse.py:1901",
-    "events_video.min_seconds": "common.py:413",
-    "events_video.gap_minutes": "common.py:444",
+    "events_video.min_seconds": "common.py:505",
+    "events_video.gap_minutes": "common.py:536",
     "events_video.fps": "build_timelapse.py:1936", "events_video.crf": "build_timelapse.py:1936",
     "events_video.deflicker_size": "build_timelapse.py:1914",
     "events_video.preset": "build_timelapse.py:1943",
@@ -493,7 +505,7 @@
     "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
     "storage.build_lock_wait_minutes": "build_timelapse.py:2150",
     "storage.sprite_detail": "build_timelapse.py:1607",
-    "storage.build_history_days": "common.py:1235",
+    "storage.build_history_days": "common.py:1327",
     "daily_video.retry_attempts": "build_timelapse.py:651",
     "daily_video.retry_per_night": "build_timelapse.py:697",
     "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
@@ -1469,6 +1481,7 @@
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
     migrateConfig, snapshotConfig, changedPaths, isDirty, dirtyCount, dirtyLabel,
+    compactChildren, saveDisabled,
     DOCS_BASE, CONFIG_SECTIONS, DEFAULT_SECTION, isSectionId, sectionFromHash, hashForSection, docsUrl,
     knownRule, ruleVisible, splitHint,
     STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,

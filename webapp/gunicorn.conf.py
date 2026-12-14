@@ -16,9 +16,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 chdir = str(ROOT)
 
-from common import DEFAULT_CONFIG, load_config, webapp_setting  # noqa: E402
+import logging  # noqa: E402
+from common import config_path_or_default, load_config, webapp_setting  # noqa: E402
 
-_cfg = load_config(os.environ.get("REOLAPSE_CONFIG") or str(DEFAULT_CONFIG))
+# One lookup for the master: the env override, else config/config.yaml (or the
+# legacy file when only that exists). Logs the both-files-exist warning once.
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+_config_path = str(config_path_or_default(os.environ.get("REOLAPSE_CONFIG"), logging.getLogger("gunicorn.conf")))
+_cfg = load_config(_config_path)
 _web = _cfg.get("webapp") or {}
 
 bind = f"{_web.get('host', '127.0.0.1')}:{_web.get('port', 8080)}"
@@ -35,7 +40,7 @@ try:
     import yaml  # noqa: E402
     from common import read_config_text  # noqa: E402
     _raw_web = (yaml.safe_load(read_config_text(
-        os.environ.get("REOLAPSE_CONFIG") or str(DEFAULT_CONFIG))) or {}).get("webapp") or {}
+        _config_path)) or {}).get("webapp") or {}
     os.environ["REOLAPSE_RUNNING_WEB"] = json.dumps(
         {k: _raw_web.get(k) for k in ("host", "port", "workers", "threads")})
 except Exception:  # never stop the server over the restart cue

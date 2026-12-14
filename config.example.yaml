@@ -1,5 +1,5 @@
-# Copy this file to config.yaml and edit it for your setup.
-# config.yaml is gitignored. Secrets belong in .env, not here — reference them
+# Copy this file to config/config.yaml and edit it for your setup.
+# config/ is gitignored. Secrets belong in .env, not here — reference them
 # as ${VAR} (see the password fields below and .env.example).
 
 # ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ capture:
                               # events.zip/latitude/longitude below.
 
 storage:
-  root: ./data                # relative paths resolve next to config.yaml
+  root: ./data                # relative paths resolve against the install dir (/opt/reolapse, /app in Docker)
   keep_snapshots_days: 4      # prune a day's frames this many days after its
                               # daily video is built; 0 = keep frames forever
   stale_build_cleanup_hours: 24  # a build killed mid-run (reboot, OOM, full disk)
