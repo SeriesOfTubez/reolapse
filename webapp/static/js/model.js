@@ -276,7 +276,7 @@
     return (list || []).filter(Boolean);
   }
 
-  // Why Save is off, or "" when it isn't (RL-54). `dirty` is the unsaved-change
+  // Whether Save is off (RL-54). `dirty` is the unsaved-change
   // count, `writeProblem` the server's config_write_problem text (or null).
   function saveDisabled(dirty, saving, writeProblem) {
     return !!writeProblem || !dirty || !!saving;
