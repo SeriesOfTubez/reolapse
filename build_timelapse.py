@@ -1984,11 +1984,21 @@ def build_event_videos(cfg, date, camera=None, encoders=None):
     min_frames = event_min_frames(cfg)
     index_path = cfg["storage"]["root"] / "events.jsonl"
 
-    # Drop stale index entries for this date before re-adding (rebuild-safe)
+    # Drop this date's index entries for the cameras being rebuilt before
+    # re-adding them (rebuild-safe). Only those cameras: a one-camera build
+    # (--camera, a queued per-camera build, a daily retry) used to drop every
+    # camera's entries for the date, so the other cameras' clips vanished from
+    # the gallery while their files stayed on disk.
+    rebuilt = {c["name"] for c in selected_cameras(cfg, camera)}
     index = []
     if index_path.exists():
-        index = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines()
-                 if line.strip() and json.loads(line).get("date") != date.isoformat()]
+        for line in index_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry.get("date") == date.isoformat() and entry.get("camera") in rebuilt:
+                continue
+            index.append(entry)
 
     deflicker_by_tag = ev.get("deflicker_by_tag") or {}
     default_deflicker = ev.get("deflicker_size", 0)
