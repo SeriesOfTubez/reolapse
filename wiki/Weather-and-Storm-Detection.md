@@ -158,19 +158,33 @@ known tags for `events.stale_grace_minutes` (default: three polls) instead of
 reading the outage as *all clear*. Without this, one timed-out request in the
 middle of a storm ends the burst early and truncates the event clip.
 
-## Manual events (Record now)
+## On-demand events
 
-Something interesting the weather feeds can't see? Home's **Record now** panel starts a
-manual event for one camera or all of them, for a length you choose. Capture notices within
-about 5 seconds and runs at the Burst interval until it ends (or you press Stop). It works with
-weather, lunar and season tagging all off.
+Something interesting the weather feeds can't see? Home's **On-demand event** panel starts an
+event for one camera or all of them, for a length you choose. (The cameras are always
+recording; an event makes capture run at the Burst interval and gives the period its own clip.)
+Capture notices within about 5 seconds and runs at the Burst interval until it ends (or you
+press Stop). It works with weather, lunar and season tagging all switched off.
 
-- It uses the fixed tag `manual`, written to the conditions log with the cameras it covers, so
-  a clip is built per camera and an event for one camera does not make a clip of the others.
-  The clip is `<date>_manual.mp4`; events closer together than the merge gap become one clip.
-- Cameras with **Events** turned off are not affected, as for weather events.
+- **Tag.** The panel's Tag menu defaults to **On-demand** (the tag `manual`). To file the clip
+  with the weather you are looking at, pick `storm`, `wind` or `snow`; these are offered when
+  they are in `events_video.tags`, so the clip always gets built. The tag, and the cameras it
+  applies to, are written to the conditions log, so a clip is built per camera and an event for
+  one camera does not make a clip, or a burst, on the others. The clip is `<date>_<tag>.mp4`
+  (`<date>_manual.mp4` for On-demand); events closer together than the merge gap become one clip.
+- **Cameras with Events off.** A camera you pick by name takes part even if its **Events** setting
+  is off (`control.manual_event_overrides_opt_out`, default on; turn it off to skip such cameras).
+  "All cameras" still covers only the cameras that take part. An opted-out camera never gets
+  weather bursts, weather tags or weather clips; it gets exactly the on-demand events that name it.
+- **One event per camera.** A camera that is already in an event, an on-demand one or an
+  automatic weather one that is running now, is refused: "front-yard is already in a storm
+  event". "All cameras" starts on the free cameras and says which it left out.
+- **A weather event during an on-demand one.** The on-demand event keeps running and keeps its
+  clip. If an automatic event with a *different* tag begins on the same camera, its clip starts
+  after the on-demand event ends (and there is none if it ended first), so no frame is in two
+  clips. With the *same* tag the two become one continuous clip.
 - Its frames are left out of that day's daily video like any event's. `control.manual_event_clip: false`
-  stops the clips and puts the frames back in the daily video.
+  stops the clips of On-demand events and puts their frames back in the daily video.
 - Lengths are capped at `control.manual_event_max_minutes` (default 240), with at most
   `control.manual_event_max_active` events at once. Starting or stopping needs the Config-page
   passcode when one is set. Home Assistant can do the same over [MQTT](Home-Assistant#commands-optional) if you turn commands on.

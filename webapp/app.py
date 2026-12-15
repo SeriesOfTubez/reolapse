@@ -1318,12 +1318,20 @@ def create_app(cfg, config_path=None):
         "bad_cameras": (400, "cameras must be \"all\" or a list of camera names"),
         "unknown_camera": (400, "unknown camera"),
         "no_eligible_camera": (400, "no camera that takes part in events matched"),
-        "too_many_active": (409, "too many manual events are already running"),
+        "too_many_active": (409, "too many on-demand events are already running"),
+        "bad_tag": (400, "unknown event tag"),
+        "event_active": (409, "that camera is already in an event"),
     }
 
-    def control_error(code):
+    def control_error(code, busy=None):
         status, text = CONTROL_ERRORS.get(code, (400, "request refused"))
-        return jsonify({"error": text, "code": code}), status
+        extra = {}
+        if code == "event_active" and busy:
+            # Camera names are configured values; the labels come from a fixed list.
+            text = "; ".join(f"{cam} is already in {'an' if label[0] in 'aeiou' else 'a'} "
+                             f"{label} event" for cam, label in sorted(busy.items()))
+            extra["busy"] = busy
+        return jsonify({"error": text, "code": code, **extra}), status
 
     def control_unavailable(what):
         log.exception("control change failed: %s", what)
@@ -1346,7 +1354,7 @@ def create_app(cfg, config_path=None):
         events_out = []
         for e in current["events"]:
             events_out.append({
-                "id": e["id"], "cameras": e["cameras"], "started": e["started"],
+                "id": e["id"], "tag": e["tag"], "cameras": e["cameras"], "started": e["started"],
                 "expires": e["expires"], "source": e["source"], "reason": e["reason"],
                 "applied": e["applied"],
                 "state": control.event_state(e, now, hint, seen),
@@ -1354,6 +1362,7 @@ def create_app(cfg, config_path=None):
         return jsonify({
             "now": now, "events": events_out, "paused": current["paused"],
             "capture_seen": seen,
+            "event_tags": control.event_tags(cfg),
             "cameras": [{"name": n, "events_enabled": camera_events_enabled(cfg, c)}
                         for n, c in ((c.get("name"), c) for c in cfg.get("cameras") or [])
                         if n in all_names],
@@ -1362,6 +1371,7 @@ def create_app(cfg, config_path=None):
                 "max_minutes": conf["manual_event_max_minutes"],
                 "max_active": conf["manual_event_max_active"],
                 "pause_max_hours": conf["pause_max_hours"],
+                "overrides_opt_out": conf["manual_event_overrides_opt_out"],
             },
         })
 
@@ -1377,14 +1387,16 @@ def create_app(cfg, config_path=None):
         reason = payload.get("reason")
         if reason is not None and not isinstance(reason, str):
             return jsonify({"error": "reason must be text"}), 400
+        tag = payload.get("tag", control.MANUAL_TAG)
         try:
-            res = control.start_event(state["cfg"], cameras, minutes, "web", reason or "")
+            res = control.start_event(state["cfg"], cameras, minutes, "web", reason or "",
+                                      tag=tag)
         except OSError:
             return control_unavailable("start event")
         if not res["ok"]:
-            return control_error(res["code"])
+            return control_error(res["code"], res.get("busy"))
         return jsonify({"event": res["event"], "clamped": res["clamped"],
-                        "skipped": res["skipped"]})
+                        "skipped": res["skipped"], "busy": res["busy"]})
 
     @app.post("/api/control/event/stop")
     @require_config_auth

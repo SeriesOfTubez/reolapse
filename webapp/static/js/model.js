@@ -468,7 +468,8 @@
   // Manual events and pause (RL-42): the web app clamps requests, capture and the
   // MQTT handler read the same limits.
   tag("now", ["control.manual_event_default_minutes", "control.manual_event_max_minutes",
-              "control.manual_event_max_active", "control.pause_max_hours"],
+              "control.manual_event_max_active", "control.pause_max_hours",
+              "control.manual_event_overrides_opt_out"],
       {by: ["capture", "web"]});
   // The snapshot resolution check (RL-46) runs in capture and is re-read on every reload.
   tag("now", ["capture.resolution_check"], {by: ["capture"]});
@@ -479,37 +480,37 @@
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
               "webapp.attention_disk_warn_pct"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:1599", "daily_video.crf": "build_timelapse.py:1599",
-    "daily_video.deflicker_size": "build_timelapse.py:1600",
-    "daily_video.max_height": "build_timelapse.py:1601",
+    "daily_video.fps": "build_timelapse.py:1600", "daily_video.crf": "build_timelapse.py:1600",
+    "daily_video.deflicker_size": "build_timelapse.py:1601",
+    "daily_video.max_height": "build_timelapse.py:1602",
     "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
-    "daily_video.preset": "build_timelapse.py:1603",
+    "daily_video.preset": "build_timelapse.py:1604",
     "daily_video.include_events": "common.py:481",
-    "control.manual_event_clip": "build_timelapse.py:1901",
-    "daily_video.retention_days": "build_timelapse.py:1637",
+    "control.manual_event_clip": "build_timelapse.py:1981",
+    "daily_video.retention_days": "build_timelapse.py:1638",
     "cameras.*.include_events_in_daily": "common.py:479",
-    "yearly.fps": "build_timelapse.py:2052", "yearly.crf": "build_timelapse.py:2052",
-    "yearly.deflicker_size": "build_timelapse.py:2053", "yearly.preset": "build_timelapse.py:2056",
-    "yearly.min_days_before_render": "build_timelapse.py:2030",
+    "yearly.fps": "build_timelapse.py:2154", "yearly.crf": "build_timelapse.py:2154",
+    "yearly.deflicker_size": "build_timelapse.py:2155", "yearly.preset": "build_timelapse.py:2158",
+    "yearly.min_days_before_render": "build_timelapse.py:2132",
     "yearly.archive_frames_per_day": "build_timelapse.py:1371",
     "yearly.video_frames_per_day": "build_timelapse.py:1409",
     "yearly.video_window": "build_timelapse.py:1408",
-    "yearly.retention_years": "build_timelapse.py:1662",
-    "events_video.tags": "build_timelapse.py:1901",
+    "yearly.retention_years": "build_timelapse.py:1663",
+    "events_video.tags": "build_timelapse.py:1981",
     "events_video.min_seconds": "common.py:505",
     "events_video.gap_minutes": "common.py:536",
-    "events_video.fps": "build_timelapse.py:1936", "events_video.crf": "build_timelapse.py:1936",
-    "events_video.deflicker_size": "build_timelapse.py:1914",
-    "events_video.preset": "build_timelapse.py:1943",
-    "events_video.retention_days": "build_timelapse.py:1685",
+    "events_video.fps": "build_timelapse.py:2038", "events_video.crf": "build_timelapse.py:2038",
+    "events_video.deflicker_size": "build_timelapse.py:2004",
+    "events_video.preset": "build_timelapse.py:2045",
+    "events_video.retention_days": "build_timelapse.py:1686",
     "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:2150",
-    "storage.sprite_detail": "build_timelapse.py:1607",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:2252",
+    "storage.sprite_detail": "build_timelapse.py:1608",
     "storage.build_history_days": "common.py:1327",
     "daily_video.retry_attempts": "build_timelapse.py:651",
     "daily_video.retry_per_night": "build_timelapse.py:697",
     "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
-    "yearly.mismatched_resolution": "build_timelapse.py:2018",
+    "yearly.mismatched_resolution": "build_timelapse.py:2120",
     "daily_video.encoder": "build_timelapse.py:1026",
     "daily_video.vaapi_device": "build_timelapse.py:1029",
   };
@@ -1243,7 +1244,12 @@
     return `${day}, ${+m[3]} ${FULL_MONTH_NAMES[+m[2] - 1]} ${m[1]}`;
   }
 
+  // Tags whose label is not just the tag with its first letter capitalised.
+  // `manual` is an on-demand event (RL-50); the tag itself stays `manual`.
+  const TAG_TITLES = {manual: "On-demand"};
+
   function tagTitle(tag) {
+    if (Object.prototype.hasOwnProperty.call(TAG_TITLES, tag)) return TAG_TITLES[tag];
     const name = String(tag || "").replace(/-/g, " ");
     return name.charAt(0).toUpperCase() + name.slice(1);
   }
@@ -1444,18 +1450,37 @@
     return Math.max(0, Math.ceil((event.expires - nowSeconds) / 60));
   }
 
-  // "Manual · until 14:35", for the Home panel and Capture health.
+  // "On-demand · until 14:35", for the Home panel and Capture health.
   function manualLine(events) {
     if (!events || !events.length) return null;
     const until = Math.max.apply(null, events.map(e => e.expires));
-    return "Manual \u00b7 until " + clockLabel(until);
+    return "On-demand \u00b7 until " + clockLabel(until);
   }
 
   // What one event says about itself: starting / waiting for capture / active.
   function manualEventState(event) {
     if (event.state === "waiting") return "waiting for capture";
     if (event.state === "starting" || event.applied == null) return "starting\u2026";
-    return "recording";
+    return "running";
+  }
+
+  // The Tag dropdown's options, built from what the server allows (GET
+  // /api/control event_tags), never from a list of our own. `manual` is first.
+  function eventTagOptions(tags) {
+    const list = Array.isArray(tags) && tags.length ? tags : ["manual"];
+    return list.map(t => ({value: t, label: tagTitle(t)}));
+  }
+
+  // What the Home panel says after a start: the length clamp, and any camera left
+  // out (opted out of events, or already in an event).
+  function eventStartedMessage(data, maxMinutes) {
+    let text = data && data.clamped
+      ? `Event started (shortened to the ${maxMinutes}-minute limit).` : "Event started.";
+    const skipped = (data && data.skipped) || [];
+    const busy = Object.keys((data && data.busy) || {});
+    if (skipped.length) text += ` Left out (events off): ${skipped.join(", ")}.`;
+    if (busy.length) text += ` Left out (already in an event): ${busy.join(", ")}.`;
+    return text;
   }
 
   function manualEventCameras(event) {
@@ -1477,7 +1502,7 @@
 
   return {
     MANUAL_DURATIONS, clockLabel, manualDurations, minutesLeft, manualLine, manualEventState,
-    manualEventCameras, pauseLabel, parseManualMinutes,
+    manualEventCameras, pauseLabel, parseManualMinutes, eventTagOptions, eventStartedMessage,
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
     migrateConfig, snapshotConfig, changedPaths, isDirty, dirtyCount, dirtyLabel,

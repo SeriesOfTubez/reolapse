@@ -317,15 +317,21 @@ events:
                               # a dull timelapse; this is roughly "you can see
                               # it settling".
 
-# Manual events ("Record now" on Home, or the MQTT command channel) and camera
-# pause. A manual event captures at events.burst_interval_seconds for a chosen
-# number of minutes; cameras with events_enabled: false are not affected.
+# On-demand events (Home's "On-demand event" panel, or the MQTT command
+# channel) and camera pause. An on-demand event captures at
+# events.burst_interval_seconds for a chosen number of minutes, with the tag you
+# pick (manual, or storm/wind/snow when it is in events_video.tags). A camera
+# can be in only one event at a time. "All cameras" skips cameras with
+# events_enabled: false; a camera named in the event takes part anyway unless
+# manual_event_overrides_opt_out is false.
 # control:
 #   manual_event_default_minutes: 30
 #   manual_event_max_minutes: 240    # hard cap on one event (1-1440)
 #   manual_event_max_active: 5       # events running at once
 #   manual_event_clip: true          # build a "manual" event clip; false leaves the
 #                                    # frames in the daily video instead
+#   manual_event_overrides_opt_out: true   # a camera named in an event takes part even
+#                                    # with events_enabled: false (not "all cameras")
 #   pause_max_hours: 24              # a pause resumes by itself after this; 0 = never
 
 events_video:
