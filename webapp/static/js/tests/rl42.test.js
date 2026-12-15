@@ -30,18 +30,18 @@ test.describe("manual event helpers", () => {
     }
   });
 
-  test("the status line reads Manual · until HH:MM, from the latest end", () => {
+  test("the status line reads On-demand · until HH:MM, from the latest end", () => {
     assert.equal(M.manualLine([]), null);
     assert.equal(M.manualLine(null), null);
     const soon = Math.floor(new Date(2026, 11, 12, 14, 5).getTime() / 1000);
     const later = Math.floor(new Date(2026, 11, 12, 14, 35).getTime() / 1000);
-    assert.equal(M.manualLine([{expires: soon}, {expires: later}]), "Manual · until 14:35");
+    assert.equal(M.manualLine([{expires: soon}, {expires: later}]), "On-demand · until 14:35");
   });
 
-  test("an event says starting, waiting for capture, or recording", () => {
+  test("an event says starting, waiting for capture, or running", () => {
     assert.equal(M.manualEventState({applied: null, state: "starting"}), "starting…");
     assert.equal(M.manualEventState({applied: null, state: "waiting"}), "waiting for capture");
-    assert.equal(M.manualEventState({applied: 5, state: "active"}), "recording");
+    assert.equal(M.manualEventState({applied: 5, state: "active"}), "running");
     assert.equal(M.manualEventCameras({cameras: null}), "all cameras");
     assert.equal(M.manualEventCameras({cameras: ["a", "b"]}), "a, b");
   });
@@ -97,13 +97,13 @@ test.describe("the page", () => {
   });
 
   test("the accent colour is not used by the new styles", () => {
-    const block = CSS.slice(CSS.indexOf("/* Record now (RL-42)"));
+    const block = CSS.slice(CSS.indexOf("/* On-demand event (RL-42)"));
     assert.ok(block.length > 300);
     assert.doesNotMatch(block, /--accent|var\(--primary/);
   });
 
-  test("manual shows as 'Manual' in filters and labels", () => {
-    assert.equal(M.tagTitle("manual"), "Manual");
+  test("manual shows as 'On-demand' in filters and labels", () => {
+    assert.equal(M.tagTitle("manual"), "On-demand");
     assert.equal(M.parseEventLabel("2026-12-01_manual-2").tag, "manual");
   });
 });

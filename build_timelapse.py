@@ -1577,8 +1577,9 @@ def build_camera_day(cfg, cam, date, season, progress=None):
     if len(frames) < MIN_FRAMES:
         log.warning("%s: only %d frame(s) for %s, skipping", cam["name"], len(frames), date)
         return used
-    tags = daily_exclusion_tags(cfg, cam)
-    daily_frames = frames_outside_spans(cfg, date, frames, tags, cam["name"]) if tags else frames
+    tags, explicit_only, od_tags = daily_exclusion_plan(cfg, cam)
+    daily_frames = (frames_outside_spans(cfg, date, frames, tags, cam["name"], explicit_only, od_tags)
+                    if tags or od_tags else frames)
     dropped = len(frames) - len(daily_frames)
     if dropped:
         log.info("%s: excluded %d event-burst frame(s) from the daily video for %s "
@@ -1729,7 +1730,18 @@ def sync_events_index(cfg):
     return dropped
 
 
-def tag_spans(cfg, date, tag, gap_minutes=None, camera=None):
+def tag_spans(cfg, date, tag, gap_minutes=None, camera=None, explicit_only=False):
+    return _tag_spans(cfg, date, tag, gap_minutes, camera, explicit_only)
+
+
+def on_demand_spans(cfg, date, tag, camera):
+    """When an on-demand event carried `tag` on `camera` (RL-50): spans from the
+    log entries whose `on_demand` record lists the camera for the tag. Logs
+    written before on-demand events recorded it give none."""
+    return _tag_spans(cfg, date, tag, None, camera, False, on_demand_only=True)
+
+
+def _tag_spans(cfg, date, tag, gap_minutes, camera, explicit_only, on_demand_only=False):
     """Reconstruct when a tag was active on a date from the conditions log.
 
     The log records tag-set *changes*, so state at midnight is seeded from
@@ -1746,6 +1758,11 @@ def tag_spans(cfg, date, tag, gap_minutes=None, camera=None):
     counts for `camera` only when it is listed. An entry with no scope for the
     tag means every camera, so every log written before scopes existed reads
     exactly as it did. With no `camera`, scope is ignored.
+
+    `explicit_only` (RL-50) counts an entry only when its scope for the tag
+    NAMES `camera`: how a camera that opted out of events gets spans for the
+    on-demand events that name it and never for the weather. (on_demand_spans
+    is the same reconstruction over the `on_demand` record instead of scope.)
     """
     if gap_minutes is None:
         gap_minutes = event_gap_minutes(cfg, tag)
@@ -1774,8 +1791,14 @@ def tag_spans(cfg, date, tag, gap_minutes=None, camera=None):
     def covers(entry):
         if tag not in entry["tags"]:
             return False
+        if on_demand_only:
+            od = entry.get("on_demand")
+            listed = od.get(tag) if isinstance(od, dict) else None
+            return isinstance(listed, list) and camera in listed
         scope = entry.get("scope")
         limited = scope.get(tag) if isinstance(scope, dict) else None
+        if explicit_only:
+            return isinstance(limited, list) and camera in limited
         return camera is None or not isinstance(limited, list) or camera in limited
 
     active_since = None
@@ -1844,15 +1867,43 @@ def daily_exclusion_tags(cfg, cam):
     return tags + [control.MANUAL_TAG]
 
 
-def frames_outside_spans(cfg, date, frames, tags, camera=None):
+def daily_exclusion_plan(cfg, cam):
+    """(tags, explicit_only, on_demand_tags) for taking event frames out of this
+    camera's daily video, extending daily_exclusion_tags for on-demand events
+    (RL-50): a camera that opted out of events gets exactly the spans an
+    on-demand event named it for (only tags that get a clip, so frames never land
+    in no video), and any camera also loses the stretches of an on-demand event
+    whose tag is not a burst tag."""
+    if camera_include_events_in_daily(cfg, cam):
+        return [], False, []
+    ecfg = cfg.get("events") or {}
+    burst = ecfg.get("burst_interval_seconds")
+    if burst is None or burst >= camera_interval_seconds(cfg, cam):
+        return [], False, []
+    clip_tags = [t for t in control.event_tags(cfg)
+                 if t != control.MANUAL_TAG or control.manual_clip_enabled(cfg)]
+    if not camera_events_enabled(cfg, cam):
+        return clip_tags, True, []
+    tags = daily_exclusion_tags(cfg, cam)
+    return tags, False, [t for t in clip_tags if t not in tags]
+
+
+def frames_outside_spans(cfg, date, frames, tags, camera=None, explicit_only=False,
+                         on_demand_tags=()):
     """`frames` minus any whose HHMMSS stem falls inside an active span of
     `tags` on `date`. Same span reconstruction (and 20-minute gap merge) the
     event clips use, so a frame is excluded from the daily video exactly when
     it's inside the span that produced an event clip. `camera` applies a tag's
-    per-camera scope (see tag_spans)."""
+    per-camera scope (see tag_spans). `explicit_only` is for a camera that opted
+    out of events (only spans an on-demand event named it for), and
+    `on_demand_tags` are further tags whose on-demand stretches alone are taken
+    out (an on-demand event's tag that is not a burst tag)."""
     windows = []
     for tag in tags:
-        for start, end in tag_spans(cfg, date, tag, camera=camera):
+        for start, end in tag_spans(cfg, date, tag, camera=camera, explicit_only=explicit_only):
+            windows.append((start.strftime("%H%M%S"), end.strftime("%H%M%S")))
+    for tag in on_demand_tags:
+        for start, end in on_demand_spans(cfg, date, tag, camera):
             windows.append((start.strftime("%H%M%S"), end.strftime("%H%M%S")))
     if not windows:
         return list(frames)
@@ -1895,6 +1946,35 @@ def pad_to_min_frames(all_frames, start_hhmmss, end_hhmmss, min_frames):
     return all_frames[lo:hi + 1]
 
 
+def trim_for_on_demand(cfg, date, camera, spans_by_tag):
+    """`spans_by_tag` with the on-demand stretches of OTHER tags cut out of each
+    tag's spans (RL-50 D8). A span wholly inside one is dropped; a frame boundary
+    second is kept out of both sides. Logs written before on-demand events
+    recorded `on_demand` have no such stretches, so nothing changes for them."""
+    cuts = {t: on_demand_spans(cfg, date, t, camera)
+            for t in spans_by_tag}
+    if not any(cuts.values()):
+        return spans_by_tag
+    one = dt.timedelta(seconds=1)
+    out = {}
+    for tag, spans in spans_by_tag.items():
+        others = sorted(c for t, cs in cuts.items() if t != tag for c in cs)
+        pieces = list(spans)
+        for lo, hi in others:
+            nxt = []
+            for start, end in pieces:
+                if hi < start or lo > end:
+                    nxt.append((start, end))
+                    continue
+                if start < lo:
+                    nxt.append((start, lo - one))
+                if end > hi:
+                    nxt.append((hi + one, end))
+            pieces = nxt
+        out[tag] = pieces
+    return out
+
+
 def build_event_videos(cfg, date, camera=None, encoders=None):
     """`encoders`, when given, is filled with {camera: encoder name} for the clips built."""
     ev = cfg.get("events_video") or {}
@@ -1925,15 +2005,27 @@ def build_event_videos(cfg, date, camera=None, encoders=None):
     season = season_metadata(cfg, date)
 
     for cam in selected_cameras(cfg, camera):
-        if not camera_events_enabled(cfg, cam):
+        opted_out = not camera_events_enabled(cfg, cam)
+        if opted_out and not control.overrides_opt_out(cfg):
             log.info("%s: events_enabled is false, skipping event videos", cam["name"])
             continue
+        # A camera that opted out gets clips only for the on-demand events that
+        # name it (spans whose scope lists it), never for the weather (RL-50).
+        spans_by_tag = {t: tag_spans(cfg, date, t, camera=cam["name"], explicit_only=opted_out)
+                        for t in tags}
+        if opted_out and not any(spans_by_tag.values()):
+            log.info("%s: events_enabled is false, skipping event videos", cam["name"])
+            continue
+        # An on-demand event keeps its own clip when an automatic event of
+        # another tag begins during it: those spans start after it ends and
+        # every frame lands in exactly one clip (RL-50 D8).
+        spans_by_tag = trim_for_on_demand(cfg, date, cam["name"], spans_by_tag)
         # The events path used to read the day's frames unfiltered; an unreadable
         # or odd-sized frame there broke the clip the same way (RL-46).
         all_frames = usable_frames(day_frames(cfg, cam["name"], date), f"{cam['name']} {date}")
         all_frames, target_size = apply_resolution_policy(cfg, all_frames, f"{cam['name']} {date}")
         for tag in tags:
-            for i, (start, end) in enumerate(tag_spans(cfg, date, tag, camera=cam["name"])):
+            for i, (start, end) in enumerate(spans_by_tag[tag]):
                 frames = pad_to_min_frames(
                     all_frames, start.strftime("%H%M%S"), end.strftime("%H%M%S"), min_frames)
                 if not frames:

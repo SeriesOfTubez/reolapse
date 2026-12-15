@@ -318,9 +318,15 @@ def current_tags(cfg):
                     "ts": logged["ts"]}
     live = manual_events(cfg)
     if live:
-        cond["tags"] = sorted(set(cond["tags"]) | {control.MANUAL_TAG})
-        reasons = list(dict.fromkeys(e["reason"] for e in live if e["reason"]))
-        cond["detail"][control.MANUAL_TAG] = "; ".join(reasons) or "manual event"
+        # Global, not per camera: the burst sensor says "something is bursting",
+        # whichever tag the live on-demand events carry and whichever cameras
+        # they cover (per-camera burst state is not published).
+        for tag in sorted({e["tag"] for e in live}):
+            evs = [e for e in live if e["tag"] == tag]
+            cond["tags"] = sorted(set(cond["tags"]) | {tag})
+            reasons = list(dict.fromkeys(e["reason"] for e in evs if e["reason"]))
+            cond["detail"][tag] = "; ".join(reasons) or "on-demand event"
+        cond["on_demand"] = True
         if cond["ts"] is None:
             first = min(e["started"] for e in live)
             cond["ts"] = datetime.fromtimestamp(first).strftime("%Y-%m-%d %H:%M:%S")
@@ -334,7 +340,7 @@ def burst_state(cfg, conditions=None):
     cond = conditions if conditions is not None else current_tags(cfg)
     burst_tags = set(events.effective_tags(cfg, "burst_tags"))
     active = bool(burst_tags & (set(cond["tags"]) - {control.MANUAL_TAG})
-                  or control.MANUAL_TAG in cond["tags"])
+                  or control.MANUAL_TAG in cond["tags"] or cond.get("on_demand"))
     since = None
     epoch = _miss_epoch(cond.get("ts"))
     if epoch is not None:
@@ -343,7 +349,7 @@ def burst_state(cfg, conditions=None):
 
 
 def manual_attributes(cfg):
-    """(active, attrs) for the "Manual event active" sensor."""
+    """(active, attrs) for the "On-demand event active" sensor."""
     live = manual_events(cfg)
     if not live:
         return False, {}
@@ -351,6 +357,7 @@ def manual_attributes(cfg):
         {c for e in live for c in e["cameras"]})
     first = min(live, key=lambda e: e["started"])
     return True, {"cameras": "all" if cams is None else cams,
+                  "tags": sorted({e["tag"] for e in live}),
                   "until": iso_local(max(e["expires"] for e in live)),
                   "source": first["source"]}
 
@@ -512,13 +519,13 @@ def build_discovery(settings, cameras, version):
     add("update", "reolapse", "ReoLapse",
         state_topic=glob_topic(node, "update"))
     if settings.get("commands_enabled"):
-        add("binary_sensor", "manual_active", "Manual event active",
+        add("binary_sensor", "manual_active", "On-demand event active",
             payload_on="ON", payload_off="OFF",
             state_topic=glob_topic(node, "manual_active"),
             json_attributes_topic=glob_topic(node, "manual_active_attrs"))
-        add("button", "record_now", "Record event now", retain=False,
+        add("button", "start_event", "Start on-demand event", retain=False,
             command_topic=f"{base_topic(node)}/cmd/event", payload_press='{"camera":"all"}')
-        add("button", "stop_manual", "Stop manual events", retain=False,
+        add("button", "stop_manual", "Stop on-demand events", retain=False,
             command_topic=f"{base_topic(node)}/cmd/event_stop", payload_press="{}")
         add("button", "build_now", "Build now", retain=False,
             command_topic=f"{base_topic(node)}/cmd/build", payload_press="{}")
@@ -593,7 +600,7 @@ def build_states(cfg, settings, tz):
 # Commands (RL-6 phase 2) -- opt-in, strictly validated
 # --------------------------------------------------------------------------
 
-EVENT_KEYS = {"minutes", "camera", "reason"}
+EVENT_KEYS = {"minutes", "camera", "reason", "tag"}
 
 
 class CommandHandler:
@@ -752,6 +759,9 @@ class CommandHandler:
         reason = obj.get("reason", "")
         if not isinstance(reason, str):
             return self._fail(command, "reason must be text")
+        tag = obj.get("tag", control.MANUAL_TAG)
+        if not isinstance(tag, str) or tag not in control.event_tags(cfg):
+            return self._fail(command, "unknown tag")
         target = "all"
         if "camera" in obj:
             if obj["camera"] == "all":
@@ -761,10 +771,12 @@ class CommandHandler:
                 if camera is None:
                     return self._fail(command, "unknown camera")
                 target = [camera]
-        res = control.start_event(cfg, target, minutes, "mqtt", reason)
+        res = control.start_event(cfg, target, minutes, "mqtt", reason, tag=tag)
         if not res["ok"]:
             msg = {"no_eligible_camera": "no camera that takes part in events matched",
-                   "too_many_active": "too many manual events are already running"
+                   "event_active": "event already active",
+                   "bad_tag": "unknown tag",
+                   "too_many_active": "too many on-demand events are already running"
                    }.get(res["code"], "request refused")
             return self._fail(command, msg)
         out = {"command": command, "ok": True,
@@ -774,6 +786,8 @@ class CommandHandler:
             out["clamped"] = True
         if res["skipped"]:
             out["skipped"] = res["skipped"]
+        if res.get("busy"):
+            out["busy"] = sorted(res["busy"])
         return out
 
     def _build(self, cfg, camera):
