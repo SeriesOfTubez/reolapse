@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from common import load_config, pending_build_requests
+from common import config_path_or_default, load_config, pending_build_requests
 
 APP = Path(__file__).resolve().parent
 log = logging.getLogger("scheduler")
@@ -77,6 +77,7 @@ def next_run(now):
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     log.info("scheduler started; daily build at %s, yearly on weekday %d", DAILY_AT, YEARLY_WEEKDAY)
+    config_path_or_default(None, log)   # logs the "two config files exist" warning once
     while True:
         now = dt.datetime.now()
         target = next_run(now)

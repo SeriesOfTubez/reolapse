@@ -10,7 +10,7 @@
   your home network, so authentication was not a priority for MVP release.
   It may get added later if there's enough demand — open an issue if that's
   you.
-- **The Config page can write `config.yaml` and scan your network — the
+- **The Config page can write `config/config.yaml` and scan your network — the
   no-auth warning above applies doubly to it.** Anyone who can reach the app
   can reconfigure your cameras or trigger a network scan; on an open install
   the LAN-only posture is what protects this, not anything in the app itself.
@@ -27,7 +27,7 @@
   for casual LAN viewing. It's **opt-in**:
   set it from the Config page itself under **Config page access** (or remove
   it there later). Details:
-  - The passcode is stored only as a **salted scrypt hash** in `config.yaml`
+  - The passcode is stored only as a **salted scrypt hash** in `config/config.yaml`
     (`webapp.config_passcode_hash`) — never in the clear, and never sent to
     the browser. A hash is safe to keep there because, unlike a camera
     password, it never needs to be reversed.
@@ -50,7 +50,7 @@
     above — the cookie rides over plain HTTP since ReoLapse serves no TLS.
 - **Deleting a video is gated the same way.** With no passcode set, anyone
   on the LAN can delete a video from the player — but that's the same
-  exposure as being able to rewrite `config.yaml` and restart services,
+  exposure as being able to rewrite `config/config.yaml` and restart services,
   which they already have on an open install.
 - **Starting a build is gated the same way**, and is worth gating for a
   different reason than the others: an encode will saturate the host's CPU for
@@ -63,10 +63,10 @@
   no home, no shell) and run capture, the web app and the nightly builds as it,
   not as the account that installed them, and **no sudo rule exists** for it.
   Code execution inside the web app therefore yields a user that can read the
-  code and write only its own data (and `config.yaml`/`config.yaml.bak`),
+  code and write only its own data (and its config directory, `config/`),
   rather than root via a `NOPASSWD` admin account. What that looks like:
   - *Ownership:* you own the code and venv (the service can read but not
-    change them); `config.yaml` and `config.yaml.bak` are `you:reolapse` `0660`;
+    change them); `config/` is `you:reolapse` `2750`, and `config/config.yaml` and `config/config.yaml.bak` are `you:reolapse` `0660`;
     `.env` is `you:reolapse` `0640` (read by the service, never written); the
     storage root is `reolapse:reolapse`.
   - *Sandbox (systemd):* `NoNewPrivileges`, no capabilities, `ProtectSystem=strict`
@@ -74,7 +74,7 @@
     and devices, no kernel/clock/hostname/cgroup changes, no new namespaces,
     `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, and
     `SystemCallFilter=@system-service`. Writable paths: the storage root, plus
-    `config.yaml`/`config.yaml.bak` for the web service only. Check the result
+    the `config/` directory for the web service only (a directory, so replacing the file can't detach it). Check the result
     with `systemd-analyze security reolapse-web.service`.
   - *Restart button without sudo:* the web service writes
     `/run/reolapse/restart`; the root-owned `reolapse-restart.path` unit watches
@@ -82,7 +82,7 @@
     `systemctl restart reolapse-capture.service reolapse-web.service` (rate
     limited to 5 per 5 minutes, itself sandboxed). The web app has no way to run
     anything else as root.
-  - *Editing config as the admin:* `config.yaml` and `.env` are owned by you, so
+  - *Editing config as the admin:* `config/config.yaml` and `.env` are owned by you, so
     editing them needs no sudo. Run manual captures/builds as
     `sudo -u reolapse …` to keep file ownership right.
   - *Changing `storage.root`:* the sandbox only allows the storage path it was
@@ -90,7 +90,7 @@
     otherwise capture refuses to start (logging the path and user), and the
     web app logs the same error but keeps running so you can fix the setting.
   - *Docker* is unchanged: the image already runs as an unprivileged user.
-- Credentials live in `.env` (gitignored), never in `config.yaml`.
+- Credentials live in `.env` (gitignored), never in `config/config.yaml`.
 - **The latest-frame image is open, like the videos.**
   `/api/cameras/<camera>/latest.jpg` (used by the optional
   [Home Assistant integration](Home-Assistant)) is not behind the Config-page
@@ -113,7 +113,7 @@ publish to your broker on the command topics can:
 - pause or resume a camera (`reolapse/<node_id>/<camera slug>/cmd/pause`);
 - start today's daily build (`cmd/build`).
 
-It cannot change `config.yaml`, read anything, or reach anything but those four topics:
+It cannot change `config/config.yaml`, read anything, or reach anything but those four topics:
 no wildcard is subscribed. Each message is validated (size, UTF-8, JSON shape, unknown
 keys, whole-number minutes, exact camera names), retained messages are ignored, and at
 most `mqtt.command_rate_per_minute` are handled per minute. Lengths are always capped at

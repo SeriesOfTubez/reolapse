@@ -58,7 +58,11 @@ SystemCallFilter=@system-service
 SystemCallArchitectures=native
 # The only places this service may write. A leading '-' = don't fail if absent.
 # install.sh/upgrade.sh add a drop-in when storage.root lives elsewhere.
-ReadWritePaths=-/opt/reolapse/data -/opt/reolapse/config.yaml -/opt/reolapse/config.yaml.bak
+# The config is a DIRECTORY on purpose: systemd bind-mounts each path into the
+# sandbox at start, and a single-file mount is detached the moment something
+# replaces that file (mv, sed -i, an editor), after which every save fails with
+# "Read-only file system". A directory mount survives that.
+ReadWritePaths=-/opt/reolapse/data -/opt/reolapse/config
 
 [Install]
 WantedBy=multi-user.target

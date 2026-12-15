@@ -5,7 +5,7 @@ Deep-reference docs for ReoLapse. Start with the [README](https://github.com/Ser
 ## Pages
 
 - **[Installation](Installation)** — Linux VM (systemd) install (easy + manual), Docker reference, and upgrading
-- **[Configuration Reference](Configuration-Reference)** — every `config.yaml` field, plus the Config page & network discovery
+- **[Configuration Reference](Configuration-Reference)** — every `config/config.yaml` field, plus the Config page & network discovery
 - **[Weather & Storm Detection](Weather-and-Storm-Detection)** — storm bursts, how storms are detected, surviving API outages, event frames in the daily video
 - **[Lunar & Season Tagging](Lunar-and-Season-Tagging)** — moon events and astronomical season tags
 - **[Forecast Tab](Forecast-Tab)** — the 10-day storm/snow/moon forecast

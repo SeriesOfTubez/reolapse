@@ -246,7 +246,7 @@ class BadConfig(Env):
         self.assertFalse([c for c in warn.call_args_list if "problem" in str(c)])
 
     def test_main_loads_through_load_startup_config(self):
-        self.assertIn("cfg = load_startup_config(args.config)",
+        self.assertIn("cfg = load_startup_config(config_path)",
                       Path(capture.__file__).read_text(encoding="utf-8"))
 
     def test_bad_file_keeps_old_runtime_logs_once_per_signature_and_recovers(self):

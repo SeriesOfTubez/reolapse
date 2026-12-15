@@ -7,6 +7,7 @@ systemd values win). See config.example.yaml and .env.example.
 """
 
 import contextlib
+import errno
 import getpass
 import json
 import logging
@@ -40,7 +41,48 @@ except ImportError:  # pragma: no cover - zoneinfo is stdlib on 3.9+
     ZoneInfo = None
 
 APP_ROOT = Path(__file__).resolve().parent
-DEFAULT_CONFIG = APP_ROOT / "config.yaml"
+# RL-54: the config lives in its own directory, so a replaced config.yaml can't
+# detach a single-file bind mount (systemd ReadWritePaths, Docker volume).
+CONFIG_DIR = APP_ROOT / "config"
+DEFAULT_CONFIG = CONFIG_DIR / "config.yaml"
+LEGACY_CONFIG = APP_ROOT / "config.yaml"
+
+
+def default_config_path():
+    """(path, warnings) for when no --config / REOLAPSE_CONFIG was given.
+
+    The new config/config.yaml wins; the legacy APP_ROOT/config.yaml is used
+    only when the new one is absent (an unmigrated install, or Docker with an
+    old compose file). With neither, the new path is returned so a "not found"
+    error names where to put it. Both present: the new one, plus a warning."""
+    new, legacy = Path(DEFAULT_CONFIG), Path(LEGACY_CONFIG)
+    if new.exists():
+        if legacy.exists():
+            return new, [f"Both {new} and {legacy} exist. {new} is the one in use; "
+                         f"{legacy} is ignored. Delete it, or merge anything you "
+                         "still need into the new one."]
+        return new, []
+    if legacy.exists():
+        return legacy, []
+    return new, []
+
+
+def config_path_or_default(explicit=None, log=None):
+    """The path to use: `explicit` as given (no lookup, no warnings), else the
+    default lookup, logging its warnings at WARNING when `log` is given."""
+    if explicit:
+        return Path(explicit)
+    path, warnings = default_config_path()
+    for w in warnings:
+        # Once per process per message: load_config(None) runs in loops (the
+        # scheduler polls it) and must not repeat the same line forever.
+        if log is not None or w not in _WARNED:
+            _WARNED.add(w)
+            (log or logging.getLogger("common")).warning("%s", w)
+    return path
+
+
+_WARNED = set()
 
 
 def tzinfo_for(tzname):
@@ -158,6 +200,55 @@ def write_config_text(path, text):
         os.fsync(f.fileno())
 
 
+def config_write_problem(path):
+    """None when this process can write `path` (and its .bak, if there is one);
+    otherwise a short plain-text reason for the Config page (RL-54)."""
+    path = Path(path)
+    bak = path.with_name(path.name + ".bak")
+    targets = [path] + ([bak] if bak.exists() else [])
+    readonly = False
+    try:
+        readonly = bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+    except (OSError, AttributeError):
+        pass
+    if readonly:
+        return _READONLY_TEXT
+    for t in targets:
+        if not os.access(t, os.W_OK):
+            return _permission_text(t)
+    return None
+
+
+_READONLY_TEXT = ("The config file is on a read-only mount, so it can't be saved from here. "
+                  "In Docker this is by design: edit config/config.yaml on the host and the "
+                  "app picks it up. On a systemd install, run upgrade.sh, which moves the "
+                  "config to its own directory.")
+
+
+def _permission_text(path):
+    owner = "<you>"
+    try:
+        import pwd
+        owner = pwd.getpwuid(os.stat(path).st_uid).pw_name
+    except (ImportError, KeyError, OSError):
+        pass
+    return (f"The web service can't write {path} (its owner or mode changed, usually "
+            "after an editor or `sed -i` rewrote it). Fix with "
+            f"`sudo chown {owner}:reolapse {path} && sudo chmod 660 {path}` "
+            "or re-run upgrade.sh.")
+
+
+def config_write_error_text(exc, path=None):
+    """The specific reason for a failed config write, built from the errno
+    only (never str(exc), which can carry paths), or None for any other error."""
+    code = getattr(exc, "errno", None)
+    if code == errno.EROFS:
+        return _READONLY_TEXT
+    if code in (errno.EACCES, errno.EPERM):
+        return _permission_text(path) if path else _permission_text("config/config.yaml")
+    return None
+
+
 # Optional `webapp:` settings: key -> (default, min, max). One table so
 # validate_config, the Gunicorn conf and the live login/session code agree.
 WEBAPP_SETTINGS = {
@@ -216,11 +307,11 @@ def load_config(config_path=None, validate=None):
     live reload uses it; every other caller leaves it None."""
     load_dotenv(APP_ROOT / ".env", override=False)
 
-    config_path = Path(config_path or DEFAULT_CONFIG).resolve()
+    config_path = config_path_or_default(config_path).resolve()
     if not config_path.exists():
         raise SystemExit(
             f"Config file not found: {config_path}\n"
-            "Copy config.example.yaml to config.yaml and edit it first."
+            "Copy config.example.yaml to config/config.yaml and edit it first."
         )
     with locked_config_file(config_path) as f:
         cfg = yaml.safe_load(f)
@@ -234,7 +325,8 @@ def load_config(config_path=None, validate=None):
 
     root = Path(cfg["storage"]["root"])
     if not root.is_absolute():
-        root = (config_path.parent / root).resolve()
+        # Against the install directory, whatever config_path is (RL-54).
+        root = (APP_ROOT / root).resolve()
     cfg["storage"]["root"] = root
     return cfg
 

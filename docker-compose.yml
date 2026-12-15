@@ -1,9 +1,12 @@
 # ReoLapse — three services from one image: continuous capture, the build
 # scheduler, and the web UI. They share a named volume for captured data and
-# a read-only mount of your config.yaml. Secrets come from .env.
+# a read-only mount of your config/ directory. Secrets come from .env.
 #
-#   cp config.example.yaml config.yaml   # then edit
+#   mkdir -p config && cp config.example.yaml config/config.yaml   # then edit
 #   cp .env.example .env                 # then set REOLINK_PASSWORD
+#
+# The config is mounted as a directory, not a single file: a file mount keeps
+# pointing at the OLD file after an editor replaces it on the host.
 #
 # Run a published release image (recommended):
 #   docker compose pull && docker compose up -d
@@ -12,7 +15,7 @@
 # …or build from source instead (for local changes / unreleased code):
 #   docker compose up -d --build
 #
-# In config.yaml keep `storage: root: ./data` so data lands on the volume.
+# In config/config.yaml keep `storage: root: ./data` so data lands on the volume.
 
 services:
   capture:
@@ -21,7 +24,7 @@ services:
     command: python capture.py --loop
     env_file: .env
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
+      - ./config:/app/config:ro
       - data:/app/data
     healthcheck:
       disable: true          # not an HTTP service
@@ -33,7 +36,7 @@ services:
     command: python scheduler.py
     env_file: .env
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
+      - ./config:/app/config:ro
       - data:/app/data
     depends_on:
       - capture
@@ -49,7 +52,7 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./config.yaml:/app/config.yaml:ro
+      - ./config:/app/config:ro
       - data:/app/data
     restart: unless-stopped
 

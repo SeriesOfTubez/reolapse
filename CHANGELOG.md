@@ -19,7 +19,14 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - New `control:` settings (default and longest event length, events at once, clip on/off, pause limit) on the Config page under Events.
 - `test-camera` (`camera_check.py`): checks what a camera answers to (snapshot URLs, ONVIF, RTSP) and prints a pass/fail report with passwords and the host masked, plus a camera report issue form. Capture still works for Reolink devices only.
 
+### Changed
+- **The config now lives in its own directory, `config/config.yaml`** (with `config.yaml.bak` beside it). A relative `storage.root` now resolves against the install directory (`/opt/reolapse`, or `/app` in Docker), so `./data` is unchanged; this only matters if you run with `--config` pointing somewhere else.
+  - systemd: `upgrade.sh` moves `config.yaml` (and `.bak`) into `/opt/reolapse/config/` automatically, so edit it there from now on. If both the old and the new file exist, the new one is used and the old one is ignored with a warning.
+  - Docker: `mkdir config && mv config.yaml config/`, then change the compose volume to `./config:/app/config:ro`. The old single-file mount still works.
+- The Config page says up front when the config can't be saved from there (and why), and a failed save now says why instead of a generic message.
+
 ### Fixed
+- Config page Save failing with "Read-only file system" after `config.yaml` was replaced on disk (an editor, `sed -i`, `mv`). The web service now gets the whole config directory instead of one file. Errors no longer end with a stray "null".
 - **Rebuilding one camera no longer hides the other cameras' event clips.** A build for one camera (Rebuild on one camera, a Home Assistant build for one camera, or a daily retry) dropped every camera's event entries for that date from the Videos gallery. The clip files stayed on disk and came back at the next all-camera build. Only the rebuilt camera's entries are replaced now.
 - A daily build no longer fails when a few snapshots have another resolution, such as an NVR returning a sub-stream image ([#73](https://github.com/SeriesOfTubez/reolapse/issues/73)). Odd frames are now skipped, or resized, before ffmpeg reads them. Thanks to @mikeyerke for the first fix ([#74](https://github.com/SeriesOfTubez/reolapse/pull/74)). Event clips now skip unreadable frames too.
 - `install.sh` and `upgrade.sh` now pick only release tags (`vX.Y.Z`) as the latest release, so a future pre-release tag can't be installed by mistake.

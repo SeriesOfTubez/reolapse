@@ -539,8 +539,8 @@ def build_parser():
     p.add_argument("target", nargs="?", help="host/IP[:port], an http(s):// snapshot URL, or an rtsp:// URL")
     p.add_argument("--user", help="camera user name")
     p.add_argument("--password-env", metavar="VAR", help="name of an environment variable holding the password")
-    p.add_argument("--camera", metavar="NAME", help="take host, channel, user and password from this camera in config.yaml")
-    p.add_argument("--config", metavar="PATH", help="config.yaml to read with --camera")
+    p.add_argument("--camera", metavar="NAME", help="take host, channel, user and password from this camera in config/config.yaml")
+    p.add_argument("--config", metavar="PATH", help="config/config.yaml to read with --camera")
     p.add_argument("--channel", type=int, default=None, help="channel (default 0, or the camera's from --camera)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="seconds per request (default 5, max 60)")
     p.add_argument("--max-auth-failures", type=int, default=DEFAULT_MAX_AUTH_FAILURES,
