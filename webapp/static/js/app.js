@@ -3312,6 +3312,15 @@ function buildEventsSection() {
     + "so it's never just a blink-and-you-miss-it couple of frames. Converted to a frame count using Frame "
     + "rate (fps) in Video > Advanced.",
     numberField("events_video.min_seconds", {default: 5, min: 0, step: "0.5"})));
+  sec.appendChild(fieldRow("Maximum clip length (seconds)",
+    "0 = off (default). When set, a longer weather event's clip uses evenly spaced frames from the whole "
+    + "event so it fits: an all-day snow event becomes, say, a 60 second clip of the whole day played faster "
+    + "and a fraction of the size. Frames the clip skips are deleted with the snapshots after Keep "
+    + "snapshots (days). Applies only when a clip is built (the nightly build, or a Rebuild of a day whose "
+    + "frames are still on disk); clips already built are never changed. On-demand events are not capped "
+    + "here. Use 0 or at least the minimum. Per-tag values aren't editable in this UI: set "
+    + "events_video.max_seconds_by_tag directly in config.yaml.",
+    numberField("events_video.max_seconds", {default: 0, min: 0, step: "1"})));
   sec.appendChild(fieldRow("Merge gap (minutes)",
     "Two spans of the same tag separated by less than this are rendered as one clip instead of two — a "
     + "storm that briefly drops below threshold and comes right back still gets a single continuous video. "

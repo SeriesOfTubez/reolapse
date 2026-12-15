@@ -7,6 +7,7 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Added
+- **Optional maximum length for weather-event clips** (`events_video.max_seconds`, off by default; `max_seconds_by_tag` per tag in YAML). A longer event's clip uses evenly spaced frames from the whole event, so an all-day snow event can be a 60 second clip instead of a gigabyte. On-demand events are not capped, and clips already built are never changed.
 - **GPU video encoding (VAAPI).** `daily_video.encoder: auto` (default) encodes daily, yearly and event videos on an Intel GPU when a test encode works, otherwise in software. About 6 times faster in testing, at slightly lower quality for the same size. A failed hardware encode is retried in software. `daily_video.vaapi_device` picks the render node. Build nights show which encoder ran.
 - **Web and capture now queue builds** (Rebuild, night-mode builds) instead of running them. `reolapse-build.path` and `reolapse-build.service` (systemd) or the scheduler (Docker) run them, so only build runners ever hold the GPU. The header shows "Queued" until the build starts.
 - systemd: `install.sh` and `upgrade.sh` offer to install the Intel driver (`intel-media-va-driver`) and give the build services access to the GPU. `REOLAPSE_HW_ENCODE=yes|no` answers the prompt.
