@@ -52,6 +52,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `events.burst_tags` | Tags that switch capture to the burst interval (default `storm`, `wind`, `snow`) |
 | `events_video.tags` | Which tags get their own `<date>_<tag>.mp4` clip (default `storm`, `wind`, `snow`; any tag works, including moon events) |
 | `events_video.min_seconds` | Floor a clip gets padded up to (default `5`); every tagged span gets a clip, but one shorter than this is padded with extra frames from around the event rather than skipped. Converted to a frame count via `events_video.fps`. Pre-0.4 configs' `min_frames` is still honored if `min_seconds` is absent — see [Weather & Storm Detection](Weather-and-Storm-Detection) |
+| `events_video.max_seconds` / `max_seconds_by_tag` | Optional ceiling on a weather-event clip, in seconds at `events_video.fps` (default `0` = off; otherwise `0` or at least `min_seconds`). A longer event's clip uses evenly spaced frames from the whole event, so it plays faster and is smaller; the skipped frames are deleted with the snapshots after `storage.keep_snapshots_days`. Per-tag override (YAML only; `0` turns it off for that tag). On-demand events are not capped here, and clips already built are never changed |
 | `events_video.gap_minutes` / `gap_minutes_by_tag` | Minutes of quiet that still count as one event (default `20`); optional per-tag override. Shared with the daily video's event-frame exclusion filter, so both agree on where one event ends and the next begins |
 | `events_video.deflicker_size` / `deflicker_by_tag` | Deflicker for event clips — off by default (protects lightning in storm clips), overridable per tag (e.g. enable for `snow`) |
 | `events_video.retention_days` | Delete an event clip this many days after its date; `0` = forever |
@@ -63,6 +64,8 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `webapp.attention_offline_intervals` | Home banner: a camera is offline after this many missed capture intervals while it should be capturing (default `3`, 1-100). Applies now |
 | `webapp.attention_gap_minutes` | Home banner: flag a capture gap today of at least this many minutes (default `30`, 5-1440). Applies now |
 | `webapp.attention_disk_pct` / `attention_disk_warn_pct` | Home: disk-full banner at this percentage used (default `90`, 51-99); the Disk tile turns to a warning at the second (default `80`, 50-98, must be lower). Applies now |
+| `webapp.attention_disk_full_mb` | Home: free space at or below this many MB counts as a full disk, so cameras that can't save read "Can't save" instead of "Offline" (default `500`, 50-50000). Applies now |
+| `webapp.attention_heavy_day_pct` | Home and the header banner: warn when the free space is below this percentage of what the heaviest of the last 14 complete days added (default `100`, 0-500; `0` turns it off). Applies now |
 | `webapp.whats_new_days` | After an upgrade, the header shows a "What's new" banner for this many days (default `14`, 0-365; `0` never shows it). Applies now |
 
 See the inline comments in `config.example.yaml` for the full reference.

@@ -188,7 +188,7 @@ class Latency(Env):
 
         clock = FakeClock(start, on_sleep)
         with mock.patch.object(capture, "run_once",
-                               side_effect=lambda cfg, cond, win, tz, due, sizes=None:
+                               side_effect=lambda cfg, cond, win, tz, due, sizes=None, status=None:
                                captures.append((clock.now, cfg["capture"]["interval_seconds"]))), \
                 mock.patch.object(capture, "prune_old_snapshots"), \
                 mock.patch.object(capture, "reload_config", spy_reload), \

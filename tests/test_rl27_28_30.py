@@ -247,7 +247,8 @@ class AttentionPayload(WebEnv):
         c = self.authed_client()
         before = self.availability(c)["attention"]
         self.assertEqual(before, {"offline_intervals": 3, "gap_minutes": 30,
-                                  "disk_pct": 90, "disk_warn_pct": 80})
+                                  "disk_pct": 90, "disk_warn_pct": 80,
+                                  "disk_full_mb": 500, "heavy_day_pct": 100})
         cfg = base_config(self.data)
         del cfg["webapp"]["config_passcode_hash"]
         cfg["webapp"].update(attention_offline_intervals=6, attention_gap_minutes=45,
@@ -256,7 +257,8 @@ class AttentionPayload(WebEnv):
         self.assertEqual(res.status_code, 200, res.get_data(as_text=True))
         self.assertEqual(self.disk()["webapp"]["attention_gap_minutes"], 45)         # really saved
         self.assertEqual(self.availability(c)["attention"], {
-            "offline_intervals": 6, "gap_minutes": 45, "disk_pct": 95, "disk_warn_pct": 70})
+            "offline_intervals": 6, "gap_minutes": 45, "disk_pct": 95, "disk_warn_pct": 70,
+            "disk_full_mb": 500, "heavy_day_pct": 100})
 
     def test_a_hand_edited_bad_value_serves_that_keys_default(self):
         cfg = base_config(self.data, attention_gap_minutes=2, attention_disk_pct=95)
@@ -288,7 +290,8 @@ class AttentionSources(unittest.TestCase):
         defaults = re.search(r"const ATTENTION = \{([^}]*)\}", MODEL_JS).group(1)
         limits = re.search(r"const ATTENTION_LIMITS = \{([^}]*)\}", MODEL_JS).group(1)
         names = {"offlineIntervals": "attention_offline_intervals", "gapMinutes": "attention_gap_minutes",
-                 "diskPct": "attention_disk_pct", "diskWarnPct": "attention_disk_warn_pct"}
+                 "diskPct": "attention_disk_pct", "diskWarnPct": "attention_disk_warn_pct",
+                 "diskFullMb": "attention_disk_full_mb", "heavyDayPct": "attention_heavy_day_pct"}
         for js, key in names.items():
             d, lo, hi = common.WEBAPP_SETTINGS[key]
             self.assertRegex(defaults, rf"\b{js}: {d}\b")
@@ -303,7 +306,7 @@ class AttentionSources(unittest.TestCase):
         # Home hands the served thresholds to every place that judges a camera or the disk.
         self.assertIn("attention: homeAttention()", APP_JS)
         self.assertGreaterEqual(APP_JS.count("homeAttention()"), 4)
-        self.assertIn("M.cameraState(c.latest, c.today, homeAttention())", APP_JS)
+        self.assertIn("M.cameraState(c.latest, c.today, homeAttention(),", APP_JS)
 
     def test_storage_fields_use_the_tuple_limits(self):
         for key, spec in (("storage.build_history_days", common.BUILD_HISTORY_DAYS),

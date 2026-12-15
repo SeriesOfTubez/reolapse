@@ -669,6 +669,38 @@ def request_restart(delay=None):
 _config_signature = config_signature
 
 
+def _with_live_disk(cfg, data):
+    """/api/storage's payload with the disk numbers read now (RL-56).
+
+    storage_stats.json is only rewritten by a build, so on a full disk it keeps
+    saying what the last build saw. The three disk fields are overlaid with a
+    live statvfs; the forecast is redone with the live free space when the file
+    holds what it needs (system.history_days, written by compute_stats), else
+    the stored forecast stays. Any failure here is logged and the file is
+    served as it was: the overlay must never turn into a 500."""
+    if not isinstance(data, dict):
+        return data
+    try:
+        import storage_stats
+        system = dict(data.get("system") or {})
+        system.update(storage_stats.live_disk(cfg))
+        system["disk_live"] = True
+        # The two thresholds the header banner needs on every page (Home gets them
+        # from /api/availability); bounded whole numbers, nothing sensitive.
+        out = dict(data, system=system, attention={
+            "disk_full_mb": webapp_setting(cfg, "attention_disk_full_mb"),
+            "heavy_day_pct": webapp_setting(cfg, "attention_heavy_day_pct")})
+    except Exception:
+        log.exception("live disk overlay failed; serving the stats file as written")
+        return data
+    try:
+        if "history_days" in system and "forecast" in system:
+            system["forecast"] = storage_stats._forecast(cfg, system, system["history_days"])
+    except Exception:
+        log.exception("forecast refresh failed; keeping the stored forecast")
+    return out
+
+
 # Settings bound when a process starts, so a save can't apply them live
 # (RL-26): capture keeps the storage root it was sandboxed with, and Gunicorn
 # binds host/port/workers/threads at start. Everything else applies by itself.
@@ -1186,10 +1218,13 @@ def create_app(cfg, config_path=None):
 
     @app.get("/api/storage")
     def storage():
-        stats_path = state["cfg"]["storage"]["root"] / "storage_stats.json"
-        if not stats_path.exists():
-            return jsonify({"generated_at": None, "cameras": {}, "system": {}})
-        return jsonify(json.loads(stats_path.read_text(encoding="utf-8")))
+        cfg = state["cfg"]
+        stats_path = cfg["storage"]["root"] / "storage_stats.json"
+        if stats_path.exists():
+            data = json.loads(stats_path.read_text(encoding="utf-8"))
+        else:
+            data = {"generated_at": None, "cameras": {}, "system": {}}
+        return jsonify(_with_live_disk(cfg, data))
 
     @app.post("/api/storage/refresh")
     def storage_refresh():
@@ -1242,6 +1277,8 @@ def create_app(cfg, config_path=None):
                     "gap_minutes": webapp_setting(cfg, "attention_gap_minutes"),
                     "disk_pct": webapp_setting(cfg, "attention_disk_pct"),
                     "disk_warn_pct": webapp_setting(cfg, "attention_disk_warn_pct"),
+                    "disk_full_mb": webapp_setting(cfg, "attention_disk_full_mb"),
+                    "heavy_day_pct": webapp_setting(cfg, "attention_heavy_day_pct"),
                 }
             return jsonify(report)
         except Exception:

@@ -31,7 +31,7 @@ from common import (APP_VERSION, VIDEO_DELETED_MARKER, config_path_or_default,
                     YEARLY_ARCHIVED_MARKER,
                     camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
-                    check_storage_writable, classify_capture_failure,
+                    CaptureStatus, check_storage_writable, classify_capture_failure,
                     capture_resolution_check, config_signature, daily_retry_attempts, jpeg_size,
                     last_conditions_entry, load_config, local_now, queue_build,
                     local_today, probe_frame_count, read_daily_retries, record_capture_miss,
@@ -664,7 +664,7 @@ def prune_old_snapshots(cfg, tz=None):
             log.info("pruned snapshots %s/%s", cam_dir.name, day_dir.name)
 
 
-def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
+def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None, status=None):
     """Capture one frame per due camera.
 
     Each camera is gated on its own daylight window, so a night camera and a
@@ -672,6 +672,8 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
     to a subset of camera names (used by the loop for per-camera intervals);
     None means every camera. `sizes` is {camera: ExpectedSize} from
     load_expected_sizes: a camera in it has its snapshots' resolution checked.
+    `status` is a common.CaptureStatus (RL-56): told once per camera whether the
+    frame saved or why it did not, on state changes only.
     """
     now = local_now(tz)
     capture_cfg = cfg["capture"]
@@ -729,8 +731,12 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
                     # availability this is a miss, with its own reason.
                     record_capture_miss(cfg, name, "wrong_size",
                                         detail=f"kept in {OFFSIZE_DIR}/ ({path.name})", when=now)
+                    if status is not None:
+                        status.ok(name)       # the frame did reach the disk
                     break
                 log.info("%s: saved %s (%d KB)", cam["name"], path.name, size // 1024)
+                if status is not None:
+                    status.ok(name)
                 break
             except Exception as exc:
                 # requests errors embed the full URL, password included
@@ -743,9 +749,13 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None):
                     # Durable, unlike the log line: the journal is exactly what
                     # stops being reliable during an incident, and a camera that
                     # loses power should still show up in availability after.
-                    record_capture_miss(cfg, cam["name"],
-                                        classify_capture_failure(exc),
-                                        detail=msg, when=now)
+                    reason = classify_capture_failure(exc)
+                    record_capture_miss(cfg, cam["name"], reason, detail=msg, when=now)
+                    # Where a full disk cannot stop it (the line above cannot
+                    # append when there is no space): the camera reads "Can't
+                    # save" on Home instead of "Offline".
+                    if status is not None:
+                        status.failed(name, reason, exc, msg, when=now)
 
 
 def trigger_night_build(cfg, date, camera=None):
@@ -855,6 +865,8 @@ class LoopState:
         # Which clock-aligned slot each camera last fired in, so cameras on
         # different intervals stay aligned to the wall clock instead of drifting.
         self.last_slot = {}
+        # RL-56: why a frame could not be saved, kept in a preallocated file.
+        self.status = CaptureStatus(rt.cfg, [c["name"] for c in rt.cfg["cameras"]])
 
 
 class ConfigWatcher:
@@ -1003,6 +1015,7 @@ def reload_config(state, watcher):
     new_rt.conditions.adopt(old.conditions)
     new_rt.sizes = load_expected_sizes(new_rt.cfg)     # the cameras' settings may have changed
     state.rt = new_rt
+    state.status.reconfigure([c["name"] for c in new_rt.cfg["cameras"]])
 
     # Per-camera state survives for cameras that still exist (by name).
     names = set(new_rt.windows)
@@ -1103,7 +1116,7 @@ def loop(cfg, config_path=None, signature=None):
                 state.last_slot[name] = slot
                 due.add(name)
         if due:
-            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due, rt.sizes)
+            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due, rt.sizes, status=state.status)
 
         now_local = local_now(rt.tz)
         for name, win in rt.windows.items():

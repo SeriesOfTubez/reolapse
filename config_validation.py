@@ -7,6 +7,7 @@ import re
 
 import control
 from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_MAX_MISMATCHED,
+                    DEFAULT_EVENT_MIN_SECONDS,
                     DAILY_RETRY_ATTEMPTS, DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, VIDEO_ENCODERS,
                     WEBAPP_SETTINGS, YEARLY_MISMATCH_MODES, build_history_days_valid,
                     build_lock_wait_minutes_valid, daily_max_mismatched_valid,
@@ -234,6 +235,36 @@ def validate_config(cfg):
                     problems.append(f"events_video.gap_minutes_by_tag[{tag!r}] must be a number")
                 elif val < 0:
                     problems.append(f"events_video.gap_minutes_by_tag[{tag!r}] must not be negative")
+
+    # RL-57: optional ceiling on a weather-event clip. 0 = off; anything else
+    # must leave room for the floor, or the cap would be silently raised.
+    # The floor is min_seconds, or its default when neither it nor the legacy
+    # min_frames is set; a legacy min_frames alone is in frames, so skip then.
+    min_s = evcfg.get("min_seconds")
+    if isinstance(min_s, (int, float)) and not isinstance(min_s, bool):
+        floor = min_s
+    elif min_s is None and evcfg.get("min_frames") is None:
+        floor = DEFAULT_EVENT_MIN_SECONDS
+    else:
+        floor = None
+
+    def check_max(label, val):
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            problems.append(f"{label} must be a number")
+        elif val < 0:
+            problems.append(f"{label} must not be negative")
+        elif val != 0 and floor is not None and val < floor:
+            problems.append(f"{label} must be 0 (off) or at least min_seconds")
+
+    if evcfg.get("max_seconds") is not None:
+        check_max("events_video.max_seconds", evcfg["max_seconds"])
+    max_by_tag = evcfg.get("max_seconds_by_tag")
+    if max_by_tag is not None:
+        if not isinstance(max_by_tag, dict):
+            problems.append("events_video.max_seconds_by_tag must be a mapping")
+        else:
+            for tag, val in max_by_tag.items():
+                check_max(f"events_video.max_seconds_by_tag[{tag!r}]", val)
 
     # The Forecast tab's window. Open-Meteo serves 10 days and no more, so a
     # larger number would silently be clamped rather than do what was asked.

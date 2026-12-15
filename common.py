@@ -263,6 +263,11 @@ WEBAPP_SETTINGS = {
     "attention_gap_minutes": (30, 5, 1440),      # live: capture gap in minutes
     "attention_disk_pct": (90, 51, 99),          # live: disk-full banner
     "attention_disk_warn_pct": (80, 50, 98),     # live: storage tile warning tone (< disk_pct)
+    # RL-56: free space at or below this many MB counts as "full" (cameras read
+    # "Can't save", not "Offline"); and the heavy-day check: warn when the free
+    # space is below this % of the heaviest recent day's growth (0 = off).
+    "attention_disk_full_mb": (500, 50, 50000),  # live
+    "attention_heavy_day_pct": (100, 0, 500),    # live: 0 turns the heavy-day warning off
     "whats_new_days": (14, 0, 365),              # live: days the What's new banner shows after an upgrade; 0 = never
 }
 
@@ -521,6 +526,36 @@ def event_min_frames(cfg) -> int:
     return max(1, math.ceil(DEFAULT_EVENT_MIN_SECONDS * fps))
 
 
+def event_max_frames(cfg, tag):
+    """Longest a weather-event clip for `tag` may be, in frames, or None when
+    no ceiling applies (RL-57). events_video.max_seconds_by_tag[tag] wins over
+    events_video.max_seconds; 0 (the default), a missing or an invalid value
+    means off. The cap never undercuts the floor (event_min_frames).
+    """
+    ev = cfg.get("events_video") or {}
+    by_tag = ev.get("max_seconds_by_tag")
+
+    value = by_tag.get(tag) if isinstance(by_tag, dict) else None
+    if value is None:
+        value = ev.get("max_seconds")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+
+    fps = ev.get("fps", 30)
+    try:
+        fps = float(fps)
+    except (TypeError, ValueError):
+        fps = 30.0
+    fps = max(1.0, fps)
+    return max(event_min_frames(cfg), math.floor(seconds * fps))
+
+
 def event_gap_minutes(cfg, tag) -> float:
     """Minutes of quiet that still count as one event for `tag`.
 
@@ -573,6 +608,199 @@ def classify_capture_failure(exc) -> str:
     if isinstance(exc, OSError):
         return "write_failed"   # genuine local I/O, e.g. ENOSPC on the frame
     return "error"
+
+
+def classify_save_problem(exc) -> str:
+    """Why a local write failed, from the errno only (never the message, which
+    can carry a path): disk_full, read_only, permission, or write_failed.
+    Separate from classify_capture_failure, whose values availability and the
+    miss log already depend on."""
+    code = getattr(exc, "errno", None)
+    if code in (errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)):
+        return "disk_full"
+    if code == errno.EROFS:
+        return "read_only"
+    if code in (errno.EACCES, errno.EPERM):
+        return "permission"
+    return "write_failed"
+
+
+CAPTURE_STATUS_NAME = "capture_status.json"
+CAPTURE_STATUS_VERSION = 1
+CAPTURE_STATUS_MAX_BYTES = 1024 * 1024   # an existing file larger than this is recreated
+_status_log = logging.getLogger("capture_status")
+
+
+def capture_status_path(cfg) -> Path:
+    return cfg["storage"]["root"] / CAPTURE_STATUS_NAME
+
+
+def capture_status_size(n_cameras) -> int:
+    """Fixed size of the status file: 512 bytes per camera, rounded up to whole
+    4 KiB blocks. Never changes while the camera list does not."""
+    return 4096 * math.ceil(max(1, n_cameras) * 512 / 4096)
+
+
+class CaptureStatus:
+    """Why capture can't save a frame, kept where a full disk cannot stop it.
+
+    capture_misses.jsonl is appended to, which needs new blocks, so on a full
+    disk nothing durable says why frames stopped. This file is created once at
+    a fixed size and every update overwrites it IN PLACE (open r+b, write the
+    whole padded document at offset 0, fsync); rewriting blocks that are
+    already allocated needs no free space on ext4/xfs. It is only written on a
+    state change, never per frame, and it is best-effort: nothing here raises
+    into the capture loop.
+    """
+
+    def __init__(self, cfg, camera_names):
+        self.path = capture_status_path(cfg)
+        self.state = {}
+        self.names = []
+        self.size = capture_status_size(0)
+        self._warned = False
+        self._dirty = False
+        self.writes = 0            # file writes made, for tests and diagnostics
+        self.reconfigure(camera_names)
+
+    def reconfigure(self, camera_names):
+        """(Re)create the file for this camera list (start, or a hot reload that
+        changed the cameras). A camera that stays keeps its state; no write when
+        the list is unchanged."""
+        names = list(camera_names)
+        if names == self.names and self.state:
+            return
+        self.names = names
+        self.size = capture_status_size(len(names))
+        # Never shrink a file that is already allocated: fewer cameras would
+        # otherwise mean a truncating rewrite, which on a full disk leaves an
+        # empty file that can never be written again. Kept within whole blocks
+        # and a sane bound, so a stray file can't make it huge.
+        try:
+            have = os.path.getsize(self.path)
+        except OSError:
+            have = 0
+        if self.size < have <= CAPTURE_STATUS_MAX_BYTES and have % 4096 == 0:
+            self.size = have
+        self.state = {n: self.state.get(n, {"state": "ok"}) for n in names}
+        self._write(create=True)
+
+    def ok(self, name):
+        """A frame was saved for this camera."""
+        try:
+            cur = self.state.get(name)
+            if cur is None:
+                return
+            if cur.get("state") != "ok":
+                self.state[name] = {"state": "ok"}
+                self._write()
+            elif self._dirty:
+                self._write()        # an earlier write failed; retry now it may work
+        except Exception:
+            _status_log.debug("capture status update failed", exc_info=True)
+
+    def failed(self, name, reason, exc=None, detail=None, when=None):
+        """The final attempt for this camera failed."""
+        try:
+            if name not in self.state:
+                return
+            problem = classify_save_problem(exc) if reason == "write_failed" else None
+            cur = self.state[name]
+            if cur.get("state") == "failing" and cur.get("reason") == reason \
+                    and cur.get("problem") == problem:
+                if self._dirty:
+                    self._write()
+                return
+            since = cur.get("since") if cur.get("state") == "failing" else None
+            entry = {"state": "failing", "reason": reason,
+                     "since": since or (when or datetime.now()).strftime("%Y-%m-%d %H:%M:%S")}
+            if problem:
+                entry["problem"] = problem
+            if detail:
+                entry["detail"] = str(detail)[:200]
+            self.state[name] = entry
+            self._write()
+        except Exception:
+            _status_log.debug("capture status update failed", exc_info=True)
+
+    def _document(self, with_detail=True):
+        cams = {}
+        for name in self.names:
+            entry = dict(self.state.get(name) or {"state": "ok"})
+            if not with_detail:
+                entry.pop("detail", None)
+            cams[name] = entry
+        return {"version": CAPTURE_STATUS_VERSION,
+                "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "cameras": cams}
+
+    def _payload(self):
+        """The document as bytes padded with spaces to exactly self.size. Detail
+        goes first when it does not fit, then whole camera entries (ok ones
+        first): a reader treats a camera that is absent as having no error."""
+        doc = self._document()
+        raw = json.dumps(doc).encode("utf-8")
+        if len(raw) > self.size:
+            doc = self._document(with_detail=False)
+            raw = json.dumps(doc).encode("utf-8")
+        if len(raw) > self.size:
+            order = [n for n in doc["cameras"] if doc["cameras"][n]["state"] == "ok"] \
+                + [n for n in reversed(list(doc["cameras"])) if doc["cameras"][n]["state"] != "ok"]
+            for victim in order:
+                del doc["cameras"][victim]
+                raw = json.dumps(doc).encode("utf-8")
+                if len(raw) <= self.size:
+                    break
+        if len(raw) > self.size:
+            raw = b"{}"
+        return raw + b" " * (self.size - len(raw))
+
+    def _write(self, create=False):
+        try:
+            data = self._payload()
+            assert len(data) == self.size
+            try:
+                in_place = os.path.getsize(self.path) == self.size
+            except OSError:
+                in_place = False
+            if in_place:
+                # Already allocated at the right size: overwrite, no growth.
+                with open(self.path, "r+b") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+            else:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.path, "wb") as f:
+                    f.write(data)
+                    f.flush()
+                    os.fsync(f.fileno())
+            self.writes += 1
+            self._dirty = False
+        except Exception as exc:
+            self._dirty = True
+            if not self._warned:
+                self._warned = True
+                _status_log.warning("could not write %s (%s); the Home page will not be able "
+                                    "to say why frames stop saving", self.path.name,
+                                    classify_save_problem(exc))
+
+
+def read_capture_status(cfg) -> dict:
+    """{camera: {"reason", "problem", "since"}} for cameras whose last save
+    failed, from the status file. Missing, corrupt or another version -> {}.
+    The detail is never returned (it can quote an exception)."""
+    try:
+        doc = json.loads(capture_status_path(cfg).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(doc, dict) or doc.get("version") != CAPTURE_STATUS_VERSION \
+            or not isinstance(doc.get("cameras"), dict):
+        return {}
+    out = {}
+    for name, entry in doc["cameras"].items():
+        if isinstance(entry, dict) and entry.get("state") == "failing":
+            out[name] = {k: entry.get(k) for k in ("reason", "problem", "since")}
+    return out
 
 
 def record_capture_miss(cfg, camera, reason, detail=None, when=None):
