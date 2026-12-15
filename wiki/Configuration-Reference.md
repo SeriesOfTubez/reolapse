@@ -66,6 +66,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `webapp.attention_disk_pct` / `attention_disk_warn_pct` | Home: disk-full banner at this percentage used (default `90`, 51-99); the Disk tile turns to a warning at the second (default `80`, 50-98, must be lower). Applies now |
 | `webapp.attention_disk_full_mb` | Home: free space at or below this many MB counts as a full disk, so cameras that can't save read "Can't save" instead of "Offline" (default `500`, 50-50000). Applies now |
 | `webapp.attention_heavy_day_pct` | Home and the header banner: warn when the free space is below this percentage of what the heaviest of the last 14 complete days added (default `100`, 0-500; `0` turns it off). Applies now |
+| `webapp.whats_new_days` | After an upgrade, the header shows a "What's new" banner for this many days (default `14`, 0-365; `0` never shows it). Applies now |
 
 See the inline comments in `config.example.yaml` for the full reference.
 

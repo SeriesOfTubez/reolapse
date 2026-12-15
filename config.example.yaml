@@ -402,6 +402,7 @@ webapp:
   # attention_disk_warn_pct: 80     # the storage tile turns to a warning at this % (below attention_disk_pct), 50-99
   # attention_disk_full_mb: 500     # free space at or below this many MB counts as full: cameras that can't save read "Can't save", not "Offline", 50-50000
   # attention_heavy_day_pct: 100    # warn when free space is below this % of the heaviest recent day's growth; 0 turns it off, 0-500
+  # whats_new_days: 14          # after an upgrade, the header shows a What's new banner for this many days, 0-365 (0 = never; applies live)
   # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the

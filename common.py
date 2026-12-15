@@ -268,6 +268,7 @@ WEBAPP_SETTINGS = {
     # space is below this % of the heaviest recent day's growth (0 = off).
     "attention_disk_full_mb": (500, 50, 50000),  # live
     "attention_heavy_day_pct": (100, 0, 500),    # live: 0 turns the heavy-day warning off
+    "whats_new_days": (14, 0, 365),              # live: days the What's new banner shows after an upgrade; 0 = never
 }
 
 

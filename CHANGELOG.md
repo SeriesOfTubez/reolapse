@@ -6,8 +6,17 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Upgrade notes
+- The config moved to `config/config.yaml`: systemd moves it for you; Docker users move the file and change the mount to `./config:/app/config:ro`.
+- GPU encoding is on by default when an Intel GPU works (`daily_video.encoder`); Docker needs `docker-compose.hwaccel.yml` to give the scheduler the GPU.
+- Home Assistant: the `record_now` command is now `start_event`.
+- Builds are queued: Rebuild shows "Queued" until a build runner picks it up.
+- Weather-event clips can now have a maximum length (`events_video.max_seconds`), off by default: set it if all-day snow or storm clips use too much disk.
+- Home reads the disk live, and a camera that can't save because the disk is full shows "Can't save", not "Offline". New settings: `webapp.attention_disk_full_mb`, `webapp.attention_heavy_day_pct`.
+
 ### Added
 - **Optional maximum length for weather-event clips** (`events_video.max_seconds`, off by default; `max_seconds_by_tag` per tag in YAML). A longer event's clip uses evenly spaced frames from the whole event, so an all-day snow event can be a 60 second clip instead of a gigabyte. On-demand events are not capped, and clips already built are never changed.
+- **"What's new" banner after an upgrade.** The header shows a dismissible "Updated to X" banner with the release's Upgrade notes for 14 days (`webapp.whats_new_days`, 0 turns it off); it is dismissed once per browser per version. It only appears after an upgrade: the version is recorded in `version_state.json` in the storage folder, so a fresh install shows nothing, and an install that already has data (like one coming from 0.7.0) shows "Updated to 0.8.0" without a "from". `CHANGELOG.md` is now in the Docker image.
 - **GPU video encoding (VAAPI).** `daily_video.encoder: auto` (default) encodes daily, yearly and event videos on an Intel GPU when a test encode works, otherwise in software. About 6 times faster in testing, at slightly lower quality for the same size. A failed hardware encode is retried in software. `daily_video.vaapi_device` picks the render node. Build nights show which encoder ran.
 - **Web and capture now queue builds** (Rebuild, night-mode builds) instead of running them. `reolapse-build.path` and `reolapse-build.service` (systemd) or the scheduler (Docker) run them, so only build runners ever hold the GPU. The header shows "Queued" until the build starts.
 - systemd: `install.sh` and `upgrade.sh` offer to install the Intel driver (`intel-media-va-driver`) and give the build services access to the GPU. `REOLAPSE_HW_ENCODE=yes|no` answers the prompt.
