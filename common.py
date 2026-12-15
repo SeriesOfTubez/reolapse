@@ -263,6 +263,7 @@ WEBAPP_SETTINGS = {
     "attention_gap_minutes": (30, 5, 1440),      # live: capture gap in minutes
     "attention_disk_pct": (90, 51, 99),          # live: disk-full banner
     "attention_disk_warn_pct": (80, 50, 98),     # live: storage tile warning tone (< disk_pct)
+    "whats_new_days": (14, 0, 365),              # live: days the What's new banner shows after an upgrade; 0 = never
 }
 
 

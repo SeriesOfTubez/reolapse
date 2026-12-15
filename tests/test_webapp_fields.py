@@ -92,7 +92,7 @@ class LimitsEndpoint(Env):
         body = res.get_json()
         want = {k: {"default": d, "min": lo, "max": hi}
                 for k, (d, lo, hi) in common.WEBAPP_SETTINGS.items()}
-        self.assertEqual(len(want), 9)
+        self.assertEqual(len(want), 10)
         self.assertEqual(body["webapp_limits"], want)
         self.assertNotIn("config_passcode_hash", body["config"]["webapp"])
         # Precondition: the hash really is on disk, so its absence above means

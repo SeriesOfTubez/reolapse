@@ -384,6 +384,7 @@ webapp:
   # attention_gap_minutes: 30       # a capture gap this long (minutes) is flagged, 5-1440
   # attention_disk_pct: 90          # the storage banner appears at this % disk used, 50-99
   # attention_disk_warn_pct: 80     # the storage tile turns to a warning at this % (below attention_disk_pct), 50-99
+  # whats_new_days: 14          # after an upgrade, the header shows a What's new banner for this many days, 0-365 (0 = never; applies live)
   # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the

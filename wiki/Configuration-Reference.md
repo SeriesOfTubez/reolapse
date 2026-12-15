@@ -63,6 +63,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `webapp.attention_offline_intervals` | Home banner: a camera is offline after this many missed capture intervals while it should be capturing (default `3`, 1-100). Applies now |
 | `webapp.attention_gap_minutes` | Home banner: flag a capture gap today of at least this many minutes (default `30`, 5-1440). Applies now |
 | `webapp.attention_disk_pct` / `attention_disk_warn_pct` | Home: disk-full banner at this percentage used (default `90`, 51-99); the Disk tile turns to a warning at the second (default `80`, 50-98, must be lower). Applies now |
+| `webapp.whats_new_days` | After an upgrade, the header shows a "What's new" banner for this many days (default `14`, 0-365; `0` never shows it). Applies now |
 
 See the inline comments in `config.example.yaml` for the full reference.
 

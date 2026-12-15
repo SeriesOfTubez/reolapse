@@ -222,6 +222,7 @@ async function load() {
   });
   checkForUpdate();
   checkStorage();
+  checkWhatsNew();
 
   state.cameras = data.cameras || [];
   // Home draws before this list arrives (and again each time a build finishes):
@@ -515,6 +516,83 @@ async function checkStorage() {
   text.textContent = msg + staleNote;
   div.appendChild(text);
   makeDismissable(div, key);
+  warnBox.appendChild(div);
+}
+
+// RL-59: "Updated to X -- see what's new". The server says whether this start
+// followed an upgrade; the browser remembers which version it was dismissed for.
+// Every CHANGELOG string goes through textContent (M.inlineParts splits the
+// **bold** and `code` runs); nothing here uses innerHTML.
+async function checkWhatsNew() {
+  const warnBox = document.getElementById("warnings");
+  warnBox.querySelectorAll(".whatsnew-banner").forEach(el => el.remove());
+  let data;
+  try { data = await (await fetch("/api/whats-new")).json(); }
+  catch (e) { return; }   // best-effort
+  let seen = null;
+  try { seen = localStorage.getItem(M.WHATS_NEW_SEEN_KEY); } catch (e) {}
+  if (!M.shouldShowWhatsNew(data, seen)) return;
+
+  const div = document.createElement("div");
+  div.className = "warning whatsnew-banner";
+  const text = document.createElement("span");
+  text.className = "warn-text";
+  text.append(M.whatsNewHeadline(data) + " — ");
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "whatsnew-toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.textContent = "Show";
+  text.appendChild(toggle);
+  div.appendChild(text);
+
+  const body = document.createElement("div");
+  body.className = "whatsnew-body";
+  body.hidden = true;
+  (data.sections || []).forEach(sec => {
+    const title = document.createElement("div");
+    title.className = "whatsnew-title";
+    title.textContent = sec.title;
+    body.appendChild(title);
+    const list = document.createElement("ul");
+    (sec.items || []).forEach(item => {
+      const li = document.createElement("li");
+      M.inlineParts(item).forEach(part => {
+        if (part.kind === "text") { li.append(part.text); return; }
+        const el = document.createElement(part.kind === "code" ? "code" : "strong");
+        el.textContent = part.text;
+        li.appendChild(el);
+      });
+      list.appendChild(li);
+    });
+    body.appendChild(list);
+  });
+  if (data.changelog_url) {
+    const link = document.createElement("a");
+    link.href = data.changelog_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Full changelog";
+    body.appendChild(link);
+  }
+  toggle.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+    toggle.textContent = body.hidden ? "Show" : "Hide";
+    toggle.setAttribute("aria-expanded", body.hidden ? "false" : "true");
+  });
+
+  div.classList.add("warning-dismissable");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "warn-dismiss";
+  btn.setAttribute("aria-label", "Dismiss");
+  btn.textContent = "×";
+  btn.addEventListener("click", () => {
+    try { localStorage.setItem(M.WHATS_NEW_SEEN_KEY, String(data.version)); } catch (e) {}
+    div.remove();
+  });
+  div.appendChild(btn);
+  div.appendChild(body);
   warnBox.appendChild(div);
 }
 
@@ -3517,6 +3595,13 @@ function buildWebSection() {
     + `keep it below the banner level (${range("attention_disk_warn_pct")}).`,
     intField("webapp.attention_disk_warn_pct", lim("attention_disk_warn_pct"))));
   sec.appendChild(home);
+
+  const news = groupBox("What's new banner", "Shown in the header after ReoLapse is upgraded. "
+    + "Applies as soon as you save.");
+  news.appendChild(fieldRow("Show for (days)", `How long the banner stays after an upgrade; `
+    + `0 never shows it (${range("whats_new_days")}).`,
+    intField("webapp.whats_new_days", lim("whats_new_days"))));
+  sec.appendChild(news);
 
   const server = groupBox("Server");
   server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "

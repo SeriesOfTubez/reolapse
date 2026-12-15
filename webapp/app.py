@@ -39,6 +39,7 @@ from flask import Flask, abort, jsonify, request, send_from_directory
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import common  # noqa: E402
 import control  # noqa: E402
+import whats_new  # noqa: E402
 from update_check import check_for_update  # noqa: E402
 from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_ENCODERS, BUILD_REASONS,  # noqa: E402
                     VIDEO_DELETED_MARKER, BuildQueueFull, build_request_summaries, queue_build,
@@ -848,6 +849,11 @@ def create_app(cfg, config_path=None):
     # while no passcode is set.
     store = StateStore(state_db_path(cfg))
 
+    # RL-59: note the running version (once per worker; idempotent, best-effort)
+    # so /api/whats-new knows whether this start followed an upgrade. Like the
+    # state database above it follows the STARTUP storage root.
+    whats_new.record_version(cfg["storage"]["root"], APP_VERSION)
+
     def reload_config_if_changed():
         """Pick up a config.yaml changed by another worker or a hand-edit.
 
@@ -1163,6 +1169,20 @@ def create_app(cfg, config_path=None):
         # Cached at module level (check_for_update), so this costs nothing on
         # a normal page load — see the comment on GITHUB_RELEASES_LATEST_URL.
         return jsonify(check_for_update())
+
+    @app.get("/api/whats-new")
+    def whats_new_route():
+        # Public and read-only: the changelog is public repo content. Fixed keys
+        # only; a failure answers "nothing to show", never a path or exception.
+        cfg = state["cfg"]
+        try:
+            return jsonify(whats_new.whats_new_payload(
+                whats_new.read_state(cfg["storage"]["root"]), APP_VERSION,
+                webapp_setting(cfg, "whats_new_days"), APP_ROOT))
+        except Exception:
+            log.exception("what's new failed")
+            return jsonify({"show": False, "version": APP_VERSION, "previous": None,
+                            "upgraded_at": None, "sections": [], "changelog_url": None})
 
     @app.get("/api/storage")
     def storage():

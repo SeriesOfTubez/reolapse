@@ -478,17 +478,17 @@
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds", "webapp.attention_offline_intervals",
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
-              "webapp.attention_disk_warn_pct"], {by: ["web"]});
+              "webapp.attention_disk_warn_pct", "webapp.whats_new_days"], {by: ["web"]});
   const BUILD_CONSUMERS = {
     "daily_video.fps": "build_timelapse.py:1600", "daily_video.crf": "build_timelapse.py:1600",
     "daily_video.deflicker_size": "build_timelapse.py:1601",
     "daily_video.max_height": "build_timelapse.py:1602",
     "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
     "daily_video.preset": "build_timelapse.py:1604",
-    "daily_video.include_events": "common.py:481",
+    "daily_video.include_events": "common.py:482",
     "control.manual_event_clip": "build_timelapse.py:1981",
     "daily_video.retention_days": "build_timelapse.py:1638",
-    "cameras.*.include_events_in_daily": "common.py:479",
+    "cameras.*.include_events_in_daily": "common.py:480",
     "yearly.fps": "build_timelapse.py:2154", "yearly.crf": "build_timelapse.py:2154",
     "yearly.deflicker_size": "build_timelapse.py:2155", "yearly.preset": "build_timelapse.py:2158",
     "yearly.min_days_before_render": "build_timelapse.py:2132",
@@ -497,8 +497,8 @@
     "yearly.video_window": "build_timelapse.py:1408",
     "yearly.retention_years": "build_timelapse.py:1663",
     "events_video.tags": "build_timelapse.py:1981",
-    "events_video.min_seconds": "common.py:505",
-    "events_video.gap_minutes": "common.py:536",
+    "events_video.min_seconds": "common.py:506",
+    "events_video.gap_minutes": "common.py:537",
     "events_video.fps": "build_timelapse.py:2038", "events_video.crf": "build_timelapse.py:2038",
     "events_video.deflicker_size": "build_timelapse.py:2004",
     "events_video.preset": "build_timelapse.py:2045",
@@ -506,7 +506,7 @@
     "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
     "storage.build_lock_wait_minutes": "build_timelapse.py:2252",
     "storage.sprite_detail": "build_timelapse.py:1608",
-    "storage.build_history_days": "common.py:1327",
+    "storage.build_history_days": "common.py:1328",
     "daily_video.retry_attempts": "build_timelapse.py:651",
     "daily_video.retry_per_night": "build_timelapse.py:697",
     "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
@@ -1500,6 +1500,39 @@
     return n >= 1 && n <= maxMinutes ? n : null;
   }
 
+  // ---- "What's new" banner (RL-59) -------------------------------------------
+  // The pure parts. The DOM is built in app.js with textContent only.
+  const WHATS_NEW_SEEN_KEY = "reolapse.whatsNewSeen";
+
+  // Show only when the server says so and this browser has not dismissed THIS version.
+  function shouldShowWhatsNew(data, seen) {
+    return !!data && data.show === true && typeof data.version === "string"
+      && data.version !== "" && seen !== data.version
+      && Array.isArray(data.sections) && data.sections.length > 0;
+  }
+
+  function whatsNewHeadline(data) {
+    return `Updated to ${data.version}` + (data.previous ? ` from ${data.previous}` : "")
+      + " — see what's new";
+  }
+
+  // Split a changelog line into text / strong / code runs: **bold** and `code`.
+  // Returns plain strings in parts, never markup, so the caller can only put them
+  // in with textContent. An unmatched marker stays literal text.
+  function inlineParts(text) {
+    const parts = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+    const src = String(text == null ? "" : text);
+    let last = 0, m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) parts.push({kind: "text", text: src.slice(last, m.index)});
+      parts.push(m[1] !== undefined ? {kind: "strong", text: m[1]} : {kind: "code", text: m[2]});
+      last = re.lastIndex;
+    }
+    if (last < src.length) parts.push({kind: "text", text: src.slice(last)});
+    return parts;
+  }
+
   return {
     MANUAL_DURATIONS, clockLabel, manualDurations, minutesLeft, manualLine, manualEventState,
     manualEventCameras, pauseLabel, parseManualMinutes, eventTagOptions, eventStartedMessage,
@@ -1529,5 +1562,6 @@
     showingLabel, pageList, whenOptions, monthLabel, cardDate, longDate, tagTitle, cardTagLine, monthSections,
     yearDays, spriteFrame, spritePosition, validFrames, frameIndexAt, clockText, clockAt,
     eventBars, nearbyVideos, stepPlan, playerMeta,
+    WHATS_NEW_SEEN_KEY, shouldShowWhatsNew, whatsNewHeadline, inlineParts,
   };
 }));
