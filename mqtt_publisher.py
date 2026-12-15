@@ -399,16 +399,23 @@ def video_event_payload(video, base_url):
 
 
 def read_storage(cfg):
-    """(disk_free_gb, storage_used_gb, runway_days) from storage_stats.json.
-    Any of them None when the file or key is missing: this module never
-    computes stats itself."""
+    """(disk_free_gb, storage_used_gb, runway_days). The free space is read from
+    the disk now (RL-56: the file is only rewritten by a build, so a full disk
+    kept reporting the last build's number); the used size and runway come from
+    storage_stats.json and are None when the file or key is missing."""
+    try:
+        import storage_stats
+        free = storage_stats.live_disk(cfg)["disk_free_gb"]
+    except Exception:
+        free = None
     path = Path(cfg["storage"]["root"]) / "storage_stats.json"
     try:
         system = (json.loads(path.read_text(encoding="utf-8")) or {}).get("system") or {}
     except (OSError, ValueError, AttributeError):
-        return None, None, None
+        return free, None, None
     runway = (system.get("forecast") or {}).get("runway_days")
-    return system.get("disk_free_gb"), system.get("grand_total_gb"), runway
+    return (free if free is not None else system.get("disk_free_gb"),
+            system.get("grand_total_gb"), runway)
 
 
 def summarize_forecast(payload):

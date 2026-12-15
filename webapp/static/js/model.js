@@ -478,17 +478,18 @@
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds", "webapp.attention_offline_intervals",
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
-              "webapp.attention_disk_warn_pct"], {by: ["web"]});
+              "webapp.attention_disk_warn_pct", "webapp.attention_disk_full_mb",
+              "webapp.attention_heavy_day_pct"], {by: ["web"]});
   const BUILD_CONSUMERS = {
     "daily_video.fps": "build_timelapse.py:1600", "daily_video.crf": "build_timelapse.py:1600",
     "daily_video.deflicker_size": "build_timelapse.py:1601",
     "daily_video.max_height": "build_timelapse.py:1602",
     "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
     "daily_video.preset": "build_timelapse.py:1604",
-    "daily_video.include_events": "common.py:481",
+    "daily_video.include_events": "common.py:486",
     "control.manual_event_clip": "build_timelapse.py:1981",
     "daily_video.retention_days": "build_timelapse.py:1638",
-    "cameras.*.include_events_in_daily": "common.py:479",
+    "cameras.*.include_events_in_daily": "common.py:484",
     "yearly.fps": "build_timelapse.py:2154", "yearly.crf": "build_timelapse.py:2154",
     "yearly.deflicker_size": "build_timelapse.py:2155", "yearly.preset": "build_timelapse.py:2158",
     "yearly.min_days_before_render": "build_timelapse.py:2132",
@@ -497,8 +498,8 @@
     "yearly.video_window": "build_timelapse.py:1408",
     "yearly.retention_years": "build_timelapse.py:1663",
     "events_video.tags": "build_timelapse.py:1981",
-    "events_video.min_seconds": "common.py:505",
-    "events_video.gap_minutes": "common.py:536",
+    "events_video.min_seconds": "common.py:510",
+    "events_video.gap_minutes": "common.py:541",
     "events_video.fps": "build_timelapse.py:2038", "events_video.crf": "build_timelapse.py:2038",
     "events_video.deflicker_size": "build_timelapse.py:2004",
     "events_video.preset": "build_timelapse.py:2045",
@@ -506,7 +507,7 @@
     "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
     "storage.build_lock_wait_minutes": "build_timelapse.py:2252",
     "storage.sprite_detail": "build_timelapse.py:1608",
-    "storage.build_history_days": "common.py:1327",
+    "storage.build_history_days": "common.py:1514",
     "daily_video.retry_attempts": "build_timelapse.py:651",
     "daily_video.retry_per_night": "build_timelapse.py:697",
     "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
@@ -719,12 +720,18 @@
   // in the `attention` object of /api/availability. ATTENTION holds the defaults
   // (the same as common.WEBAPP_SETTINGS); ATTENTION_LIMITS the [min, max] each
   // accepts. diskWarnPct is where the storage tile turns to a warning.
-  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80};
+  // diskFullMb is the free space (MB) at or below which the disk counts as full;
+  // heavyDayPct the % of the heaviest recent day's growth the free space must
+  // cover (0 turns the heavy-day warning off) (RL-56).
+  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80,
+                     diskFullMb: 500, heavyDayPct: 100};
   const ATTENTION_LIMITS = {offlineIntervals: [1, 100], gapMinutes: [5, 1440],
-                            diskPct: [51, 99], diskWarnPct: [50, 98]};
+                            diskPct: [51, 99], diskWarnPct: [50, 98],
+                            diskFullMb: [50, 50000], heavyDayPct: [0, 500]};
   // The payload's key for each (snake_case, as the server writes them).
   const ATTENTION_KEYS = {offlineIntervals: "offline_intervals", gapMinutes: "gap_minutes",
-                          diskPct: "disk_pct", diskWarnPct: "disk_warn_pct"};
+                          diskPct: "disk_pct", diskWarnPct: "disk_warn_pct",
+                          diskFullMb: "disk_full_mb", heavyDayPct: "heavy_day_pct"};
 
   // The thresholds to use, from the payload's `attention` object. The page never
   // trusts the payload blindly: a value that is missing, not a finite number or
@@ -754,15 +761,24 @@
   //   offline  no frame for more than N intervals (attention.offline_intervals, 3 by
   //            default) while it should be capturing
   //   idle     outside its capture window (a daylight camera at night is not offline)
+  //   cant_save  the same silence, but capture says it could not write the frame
+  //            (latest.save_error, from capture's status file) or the disk is full
+  //            (`disk.full`, see diskFull): the camera is fine, the disk is not (RL-56)
   //   none     no frame on disk at all
   //   gap      capturing, but today had a gap worth a badge
   //   online   otherwise
-  function cameraState(latest, today, attention) {
+  // `disk` is optional ({full: boolean}); omitted it behaves as before.
+  function cameraState(latest, today, attention, disk) {
     const l = latest || {};
     const t = attentionSettings(attention);
     if (l.age_seconds == null) return l.in_window === false ? "idle" : "none";
     const interval = Number(l.interval_seconds) > 0 ? Number(l.interval_seconds) : 60;
-    if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) return "offline";
+    if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) {
+      // Only a local write failure (it carries a `problem`) is a save error: a
+      // camera that timed out is offline whatever the disk is doing.
+      const failing = l.save_error && l.save_error.problem;
+      return failing || (disk && disk.full) ? "cant_save" : "offline";
+    }
     if (l.in_window === false) return "idle";
     const longest = Number((today || {}).longest_gap_seconds) || 0;
     if (longest >= Math.max(GAP_BADGE_SECONDS, 3 * interval)) return "gap";
@@ -770,10 +786,41 @@
   }
 
   const CAMERA_STATE_LABELS = {online: "Online", idle: "Idle", gap: "Gap today",
-                               offline: "Offline", none: "No frames"};
+                               offline: "Offline", cant_save: "Can't save", none: "No frames"};
   // The badge colour for each state: neutral, success, warning or danger only.
   const CAMERA_STATE_TONES = {online: "success", idle: "neutral", gap: "warning",
-                              offline: "danger", none: "neutral"};
+                              offline: "danger", cant_save: "danger", none: "neutral"};
+
+  // True when the disk is full: free space at or below attention.disk_full_mb,
+  // or 100% used. `system` is /api/storage's `system` (live free space).
+  function diskFull(system, attention) {
+    const sys = system || {};
+    const free = Number(sys.disk_free_gb), used = Number(sys.disk_used_pct);
+    if (sys.disk_free_gb == null && sys.disk_used_pct == null) return false;
+    const mb = attentionSettings(attention).diskFullMb;
+    return (Number.isFinite(free) && free * 1024 <= mb) || (Number.isFinite(used) && used >= 100);
+  }
+
+  const SAVE_PROBLEM_TEXT = {read_only: "read-only file system", permission: "permission denied",
+                             write_failed: "a write error"};
+
+  // "A heavy day here adds about 32 GB (Dec 13) and only 22 GB is free." when the
+  // free space is under attention.heavy_day_pct of the heaviest recent day's
+  // growth (system.heavy_day, from the storage stats); null otherwise, or when
+  // the check is off (0) or the data is missing.
+  function heavyDayWarning(system, attention) {
+    const sys = system || {};
+    const pct = attentionSettings(attention).heavyDayPct;
+    const hd = sys.heavy_day;
+    if (!pct || !hd) return null;
+    const gb = Number(hd.gb), free = Number(sys.disk_free_gb);
+    if (!(Number.isFinite(gb) && gb > 0 && Number.isFinite(free))) return null;
+    if (free >= gb * pct / 100) return null;
+    const fmt = n => n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+    const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(hd.date || ""));
+    const when = m && MONTH_NAMES[Number(m[1]) - 1] ? ` (${MONTH_NAMES[Number(m[1]) - 1]} ${Number(m[2])})` : "";
+    return {gb, free, text: `A heavy day here adds about ${fmt(gb)} GB${when} and only ${fmt(free)} GB is free.`};
+  }
 
   // Day-bar level for the 14-day strip: the same cut-offs as Capture health.
   function dayLevel(pct) {
@@ -827,17 +874,37 @@
     const items = [];
     const t = attentionSettings((input || {}).attention);
     const cams = (input && input.cameras) || [];
+    const sys = (((input || {}).storage || {}).system || {});
+    const full = diskFull(sys, (input || {}).attention);
+    const stateOf = c => cameraState(c.latest, c.today, (input || {}).attention, {full});
+    // Cameras that cannot save because of the DISK collapse into one item: the
+    // cameras are fine, and N "has sent no frame" lines point at the wrong place.
+    let diskCams = 0;
     cams.forEach(c => {
-      if (cameraState(c.latest, c.today, (input || {}).attention) === "offline") {
+      const state = stateOf(c);
+      if (state === "offline") {
         const l = c.latest || {};
         items.push({key: `offline:${c.name}`, rank: 0, severity: "danger", action: "cameras",
                     text: `${c.name} has sent no frame for ${ageLabel(l.age_seconds).replace(" ago", "")}`});
+      } else if (state === "cant_save") {
+        const problem = ((c.latest || {}).save_error || {}).problem;
+        if (!problem || problem === "disk_full") { diskCams += 1; return; }
+        items.push({key: `cant_save:${c.name}`, rank: 0, severity: "danger", action: "cameras",
+                    text: `${c.name} can't save frames: ${SAVE_PROBLEM_TEXT[problem] || SAVE_PROBLEM_TEXT.write_failed}`});
       }
     });
-    const used = Number((((input || {}).storage || {}).system || {}).disk_used_pct);
-    if (Number.isFinite(used) && used >= t.diskPct) {
+    if (diskCams) {
+      items.push({key: "disk", rank: 0, severity: "danger", action: "storage",
+                  text: `The disk is full: frames can't be saved (${diskCams} ${diskCams === 1 ? "camera" : "cameras"})`});
+    }
+    const used = Number(sys.disk_used_pct);
+    if (!diskCams && Number.isFinite(used) && used >= t.diskPct) {
       items.push({key: "disk", rank: 1, severity: "danger", action: "storage",
                   text: `The disk is ${used}% full`});
+    }
+    const heavy = heavyDayWarning(sys, (input || {}).attention);
+    if (heavy) {
+      items.push({key: "heavy-day", rank: 1, severity: "warning", action: "storage", text: heavy.text});
     }
     const last = (((input || {}).buildStatus) || {}).last;
     const running = (((input || {}).buildStatus) || {}).state === "running";
@@ -848,7 +915,8 @@
     }
     cams.forEach(c => {
       const longest = Number((c.today || {}).longest_gap_seconds) || 0;
-      if (cameraState(c.latest, c.today, (input || {}).attention) !== "offline" && longest >= t.gapMinutes * 60) {
+      const state = stateOf(c);
+      if (state !== "offline" && state !== "cant_save" && longest >= t.gapMinutes * 60) {
         items.push({key: `gap:${c.name}`, rank: 3, severity: "warning", action: "cameras",
                     text: `${c.name} had a ${Math.round(longest / 60)} min gap today`});
       }
@@ -864,23 +932,34 @@
     const tiles = [];
 
     if (cams) {
-      const states = cams.map(c => cameraState(c.latest, c.today, d.attention));
-      const online = states.filter(s => s !== "offline" && s !== "none").length;
+      const full = diskFull(((d.storage || {}).system), d.attention);
+      const states = cams.map(c => cameraState(c.latest, c.today, d.attention, {full}));
+      const online = states.filter(s => s !== "offline" && s !== "none" && s !== "cant_save").length;
       const ages = cams.map(c => (c.latest || {}).age_seconds).filter(a => a != null);
+      // A camera that cannot save because of the disk: say so, not "Last frame ...".
+      const diskBlocked = states.some((s, i) => s === "cant_save" && (
+        !((cams[i].latest || {}).save_error || {}).problem
+        || cams[i].latest.save_error.problem === "disk_full"));
       tiles.push({key: "cameras", label: "Cameras online", value: `${online} of ${cams.length}`,
-        sub: ages.length ? `Last frame ${ageLabel(Math.min(...ages))}` : "No frames yet",
+        sub: diskBlocked ? "Frames can't be saved: disk full"
+             : ages.length ? `Last frame ${ageLabel(Math.min(...ages))}` : "No frames yet",
         pct: cams.length ? 100 * online / cams.length : null,
         tone: !cams.length ? "neutral" : online === cams.length ? "success"
               : online === 0 ? "danger" : "warning"});
       let got = 0, want = 0;
       cams.forEach(c => {
         const t = c.today || {};
-        // Burst frames can push captured past expected: count at most what was due.
-        if (t.captured != null && t.expected > 0) { got += Math.min(t.captured, t.expected); want += t.expected; }
+        // Scheduled slots covered, not frame files: a burst morning must not
+        // cover for an afternoon of nothing (on_schedule, RL-56). Older answers
+        // without it fall back to the frames due, capped at what was due.
+        if (t.captured != null && t.expected > 0) {
+          got += t.on_schedule != null ? Math.min(t.on_schedule, t.expected) : Math.min(t.captured, t.expected);
+          want += t.expected;
+        }
       });
       const pct = want ? Math.min(100, Math.round(1000 * got / want) / 10) : null;
       tiles.push({key: "captured", label: "Captured today", value: pct == null ? "\u2014" : `${pct}%`,
-        sub: want ? `${got.toLocaleString("en-US")} of ${want.toLocaleString("en-US")} frames` : "Nothing scheduled yet",
+        sub: want ? `${got.toLocaleString("en-US")} of ${want.toLocaleString("en-US")} scheduled frames` : "Nothing scheduled yet",
         pct, tone: pct == null ? "neutral" : pct >= 98 ? "success" : pct >= 80 ? "warning" : "danger"});
     } else {
       tiles.push({key: "cameras", label: "Cameras online", value: null});
@@ -893,7 +972,8 @@
       tiles.push(Number.isFinite(used)
         ? {key: "disk", label: "Disk", value: `${used}%`,
            sub: `${sys.disk_free_gb} GB free of ${sys.disk_total_gb} GB`, pct: used,
-           tone: used >= th.diskPct ? "danger" : used >= th.diskWarnPct ? "warning" : "success"}
+           tone: used >= th.diskPct || diskFull(sys, d.attention) ? "danger"
+                 : used >= th.diskWarnPct ? "warning" : "success"}
         : {key: "disk", label: "Disk", value: "\u2014", sub: "No storage stats yet", pct: null, tone: "neutral"});
     } else {
       tiles.push({key: "disk", label: "Disk", value: null});
@@ -1518,7 +1598,7 @@
     sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView, shouldAutoplay,
     ATTENTION, ATTENTION_LIMITS, attentionSettings, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
-    cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
+    cameraState, diskFull, heavyDayWarning, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
     attentionItems, homeTiles, buildRows, nightRows, nightDuration, NIGHT_ROWS, noteworthyDays, nextBuildLabel, storageSegments,
     chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,
     formatEventLabel,

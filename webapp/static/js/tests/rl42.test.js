@@ -63,7 +63,7 @@ test.describe("the page", () => {
   test("Home polls the control state and repaints the record panel and camera cards from it", () => {
     assert.match(APP_JS, /control: "\/api\/control"/);
     assert.match(APP_JS, /control: \["record", "cams"\]/);
-    assert.match(APP_JS, /\["today", "status", "builds", "control"\]\.forEach\(homeFetch\)/);
+    assert.match(APP_JS, /\["today", "status", "builds", "control", "storage"\]\.forEach\(homeFetch\)/);
   });
 
   test("the panel builds all its text through h()/textContent: no markup, no inline style", () => {

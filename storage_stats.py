@@ -110,6 +110,49 @@ def _measured_snapshot_bytes_per_day(cam_snap_dir, today=None):
     return sum(sizes) / len(sizes) if sizes else None
 
 
+HEAVY_DAY_WINDOW = 14     # complete days looked at for the heaviest one
+
+
+def live_disk(cfg):
+    """The disk numbers as they are right now (a statvfs call, cheap). The one
+    implementation: compute_stats stores them, /api/storage and the MQTT
+    publisher overlay them on a stats file that may be days old."""
+    total, free, used_pct = _disk_usage(cfg["storage"]["root"])
+    return {"disk_total_gb": round(total / GB, 1), "disk_free_gb": round(free / GB, 1),
+            "disk_used_pct": used_pct,
+            "disk_checked_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}
+
+
+def _heavy_day(cfg, today=None):
+    """The heaviest of the last HEAVY_DAY_WINDOW complete days, as
+    {"date", "gb"}, or None. A day's growth is what it added: every camera's
+    snapshot folder for it (only while that folder is still on disk), the daily
+    video named for it, and the event clips whose file name starts with it. A
+    day with no snapshot folder on disk is skipped: its frames are pruned, so
+    its size would read as nearly nothing and say nothing about a heavy day."""
+    today = today or dt.date.today()
+    snap_root, vid_root = snapshots_dir(cfg), videos_dir(cfg)
+    best = None
+    for back in range(1, HEAVY_DAY_WINDOW + 1):
+        day = today - dt.timedelta(days=back)
+        iso = day.isoformat()
+        total, have_snapshots = 0, False
+        for cam in cfg["cameras"]:
+            folder = snap_root / cam["name"] / iso
+            if folder.is_dir():
+                have_snapshots = True
+                total += _dir_bytes_and_count(folder, "*.jpg")[0]
+            video = vid_root / cam["name"] / "daily" / f"{iso}.mp4"
+            if video.is_file():
+                total += video.stat().st_size
+            events = vid_root / cam["name"] / "events"
+            if events.is_dir():
+                total += sum(f.stat().st_size for f in events.glob(f"{iso}*.mp4") if f.is_file())
+        if have_snapshots and (best is None or total > best[1]):
+            best = (iso, total)
+    return {"date": best[0], "gb": round(best[1] / GB, 2)} if best else None
+
+
 def compute_stats(cfg) -> dict:
     root = cfg["storage"]["root"]
     capture_cfg = cfg["capture"]
@@ -170,8 +213,6 @@ def compute_stats(cfg) -> dict:
         sys_yearly_video_bytes += yearly_video_bytes
         sys_events_bytes += events_bytes
 
-    total_bytes, free_bytes, disk_used_pct = _disk_usage(root)
-
     system = {
         "snapshots_gb": round(sys_snap_bytes / GB, 2),
         "snapshots_gb_per_day": round(sys_snap_per_day / GB, 3),
@@ -186,14 +227,15 @@ def compute_stats(cfg) -> dict:
              + sys_yearly_video_bytes + sys_events_bytes) / GB, 2),
         "projected_daily_video_30d_gb": round(sys_daily_per_day * 30 / GB, 1),
         "projected_daily_video_365d_gb": round(sys_daily_per_day * 365 / GB, 1),
-        "disk_total_gb": round(total_bytes / GB, 1),
-        "disk_free_gb": round(free_bytes / GB, 1),
-        "disk_used_pct": disk_used_pct,
     }
+    system.update(live_disk(cfg))
 
     system["retention"] = _retention_summary(cfg)
     system["build_time"] = _build_time_summary(cfg)
-    system["forecast"] = _forecast(cfg, system, _history_days(cfg))
+    history_days = _history_days(cfg)
+    system["history_days"] = history_days      # lets /api/storage redo the forecast with live free space
+    system["forecast"] = _forecast(cfg, system, history_days)
+    system["heavy_day"] = _heavy_day(cfg)
 
     return {
         "generated_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
@@ -231,17 +273,19 @@ def _build_time_summary(cfg, sample_limit=60):
 
 
 def _human_duration(days: float) -> str:
+    def unit(n, word):
+        return f"~1 {word}" if n == 1 else f"~{n} {word}s"
     if days < 1:
-        return f"~{round(days * 24)} hours"
+        return unit(round(days * 24), "hour")
     if days < 60:
-        return f"~{round(days)} days"
+        return unit(round(days), "day")
     if days < 730:
-        return f"~{round(days / 30)} months"
+        return unit(round(days / 30), "month")
     years = days / 365
     # One decimal is useful at 2-10 years; beyond that the tenth is noise, and
     # "~1558.1 years" just reads as a bug.
     if years < 10:
-        return f"~{round(years, 1)} years"
+        return unit(round(years, 1), "year")
     return f"~{round(years):,} years"
 
 
