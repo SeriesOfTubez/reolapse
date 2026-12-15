@@ -507,7 +507,7 @@
     "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
     "storage.build_lock_wait_minutes": "build_timelapse.py:2252",
     "storage.sprite_detail": "build_timelapse.py:1608",
-    "storage.build_history_days": "common.py:1514",
+    "storage.build_history_days": "common.py:1525",
     "daily_video.retry_attempts": "build_timelapse.py:651",
     "daily_video.retry_per_night": "build_timelapse.py:697",
     "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
@@ -774,10 +774,12 @@
     if (l.age_seconds == null) return l.in_window === false ? "idle" : "none";
     const interval = Number(l.interval_seconds) > 0 ? Number(l.interval_seconds) : 60;
     if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) {
-      // Only a local write failure (it carries a `problem`) is a save error: a
-      // camera that timed out is offline whatever the disk is doing.
-      const failing = l.save_error && l.save_error.problem;
-      return failing || (disk && disk.full) ? "cant_save" : "offline";
+      // Capture's own word wins: a local write failure (it carries a `problem`)
+      // is a save error, while a camera capture saw time out or refuse is offline
+      // whatever the disk is doing. Only without a status entry does a full
+      // disk stand in for it.
+      if (l.save_error) return l.save_error.problem ? "cant_save" : "offline";
+      return disk && disk.full ? "cant_save" : "offline";
     }
     if (l.in_window === false) return "idle";
     const longest = Number((today || {}).longest_gap_seconds) || 0;

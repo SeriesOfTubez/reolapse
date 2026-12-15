@@ -367,6 +367,38 @@ class InPlaceUpdate(StatusBase):
         self.assertEqual(common.read_capture_status(self.cfg)["front"]["problem"], "disk_full")
         self.assertEqual(common.read_capture_status(self.cfg)["back"]["problem"], "disk_full")
 
+    def test_removing_cameras_on_a_full_disk_keeps_the_file_writable(self):
+        # Nine cameras need two blocks; two need one. Shrinking would truncate,
+        # which a full disk turns into an empty, unwritable file.
+        names = [f"cam{i}" for i in range(9)]
+        status = common.CaptureStatus(self.cfg, names)
+        path = common.capture_status_path(self.cfg)
+        big = os.path.getsize(path)
+        self.assertEqual(big, common.capture_status_size(9))
+        self.assertGreater(big, common.capture_status_size(2))              # precondition: it would shrink
+        real_open = open
+        refused = []
+
+        def full_open(file, mode="r", *a, **kw):
+            if Path(file) == path and mode != "r+b":
+                refused.append(mode)
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(file, mode, *a, **kw)
+
+        with mock.patch.object(common, "open", full_open, create=True):
+            status.reconfigure(names[:2])
+            status.failed("cam0", "write_failed", OSError(errno.ENOSPC, "x"), "no space")
+        self.assertEqual(refused, [])                                        # never tried to truncate
+        self.assertEqual(os.path.getsize(path), big)
+        self.assertEqual(set(common.read_capture_status(self.cfg)), {"cam0"})
+
+    def test_an_oversized_stray_file_is_not_adopted(self):
+        path = common.capture_status_path(self.cfg)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b" " * (common.CAPTURE_STATUS_MAX_BYTES + 4096))
+        common.CaptureStatus(self.cfg, ["front"])
+        self.assertEqual(os.path.getsize(path), common.capture_status_size(1))
+
 
 class HotReload(ReloadEnv):
     def test_a_reload_that_changes_the_cameras_recreates_the_file_and_keeps_state(self):

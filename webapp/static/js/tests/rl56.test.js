@@ -55,6 +55,10 @@ test.describe("cant_save", () => {
   test("a camera that timed out (a save_error without a problem) is still Offline", () => {
     const timeout = {save_error: {reason: "timeout", since: "2026-12-14 13:50:00"}};
     assert.equal(M.cameraState(latest(9000, timeout), {}), "offline");
+    // ...even on a full disk: capture said why, and it wasn't the disk.
+    assert.equal(M.cameraState(latest(9000, timeout), {}, undefined, FULL), "offline");
+    // Precondition: the same silence with no status entry does read Can't save.
+    assert.equal(M.cameraState(latest(9000), {}, undefined, FULL), "cant_save");
   });
   test("not when the frame is fresh, outside the window, or absent", () => {
     assert.equal(M.cameraState(latest(30, diskErr), {}, undefined, FULL), "online");

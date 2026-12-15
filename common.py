@@ -596,6 +596,7 @@ def classify_save_problem(exc) -> str:
 
 CAPTURE_STATUS_NAME = "capture_status.json"
 CAPTURE_STATUS_VERSION = 1
+CAPTURE_STATUS_MAX_BYTES = 1024 * 1024   # an existing file larger than this is recreated
 _status_log = logging.getLogger("capture_status")
 
 
@@ -640,6 +641,16 @@ class CaptureStatus:
             return
         self.names = names
         self.size = capture_status_size(len(names))
+        # Never shrink a file that is already allocated: fewer cameras would
+        # otherwise mean a truncating rewrite, which on a full disk leaves an
+        # empty file that can never be written again. Kept within whole blocks
+        # and a sane bound, so a stray file can't make it huge.
+        try:
+            have = os.path.getsize(self.path)
+        except OSError:
+            have = 0
+        if self.size < have <= CAPTURE_STATUS_MAX_BYTES and have % 4096 == 0:
+            self.size = have
         self.state = {n: self.state.get(n, {"state": "ok"}) for n in names}
         self._write(create=True)
 
