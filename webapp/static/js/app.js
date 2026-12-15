@@ -3299,23 +3299,28 @@ function buildEventsSection() {
     + "(a hand-set value there survives a save from this page untouched).",
     numberField("events_video.gap_minutes", {default: 20, min: 0})));
 
-  const manual = groupBox("Manual events & control",
-    "\"Record now\" on Home captures at the Burst interval for a chosen number of minutes. Cameras with "
-    + "Events turned off are not affected. Pausing a camera (Capture health) stops its frames without "
-    + "counting as downtime.");
-  manual.appendChild(fieldRow("Default length (minutes)", "What Record now starts with, and what an "
+  const manual = groupBox("On-demand events & pause",
+    "\"On-demand event\" on Home captures at the Burst interval for a chosen number of minutes, with the "
+    + "tag you pick, and works even with weather, lunar and season tagging switched off. Pausing a camera "
+    + "(Capture health) stops its frames without counting as downtime.");
+  manual.appendChild(fieldRow("Default length (minutes)", "What an on-demand event starts with, and what an "
     + "MQTT command without a length uses. Cannot be larger than the maximum.",
     intField("control.manual_event_default_minutes", {default: 30, min: 1, max: 1440})));
   manual.appendChild(fieldRow("Longest event (minutes)", "A longer request is shortened to this, "
     + "whether it comes from the web page or from MQTT. At most 1440 (a day).",
     intField("control.manual_event_max_minutes", {default: 240, min: 1, max: 1440})));
-  manual.appendChild(fieldRow("Events at once", "How many manual events can run together, so a runaway "
-    + "automation cannot pile them up.",
+  manual.appendChild(fieldRow("Events at once", "How many on-demand events can run together (a camera can be in only one), "
+    + "so a runaway automation cannot pile them up.",
     intField("control.manual_event_max_active", {default: 5, min: 1, max: 50})));
-  manual.appendChild(fieldRow("Build a clip for each event", "Each manual event gets its own `manual` "
-    + "clip (events a few minutes apart merge into one, per Merge gap above). Manual-event frames are "
-    + "always left out of that day's daily video, so turning clips off puts those frames back in it.",
+  manual.appendChild(fieldRow("Build a clip for each event", "Each on-demand event with the On-demand tag gets its own "
+    + "`manual` clip (events a few minutes apart merge into one, per Merge gap above). Their frames are "
+    + "left out of that day's daily video, so turning clips off puts those frames back in it. An event "
+    + "with a weather tag always gets a clip.",
     checkboxField("control.manual_event_clip", {default: true})));
+  manual.appendChild(fieldRow("Override a camera's Events off", "When you pick a camera by name for an "
+    + "on-demand event, it takes part even if its Events setting is off. \"All cameras\" never includes "
+    + "a camera with Events off. Turn this off to skip such cameras.",
+    checkboxField("control.manual_event_overrides_opt_out", {default: true})));
   manual.appendChild(fieldRow("Pause lasts at most (hours)", "A paused camera resumes by itself after "
     + "this long. 0 means it stays paused until you resume it.",
     intField("control.pause_max_hours", {default: 24, min: 0, max: 720})));
@@ -3576,8 +3581,8 @@ function buildHomeAssistantSection() {
   sec.appendChild(dep("mqtt", fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
     + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10}))));
   sec.appendChild(dep("mqtt", fieldRow("Accept commands from MQTT", "Off by default. **When on, anything that "
-    + "can publish to your broker on `reolapse/<node>/cmd/...` can start a recording, pause a camera or "
-    + "start today's build.** Home Assistant then gets a pause switch per camera, Record, Stop and Build "
+    + "can publish to your broker on `reolapse/<node>/cmd/...` can start an on-demand event, pause a camera or "
+    + "start today's build.** Home Assistant then gets a pause switch per camera, Start, Stop and Build "
     + "buttons. The broker's own logins and ACLs are the protection; see the Security page of the wiki "
     + "before turning this on.",
     checkboxField("mqtt.commands_enabled", {default: false}))));
@@ -3709,7 +3714,7 @@ const HOME_PANELS = {
 const HOME_TILE_SOURCES = {cameras: ["today"], captured: ["today"], disk: ["storage"], builds: ["builds"]};
 const HOME_SOURCE_NAMES = {today: "camera status", history: "the 14-day history", storage: "storage",
   status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list",
-  control: "manual recording"};
+  control: "on-demand events"};
 
 const HOME = {root: null, gen: 0, data: {}, errors: {}, panels: {}, cards: {}, tiles: {},
               timer: null, lastPoll: 0};
@@ -3858,14 +3863,15 @@ function controlRefusal(r, what) {
   return (r.data && r.data.error) || `Could not ${what.toLowerCase()}.`;
 }
 
-// Home's "Record now" panel. Built once and kept across polls, so a half-typed
+// Home's "On-demand event" panel. Built once and kept across polls, so a half-typed
 // note survives the 60 s refresh; only the list of running events repaints.
 function buildRecordPanel() {
-  const cameraSel = h("select", {"aria-label": "Camera to record"});
+  const cameraSel = h("select", {"aria-label": "Camera for the event"});
+  const tagSel = h("select", {"aria-label": "Event tag"});
   const minutes = h("input", {class: "input is-small rec-minutes", type: "text", inputmode: "numeric",
-    maxlength: "4", "aria-label": "Minutes to record"});
+    maxlength: "4", "aria-label": "Minutes for the event"});
   const note = h("input", {class: "input is-small", type: "text", maxlength: "60",
-    placeholder: "Note (optional)", "aria-label": "Note for this recording"});
+    placeholder: "Note (optional)", "aria-label": "Note for this event"});
   const quick = h("div", {class: "rec-quick", role: "group", "aria-label": "Duration in minutes"});
   const start = h("button", {type: "button", class: "button is-small", text: "Start"});
   const message = h("div", {class: "rec-message", role: "status"});
@@ -3873,15 +3879,15 @@ function buildRecordPanel() {
     "aria-label": "Config passcode"});
   const unlock = h("button", {type: "button", class: "button is-small", text: "Unlock"});
   const passRow = h("div", {class: "rec-pass", hidden: true},
-    h("span", {class: "rec-pass-text", text: "Recording needs the Config-page passcode."}), pass, unlock);
+    h("span", {class: "rec-pass-text", text: "Starting an event needs the Config-page passcode."}), pass, unlock);
   const running = h("div", {class: "rec-running"});
   const form = h("div", {class: "rec-form"},
-    h("div", {class: "rec-row"}, selectWrap(cameraSel), quick,
+    h("div", {class: "rec-row"}, selectWrap(cameraSel), selectWrap(tagSel), quick,
       h("span", {class: "rec-unit"}, minutes, h("span", {text: " min"}))),
     h("div", {class: "rec-row"}, note, start),
     passRow, message);
   const el = h("div", {class: "rec-panel"}, running, form);
-  const panel = {el, cameraSel, minutes, quick, running, message, passRow, max: 240, built: null, retry: null};
+  const panel = {el, cameraSel, tagSel, minutes, quick, running, message, passRow, max: 240, built: null, retry: null};
 
   const say = (text, bad) => { message.textContent = text || ""; message.dataset.tone = bad ? "danger" : "neutral"; };
   const submit = async () => {
@@ -3889,13 +3895,14 @@ function buildRecordPanel() {
     if (n === null) { say(`Enter whole minutes from 1 to ${panel.max}.`, true); return; }
     start.disabled = true;
     const r = await controlPost("/api/control/event",
-      {minutes: n, cameras: cameraSel.value ? [cameraSel.value] : "all", reason: note.value});
+      {minutes: n, cameras: cameraSel.value ? [cameraSel.value] : "all", reason: note.value,
+       tag: tagSel.value || "manual"});
     start.disabled = false;
     if (r.status === 401) { passRow.hidden = false; panel.retry = submit; pass.focus(); say(""); return; }
-    if (!r.ok) { say(controlRefusal(r, "Start recording"), true); return; }
+    if (!r.ok) { say(controlRefusal(r, "Start the event"), true); return; }
     passRow.hidden = true;
     note.value = "";
-    say(r.data.clamped ? `Recording started (shortened to the ${panel.max}-minute limit).` : "Recording started.");
+    say(M.eventStartedMessage(r.data, panel.max));
     homeFetch("control");
     setTimeout(() => { if (homeMounted()) homeFetch("control"); }, 7000);
   };
@@ -3918,14 +3925,22 @@ function buildRecordPanel() {
 function paintRecordPanel(panel, ctl) {
   const conf = ctl.settings || {};
   panel.max = conf.max_minutes || 240;
-  const key = JSON.stringify([ctl.cameras, panel.max, conf.default_minutes]);
+  const key = JSON.stringify([ctl.cameras, panel.max, conf.default_minutes, ctl.event_tags]);
   if (panel.built !== key) {                    // camera list or limits changed: rebuild the controls
     panel.built = key;
     const current = panel.cameraSel.value;
     panel.cameraSel.replaceChildren(h("option", {value: "", text: "All cameras"}),
-      ...(ctl.cameras || []).map(c => h("option", {value: c.name, disabled: !c.events_enabled,
-        text: c.events_enabled ? c.name : `${c.name} (events off)`})));
+      ...(ctl.cameras || []).map(c => {
+        const off = !c.events_enabled;
+        const locked = off && !conf.overrides_opt_out;
+        return h("option", {value: c.name, disabled: locked,
+          text: !off ? c.name : locked ? `${c.name} (events off)` : `${c.name} (events off, named only)`});
+      }));
     panel.cameraSel.value = current;
+    const chosenTag = panel.tagSel.value;
+    panel.tagSel.replaceChildren(...M.eventTagOptions(ctl.event_tags).map(o =>
+      h("option", {value: o.value, text: o.label})));
+    panel.tagSel.value = chosenTag || "manual";
     if (!panel.minutes.value) panel.minutes.value = String(conf.default_minutes || 30);
     panel.quick.replaceChildren(...M.manualDurations(panel.max).map(m => {
       const b = h("button", {type: "button", class: "button is-small", text: String(m)});
@@ -3936,7 +3951,8 @@ function paintRecordPanel(panel, ctl) {
   const now = ctl.now || Math.floor(Date.now() / 1000);
   const events = ctl.events || [];
   const line = M.manualLine(events);
-  panel.running.replaceChildren(...(line ? [h("div", {class: "rec-line", text: line})] : []),
+  panel.running.replaceChildren(...(line ? [h("div", {class: "rec-line", text: "Running"}),
+      h("div", {class: "rec-line", text: line})] : []),
     ...events.map(e => {
       const stop = h("button", {type: "button", class: "button is-small", text: "Stop"});
       stop.onclick = async () => {
@@ -3944,13 +3960,13 @@ function paintRecordPanel(panel, ctl) {
         const r = await controlPost("/api/control/event/stop", {id: e.id});
         stop.disabled = false;
         if (r.status === 401) { panel.passRow.hidden = false; panel.retry = () => stop.click(); return; }
-        if (!r.ok && r.status !== 404) { panel.say(controlRefusal(r, "Stop recording"), true); return; }
+        if (!r.ok && r.status !== 404) { panel.say(controlRefusal(r, "Stop the event"), true); return; }
         homeFetch("control");
       };
       return h("div", {class: "rec-event"},
         h("span", {class: "rec-event-text"},
           h("strong", {class: "mono", text: M.manualEventCameras(e)}),
-          h("span", {text: ` \u00b7 ${M.manualEventState(e)} \u00b7 ${M.minutesLeft(e, now)} min left`
+          h("span", {text: ` \u00b7 ${M.tagTitle(e.tag || "manual")} \u00b7 ${M.manualEventState(e)} \u00b7 ${M.minutesLeft(e, now)} min left`
             + (e.reason ? ` \u00b7 ${e.reason}` : "")})),
         stop);
     }));
@@ -4316,7 +4332,7 @@ function renderHome() {
   const cams = h("div", {id: "home-cams"});
   const builds = homePanel("home-builds", "Latest builds", "daily", "All videos");
   const nights = homePanel("home-nights", "Build nights", "storage", "Storage");
-  const record = homePanel("home-record", "Record now");
+  const record = homePanel("home-record", "On-demand event");
   const coming = homePanel("home-coming", "Coming up", "forecast", "Forecast");
   const storage = homePanel("home-storage", "Storage", "storage", "Storage");
   HOME.rec = null;
