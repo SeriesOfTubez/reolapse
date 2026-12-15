@@ -476,9 +476,11 @@ async function checkStorage() {
   const freePct = 100 - s.disk_used_pct;
   const freeGB = s.disk_free_gb;
   const runway = (s.forecast || {}).runway_days;
+  const attention = data.attention;
+  const heavy = M.heavyDayWarning(s, attention);
 
   let tier = null, msg = null, severity = "";
-  if (freePct <= 0 || freeGB <= 0.5) {
+  if (freePct <= 0 || M.diskFull(s, attention)) {
     tier = "full";
     severity = "warning-critical";
     msg = `Storage is effectively full — ${freeGB} GB free. Captures and video builds will fail.`;
@@ -493,16 +495,21 @@ async function checkStorage() {
   } else if (runway != null && runway < 7) {
     tier = "runway";
     severity = "warning-severe";
-    msg = `Storage runs out in about ${Math.max(1, Math.round(runway))} day(s) at the current growth rate.`;
+    const days = Math.max(1, Math.round(runway));
+    msg = `Storage runs out in about ${days} ${days === 1 ? "day" : "days"} at the current growth rate.`;
+  } else if (heavy) {
+    tier = "heavy";
+    severity = "warning-severe";
+    msg = heavy.text;
   }
   if (!tier) return;
 
-  // These figures are only rewritten by a completed build, so a run of failed
-  // builds leaves them days old -- say so rather than quoting stale free space
-  // as if it were current.
+  // The disk figures are read live (disk_live). Only an answer without them is
+  // a stats file as the last build wrote it, which a run of failed builds leaves
+  // days old -- say so rather than quoting stale free space as if it were current.
   let staleNote = "";
   const gen = data.generated_at ? Date.parse(data.generated_at.replace(" ", "T")) : NaN;
-  if (!isNaN(gen) && Date.now() - gen > 36 * 3600 * 1000) {
+  if (!s.disk_live && !isNaN(gen) && Date.now() - gen > 36 * 3600 * 1000) {
     staleNote = ` These figures are from ${data.generated_at} — use Refresh now on the Storage tab.`;
   }
 
@@ -1458,7 +1465,9 @@ async function renderStorage() {
   const view = h("div", {id: "storage-view"},
     h("div", {class: `forecast-banner forecast-${M.storageTone(f)}`},
       h("div", {class: "forecast-title", text: verdictText}),
-      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`})),
+      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`}),
+      s.heavy_day ? h("div", {class: "forecast-detail", text:
+        `Heaviest of the last 14 complete days: ${s.heavy_day.date}, which added ${fmtGB(s.heavy_day.gb)}.`}) : null),
     h("div", {class: "stat-cards"}, cards.map(([label, val, sub]) =>
       h("div", {class: "stat-card"},
         h("div", {class: "stat-label", text: label}),
@@ -3525,6 +3534,13 @@ function buildWebSection() {
   home.appendChild(fieldRow("Disk warning at (%)", `The Disk tile turns to a warning at this percentage; `
     + `keep it below the banner level (${range("attention_disk_warn_pct")}).`,
     intField("webapp.attention_disk_warn_pct", lim("attention_disk_warn_pct"))));
+  home.appendChild(fieldRow("Disk counts as full at (MB free)", `Free space at or below this many megabytes counts as `
+    + `a full disk: cameras that stop saving then read "Can't save", not "Offline" (${range("attention_disk_full_mb")}).`,
+    intField("webapp.attention_disk_full_mb", lim("attention_disk_full_mb"))));
+  home.appendChild(fieldRow("Heavy-day warning (% of the heaviest day)", `Warn when the free space is below this `
+    + `percentage of what the heaviest of the last 14 complete days added (${range("attention_heavy_day_pct")}). `
+    + "Zero turns the warning off.",
+    intField("webapp.attention_heavy_day_pct", lim("attention_heavy_day_pct"))));
   sec.appendChild(home);
 
   const server = groupBox("Server");
@@ -3721,7 +3737,7 @@ function sensitivityGroup(opts) {
 const HOME_SOURCES = {
   today: "/api/availability?days=1",       // status, last frame, today's counts (polled)
   history: "/api/availability?days=14",    // the 14-day strips (once per load)
-  storage: "/api/storage",                 // once per load
+  storage: "/api/storage",                 // polled: the disk numbers are read live
   status: "/api/build-status",             // polled
   builds: "/api/builds?days=7",            // polled
   forecast: "/api/forecast",               // once per load
@@ -3791,12 +3807,13 @@ function homeVideosFailed() {
   if (!state.videosLoaded && homeMounted()) { HOME.errors.videos = true; homePaint("videos"); }
 }
 
-// What changes minute to minute: the cheap, current numbers. The 14-day history,
-// storage and forecast are not re-read until the page is opened again.
+// What changes minute to minute: the cheap, current numbers. The 14-day history
+// and forecast are not re-read until the page is opened again; storage is (the
+// disk figures are live, so a filling disk shows up here without a reload).
 function homePoll() {
   if (!homeMounted()) return;
   HOME.lastPoll = Date.now();
-  ["today", "status", "builds", "control"].forEach(homeFetch);
+  ["today", "status", "builds", "control", "storage"].forEach(homeFetch);
 }
 function homeTick() {
   if (!homeMounted()) { clearInterval(HOME.timer); HOME.timer = null; return; }
@@ -4273,7 +4290,8 @@ function makeCamCard(name) {
 }
 
 function updateCamCard(card, c) {
-  const state_ = M.cameraState(c.latest, c.today, homeAttention());
+  const state_ = M.cameraState(c.latest, c.today, homeAttention(),
+    {full: M.diskFull((HOME.data.storage || {}).system, homeAttention())});
   card.badge.textContent = M.CAMERA_STATE_LABELS[state_];
   card.badge.dataset.tone = M.CAMERA_STATE_TONES[state_];
 

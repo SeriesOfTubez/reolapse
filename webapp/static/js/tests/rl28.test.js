@@ -10,7 +10,7 @@ const M = require("../model.js");
 const ROOT = path.join(__dirname, "..", "..", "..", "..");
 const lines = file => fs.readFileSync(path.join(ROOT, file), "utf8").split("\n");
 
-const DEFAULTS = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80};
+const DEFAULTS = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80, diskFullMb: 500, heavyDayPct: 100};
 const latest = (age, over) => Object.assign(
   {frame: "2026-12-06/120000.jpg", age_seconds: age, in_window: true, interval_seconds: 60}, over);
 const cam = (name, age, today) => ({name, latest: latest(age), today: today || {}});
@@ -27,16 +27,18 @@ test.describe("attentionSettings", () => {
 
   test("valid values are used, key by key", () => {
     const got = M.attentionSettings({offline_intervals: 5, gap_minutes: 10, disk_pct: 95, disk_warn_pct: 70});
-    assert.deepEqual(got, {offlineIntervals: 5, gapMinutes: 10, diskPct: 95, diskWarnPct: 70});
+    assert.deepEqual(got, {offlineIntervals: 5, gapMinutes: 10, diskPct: 95, diskWarnPct: 70,
+                           diskFullMb: 500, heavyDayPct: 100});
     // One key alone: the other three stay at their defaults.
     assert.deepEqual(M.attentionSettings({gap_minutes: 120}), Object.assign({}, DEFAULTS, {gapMinutes: 120}));
   });
 
   test("limits are inclusive and one outside falls back, per key", () => {
     const lim = M.ATTENTION_LIMITS;
-    assert.deepEqual(lim, {offlineIntervals: [1, 100], gapMinutes: [5, 1440], diskPct: [51, 99], diskWarnPct: [50, 98]});
+    assert.deepEqual(lim, {offlineIntervals: [1, 100], gapMinutes: [5, 1440], diskPct: [51, 99], diskWarnPct: [50, 98],
+                           diskFullMb: [50, 50000], heavyDayPct: [0, 500]});
     const key = {offlineIntervals: "offline_intervals", gapMinutes: "gap_minutes", diskPct: "disk_pct",
-                 diskWarnPct: "disk_warn_pct"};
+                 diskWarnPct: "disk_warn_pct", diskFullMb: "disk_full_mb", heavyDayPct: "heavy_day_pct"};
     for (const [name, [lo, hi]] of Object.entries(lim)) {
       // The two disk keys constrain each other (warn < disk), so their extremes are
       // taken from a sane pair: disk_pct 50 and warn_pct 99 can never be valid, which
@@ -65,11 +67,13 @@ test.describe("attentionSettings", () => {
 
   test("an inverted or equal warn/disk pair falls back to both defaults together", () => {
     assert.deepEqual(M.attentionSettings({disk_pct: 70, disk_warn_pct: 75}),
-                     {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80});
+                     {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80,
+                      diskFullMb: 500, heavyDayPct: 100});
     assert.deepEqual(M.attentionSettings({disk_pct: 70, disk_warn_pct: 70}).diskPct, 90);
     // Just below is a fine pair and is used as given.
     assert.deepEqual(M.attentionSettings({disk_pct: 70, disk_warn_pct: 69}),
-                     {offlineIntervals: 3, gapMinutes: 30, diskPct: 70, diskWarnPct: 69});
+                     {offlineIntervals: 3, gapMinutes: 30, diskPct: 70, diskWarnPct: 69,
+                      diskFullMb: 500, heavyDayPct: 100});
     // One key given whose default would invert the pair (disk 70 < default warn 80).
     const lone = M.attentionSettings({disk_pct: 70});
     assert.equal(lone.diskPct, 90);
