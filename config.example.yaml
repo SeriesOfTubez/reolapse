@@ -211,6 +211,21 @@ yearly:
   video_window: "08:00-16:30" # render only daylight hours; "" = whole day
   mismatched_resolution: resize  # archived frames of another size than the year's
                               # usual one: resize them to it, or drop them.
+  max_seconds: 0               # 0 = off (default). When set, a longer event's clip
+                              # uses evenly spaced frames from the whole event so
+                              # it fits, e.g. an all-day snow event at a 10 s burst
+                              # interval (~8,500 frames) becomes a 60 s clip of
+                              # ~1,800 frames: the whole day, played about 5x
+                              # faster, about a fifth of the size. Frames the clip
+                              # skips are deleted with the snapshots after
+                              # storage.keep_snapshots_days. Clips already built are
+                              # never changed; this applies only when a clip is
+                              # built (the nightly build, or a Rebuild of a day
+                              # whose frames are still on disk). On-demand events
+                              # are not capped here (see control above). Use 0 or
+                              # at least min_seconds.
+  # max_seconds_by_tag:       # per-tag override; 0 = off for that tag
+  #   snow: 60
   fps: 30
   crf: 20
   preset: medium               # see daily_video.preset above

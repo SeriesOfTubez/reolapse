@@ -51,7 +51,7 @@ from common import (NO_VIDEO_MARKERS, YEARLY_ARCHIVED_MARKER, build_lock_wait_mi
                     yearly_mismatched_resolution,
                     read_daily_retries, write_daily_retries,
                     camera_include_events_in_daily, camera_interval_seconds,
-                    event_gap_minutes, event_min_frames, load_config,
+                    event_gap_minutes, event_max_frames, event_min_frames, load_config,
                     local_today, mp4_duration_seconds, pending_build_requests, probe_frame_count,
                     read_build_request, read_build_status, stray_build_request_entries,
                     record_build_history, remove_video_files, sidecar_path, snapshots_dir,
@@ -1946,6 +1946,18 @@ def pad_to_min_frames(all_frames, start_hhmmss, end_hhmmss, min_frames):
     return all_frames[lo:hi + 1]
 
 
+def subsample_evenly(frames, n):
+    """`frames` unchanged when it already fits in `n`; else exactly `n` frames
+    spread evenly across the whole list (first and last always kept, order
+    kept, no duplicates). n == 1 gives the first frame (RL-57)."""
+    if n >= len(frames):
+        return frames
+    if n <= 1:
+        return frames[:1]
+    last = len(frames) - 1
+    return [frames[round(i * last / (n - 1))] for i in range(n)]
+
+
 def trim_for_on_demand(cfg, date, camera, spans_by_tag):
     """`spans_by_tag` with the on-demand stretches of OTHER tags cut out of each
     tag's spans (RL-50 D8). A span wholly inside one is dropped; a frame boundary
@@ -2030,6 +2042,18 @@ def build_event_videos(cfg, date, camera=None, encoders=None):
                     all_frames, start.strftime("%H%M%S"), end.strftime("%H%M%S"), min_frames)
                 if not frames:
                     continue
+                # RL-57: an optional ceiling on a weather event's clip, met by
+                # spreading frames evenly across the whole event. On-demand
+                # events have their own cap (control.manual_event_max_minutes).
+                source_frames = None
+                cap = event_max_frames(cfg, tag)
+                if cap and len(frames) > cap and not any(
+                        start <= hi and end >= lo
+                        for lo, hi in on_demand_spans(cfg, date, tag, cam["name"])):
+                    source_frames = len(frames)
+                    frames = subsample_evenly(frames, cap)
+                    log.info("%s %s %s: %d frames condensed to %d (events_video.max_seconds)",
+                             cam["name"], tag, date.isoformat(), source_frames, len(frames))
                 suffix = f"-{i + 1}" if i else ""
                 out = (videos_dir(cfg) / cam["name"] / "events"
                        / f"{date.isoformat()}_{tag}{suffix}.mp4")
@@ -2055,6 +2079,7 @@ def build_event_videos(cfg, date, camera=None, encoders=None):
                     "video": f"{cam['name']}/events/{out.name}",
                     "start": start.strftime("%H:%M"), "end": end.strftime("%H:%M"),
                     "frames": len(frames),
+                    **({"source_frames": source_frames} if source_frames else {}),
                 })
 
     with open(index_path, "w", encoding="utf-8") as f:

@@ -520,6 +520,36 @@ def event_min_frames(cfg) -> int:
     return max(1, math.ceil(DEFAULT_EVENT_MIN_SECONDS * fps))
 
 
+def event_max_frames(cfg, tag):
+    """Longest a weather-event clip for `tag` may be, in frames, or None when
+    no ceiling applies (RL-57). events_video.max_seconds_by_tag[tag] wins over
+    events_video.max_seconds; 0 (the default), a missing or an invalid value
+    means off. The cap never undercuts the floor (event_min_frames).
+    """
+    ev = cfg.get("events_video") or {}
+    by_tag = ev.get("max_seconds_by_tag")
+
+    value = by_tag.get(tag) if isinstance(by_tag, dict) else None
+    if value is None:
+        value = ev.get("max_seconds")
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        seconds = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+
+    fps = ev.get("fps", 30)
+    try:
+        fps = float(fps)
+    except (TypeError, ValueError):
+        fps = 30.0
+    fps = max(1.0, fps)
+    return max(event_min_frames(cfg), math.floor(seconds * fps))
+
+
 def event_gap_minutes(cfg, tag) -> float:
     """Minutes of quiet that still count as one event for `tag`.
 
