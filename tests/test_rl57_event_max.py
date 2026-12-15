@@ -122,6 +122,17 @@ class Validation(unittest.TestCase):
         self.assertEqual(self.problems(max_seconds_by_tag={"snow": 1}, min_seconds=5),
                          ["events_video.max_seconds_by_tag['snow'] must be 0 (off) or at least min_seconds"])
 
+    def test_unset_min_seconds_uses_the_default_floor(self):
+        # No min_seconds and no legacy min_frames: the build floor is the
+        # 5 s default, so a 2 s cap would be silently raised. Flag it.
+        self.assertEqual(self.problems(max_seconds=2),
+                         ["events_video.max_seconds must be 0 (off) or at least min_seconds"])
+        self.assertEqual(self.problems(max_seconds=5), [])
+
+    def test_legacy_min_frames_skips_the_floor_check(self):
+        # min_frames is in frames, not seconds: no seconds floor to compare with.
+        self.assertEqual(self.problems(max_seconds=2, min_frames=10), [])
+
 
 class BuildEvents(Env):
     """build_event_videos with build_video stubbed: spy on the frames it is given."""

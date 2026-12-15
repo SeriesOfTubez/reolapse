@@ -7,6 +7,7 @@ import re
 
 import control
 from common import (BUILD_HISTORY_DAYS, BUILD_LOCK_WAIT_MINUTES, DAILY_MAX_MISMATCHED,
+                    DEFAULT_EVENT_MIN_SECONDS,
                     DAILY_RETRY_ATTEMPTS, DAILY_RETRY_PER_NIGHT, SPRITE_DETAILS, VIDEO_ENCODERS,
                     WEBAPP_SETTINGS, YEARLY_MISMATCH_MODES, build_history_days_valid,
                     build_lock_wait_minutes_valid, daily_max_mismatched_valid,
@@ -237,8 +238,15 @@ def validate_config(cfg):
 
     # RL-57: optional ceiling on a weather-event clip. 0 = off; anything else
     # must leave room for the floor, or the cap would be silently raised.
+    # The floor is min_seconds, or its default when neither it nor the legacy
+    # min_frames is set; a legacy min_frames alone is in frames, so skip then.
     min_s = evcfg.get("min_seconds")
-    floor = min_s if isinstance(min_s, (int, float)) and not isinstance(min_s, bool) else None
+    if isinstance(min_s, (int, float)) and not isinstance(min_s, bool):
+        floor = min_s
+    elif min_s is None and evcfg.get("min_frames") is None:
+        floor = DEFAULT_EVENT_MIN_SECONDS
+    else:
+        floor = None
 
     def check_max(label, val):
         if isinstance(val, bool) or not isinstance(val, (int, float)):
