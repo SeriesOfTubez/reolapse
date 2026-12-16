@@ -6,6 +6,8 @@ to follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
 ### Upgrade notes
 - The config moved to `config/config.yaml`, so the Config page can keep saving when the file is replaced on disk, without the web service getting write access to anything else. systemd moves it for you. On Docker, move the file yourself and change the mount to `./config:/app/config:ro`. See [Upgrading](https://github.com/SeriesOfTubez/reolapse/wiki/Installation#upgrading).
 - GPU encoding is on by default when an Intel GPU works (`daily_video.encoder`). On Docker the scheduler only gets the GPU with `docker-compose.hwaccel.yml`. See [Hardware encoding](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#hardware-encoding-vaapi).
@@ -665,7 +667,9 @@ Initial public release.
 - Running version reported in the web UI header, the API, service logs, and the
   Docker image.
 
-[Unreleased]: https://github.com/SeriesOfTubez/reolapse/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/SeriesOfTubez/reolapse/compare/v0.8.0...HEAD
+[0.8.0]: https://github.com/SeriesOfTubez/reolapse/compare/v0.7.0...v0.8.0
+[0.7.0]: https://github.com/SeriesOfTubez/reolapse/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/SeriesOfTubez/reolapse/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/SeriesOfTubez/reolapse/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/SeriesOfTubez/reolapse/compare/v0.4.1...v0.5.0
