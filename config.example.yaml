@@ -1,5 +1,5 @@
-# Copy this file to config.yaml and edit it for your setup.
-# config.yaml is gitignored. Secrets belong in .env, not here — reference them
+# Copy this file to config/config.yaml and edit it for your setup.
+# config/ is gitignored. Secrets belong in .env, not here — reference them
 # as ${VAR} (see the password fields below and .env.example).
 
 # ---------------------------------------------------------------------------
@@ -107,6 +107,9 @@ capture:
   start_time: ""              # e.g. "05:30" to skip night frames; empty = all day
   end_time: ""                # e.g. "21:30". Ignored if daylight_window.enabled
   timeout_seconds: 15
+  resolution_check: true      # ask each camera for its main-stream size (GetEnc) and
+                              # keep a snapshot of another size in <day>/offsize/
+                              # (never built into a video). false = no check.
   daylight_window:            # capture only around actual daylight, computed
                               # daily from sunrise/sunset instead of a fixed
                               # clock window — see the README section on IR
@@ -128,7 +131,7 @@ capture:
                               # events.zip/latitude/longitude below.
 
 storage:
-  root: ./data                # relative paths resolve next to config.yaml
+  root: ./data                # relative paths resolve against the install dir (/opt/reolapse, /app in Docker)
   keep_snapshots_days: 4      # prune a day's frames this many days after its
                               # daily video is built; 0 = keep frames forever
   stale_build_cleanup_hours: 24  # a build killed mid-run (reboot, OOM, full disk)
@@ -178,6 +181,13 @@ daily_video:
   #                           # A day older than retention_days is not rebuilt:
   #                           # its yearly frames are archived and its snapshots
   #                           # may then be pruned.
+  max_mismatched_frames: 360  # frames of another size than the day's usual one:
+                              # at most this many are skipped, more are resized
+                              # to the usual size. 0 = always resize.
+  encoder: auto               # auto = the GPU (VAAPI, Intel) when it works, else
+                              # libx264; software = libx264 always. Also applies
+                              # to yearly and event videos.
+  vaapi_device: /dev/dri/renderD128  # the render node `auto` tries
   include_events: false       # weave storm/snow BURST frames into the daily
                               # video. While a burst tag is active, capture drops
                               # to events.burst_interval_seconds, so those minutes
@@ -199,6 +209,8 @@ yearly:
                               # video is rendered from (archive more than you render)
   video_frames_per_day: 10    # 10/day x 365 @ 30 fps ~= a 2-minute year
   video_window: "08:00-16:30" # render only daylight hours; "" = whole day
+  mismatched_resolution: resize  # archived frames of another size than the year's
+                              # usual one: resize them to it, or drop them.
   fps: 30
   crf: 20
   preset: medium               # see daily_video.preset above
@@ -305,6 +317,23 @@ events:
                               # a dull timelapse; this is roughly "you can see
                               # it settling".
 
+# On-demand events (Home's "On-demand event" panel, or the MQTT command
+# channel) and camera pause. An on-demand event captures at
+# events.burst_interval_seconds for a chosen number of minutes, with the tag you
+# pick (manual, or storm/wind/snow when it is in events_video.tags). A camera
+# can be in only one event at a time. "All cameras" skips cameras with
+# events_enabled: false; a camera named in the event takes part anyway unless
+# manual_event_overrides_opt_out is false.
+# control:
+#   manual_event_default_minutes: 30
+#   manual_event_max_minutes: 240    # hard cap on one event (1-1440)
+#   manual_event_max_active: 5       # events running at once
+#   manual_event_clip: true          # build a "manual" event clip; false leaves the
+#                                    # frames in the daily video instead
+#   manual_event_overrides_opt_out: true   # a camera named in an event takes part even
+#                                    # with events_enabled: false (not "all cameras")
+#   pause_max_hours: 24              # a pause resumes by itself after this; 0 = never
+
 events_video:
   tags: [storm, wind, snow]   # render a clip per active span of these tags
   min_seconds: 5               # every tagged span gets a clip, even a brief
@@ -316,6 +345,22 @@ events_video:
                               # this is absent, so an existing config.yaml
                               # keeps behaving exactly as it did; the Config
                               # page migrates min_frames -> min_seconds for you.
+  max_seconds: 0               # 0 = off (default). When set, a longer event's clip
+                              # uses evenly spaced frames from the whole event so
+                              # it fits, e.g. an all-day snow event at a 10 s burst
+                              # interval (~8,500 frames) becomes a 60 s clip of
+                              # ~1,800 frames: the whole day, played about 5x
+                              # faster, about a fifth of the size. Frames the clip
+                              # skips are deleted with the snapshots after
+                              # storage.keep_snapshots_days. Clips already built are
+                              # never changed; this applies only when a clip is
+                              # built (the nightly build, or a Rebuild of a day
+                              # whose frames are still on disk). On-demand events
+                              # are not capped here (they have
+                              # manual_event_max_minutes). Use 0 or at least
+                              # min_seconds.
+  # max_seconds_by_tag:       # per-tag override; 0 = off for that tag
+  #   snow: 60
   gap_minutes: 20              # two spans of the same tag closer together
                               # than this render as one clip instead of two.
                               # Also decides which frames the daily video
@@ -355,6 +400,9 @@ webapp:
   # attention_gap_minutes: 30       # a capture gap this long (minutes) is flagged, 5-1440
   # attention_disk_pct: 90          # the storage banner appears at this % disk used, 50-99
   # attention_disk_warn_pct: 80     # the storage tile turns to a warning at this % (below attention_disk_pct), 50-99
+  # attention_disk_full_mb: 500     # free space at or below this many MB counts as full: cameras that can't save read "Can't save", not "Offline", 50-50000
+  # attention_heavy_day_pct: 100    # warn when free space is below this % of the heaviest recent day's growth; 0 turns it off, 0-500
+  # whats_new_days: 14          # after an upgrade, the header shows a What's new banner for this many days, 0-365 (0 = never; applies live)
   # autoplay: false             # reserved: the Videos gallery does not autoplay and has no Config checkbox for this
   # Optional passcode gate for the Config page (video browsing stays open).
   # Don't set this by hand — use the "Config page access" section on the
@@ -394,4 +442,10 @@ webapp:
 #                               # http://192.168.1.20:8080 — enables the
 #                               # latest-frame images and video links
 #   publish_interval_seconds: 30  # minimum 10; values below are clamped
+#   # Command channel (off by default). When true, anything that can publish to
+#   # your broker on reolapse/<node_id>/cmd/... can start a recording, pause a
+#   # camera or start today's build. Protect those topics with broker logins and
+#   # ACLs (see the wiki's Security page) before turning this on.
+#   commands_enabled: false
+#   command_rate_per_minute: 20   # messages handled per minute; the rest are dropped
 #   # client_id: reolapse-reolapse  # optional; defaults to reolapse-<node_id>

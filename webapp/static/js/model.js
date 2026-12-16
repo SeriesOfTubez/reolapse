@@ -270,6 +270,18 @@
     return n > 0 ? `${n} unsaved ${n === 1 ? "change" : "changes"}` : "";
   }
 
+  // DOM replaceChildren() stringifies null/undefined/false into a "null" text
+  // node, so anything built with a conditional goes through here first.
+  function compactChildren(list) {
+    return (list || []).filter(Boolean);
+  }
+
+  // Whether Save is off (RL-54). `dirty` is the unsaved-change
+  // count, `writeProblem` the server's config_write_problem text (or null).
+  function saveDisabled(dirty, saving, writeProblem) {
+    return !!writeProblem || !dirty || !!saving;
+  }
+
   // ---- Slider presets ------------------------------------------------------
   // The slider's position is derived by matching the config's raw numbers
   // against a preset table; nothing about the choice itself is stored.
@@ -451,43 +463,58 @@
     "storage.keep_snapshots_days",   // pruned by capture (capture.py:350)
     "mqtt.enabled", "mqtt.host", "mqtt.port", "mqtt.username", "mqtt.password", "mqtt.tls",
     "mqtt.tls_ca", "mqtt.node_id", "mqtt.discovery_prefix", "mqtt.base_url",
-    "mqtt.publish_interval_seconds",
+    "mqtt.publish_interval_seconds", "mqtt.commands_enabled", "mqtt.command_rate_per_minute",
   ], {by: ["capture"]});
+  // Manual events and pause (RL-42): the web app clamps requests, capture and the
+  // MQTT handler read the same limits.
+  tag("now", ["control.manual_event_default_minutes", "control.manual_event_max_minutes",
+              "control.manual_event_max_active", "control.pause_max_hours",
+              "control.manual_event_overrides_opt_out"],
+      {by: ["capture", "web"]});
+  // The snapshot resolution check (RL-46) runs in capture and is re-read on every reload.
+  tag("now", ["capture.resolution_check"], {by: ["capture"]});
   // The Forecast tab (web) and the MQTT "next forecast" sensor (capture) both read these.
   tag("now", ["events.forecast_days", "events.forecast_snow_cm_min"], {by: ["capture", "web"]});
   tag("now", ["webapp.accent_color", "webapp.autoplay", "webapp.session_hours", "webapp.login_max_failures",
               "webapp.login_window_seconds", "webapp.attention_offline_intervals",
               "webapp.attention_gap_minutes", "webapp.attention_disk_pct",
-              "webapp.attention_disk_warn_pct"], {by: ["web"]});
+              "webapp.attention_disk_warn_pct", "webapp.attention_disk_full_mb",
+              "webapp.attention_heavy_day_pct", "webapp.whats_new_days"], {by: ["web"]});
   const BUILD_CONSUMERS = {
-    "daily_video.fps": "build_timelapse.py:1157", "daily_video.crf": "build_timelapse.py:1157",
-    "daily_video.deflicker_size": "build_timelapse.py:1158",
-    "daily_video.max_height": "build_timelapse.py:1159",
-    "daily_video.max_bitrate_mbps": "build_timelapse.py:904",
-    "daily_video.preset": "build_timelapse.py:1161",
-    "daily_video.include_events": "common.py:387",
-    "daily_video.retention_days": "build_timelapse.py:1192",
-    "cameras.*.include_events_in_daily": "common.py:385",
-    "yearly.fps": "build_timelapse.py:1555", "yearly.crf": "build_timelapse.py:1555",
-    "yearly.deflicker_size": "build_timelapse.py:1556", "yearly.preset": "build_timelapse.py:1559",
-    "yearly.min_days_before_render": "build_timelapse.py:1534",
-    "yearly.archive_frames_per_day": "build_timelapse.py:946",
-    "yearly.video_frames_per_day": "build_timelapse.py:984",
-    "yearly.video_window": "build_timelapse.py:983",
-    "yearly.retention_years": "build_timelapse.py:1217",
-    "events_video.tags": "build_timelapse.py:1433",
-    "events_video.min_seconds": "common.py:411",
-    "events_video.gap_minutes": "common.py:442",
-    "events_video.fps": "build_timelapse.py:1465", "events_video.crf": "build_timelapse.py:1465",
-    "events_video.deflicker_size": "build_timelapse.py:1446",
-    "events_video.preset": "build_timelapse.py:1472",
-    "events_video.retention_days": "build_timelapse.py:1240",
-    "storage.stale_build_cleanup_hours": "build_timelapse.py:276",
-    "storage.build_lock_wait_minutes": "build_timelapse.py:1642",
-    "storage.sprite_detail": "build_timelapse.py:1165",
-    "storage.build_history_days": "common.py:862",
-    "daily_video.retry_attempts": "build_timelapse.py:639",
-    "daily_video.retry_per_night": "build_timelapse.py:685",
+    "daily_video.fps": "build_timelapse.py:1600", "daily_video.crf": "build_timelapse.py:1600",
+    "daily_video.deflicker_size": "build_timelapse.py:1601",
+    "daily_video.max_height": "build_timelapse.py:1602",
+    "daily_video.max_bitrate_mbps": "build_timelapse.py:1240",
+    "daily_video.preset": "build_timelapse.py:1604",
+    "daily_video.include_events": "common.py:487",
+    "control.manual_event_clip": "build_timelapse.py:1993",
+    "daily_video.retention_days": "build_timelapse.py:1638",
+    "cameras.*.include_events_in_daily": "common.py:485",
+    "yearly.fps": "build_timelapse.py:2179", "yearly.crf": "build_timelapse.py:2179",
+    "yearly.deflicker_size": "build_timelapse.py:2180", "yearly.preset": "build_timelapse.py:2183",
+    "yearly.min_days_before_render": "build_timelapse.py:2157",
+    "yearly.archive_frames_per_day": "build_timelapse.py:1371",
+    "yearly.video_frames_per_day": "build_timelapse.py:1409",
+    "yearly.video_window": "build_timelapse.py:1408",
+    "yearly.retention_years": "build_timelapse.py:1663",
+    "events_video.tags": "build_timelapse.py:1993",
+    "events_video.min_seconds": "common.py:511",
+    "events_video.max_seconds": "common.py:540",
+    "events_video.gap_minutes": "common.py:572",
+    "events_video.fps": "build_timelapse.py:2062", "events_video.crf": "build_timelapse.py:2062",
+    "events_video.deflicker_size": "build_timelapse.py:2016",
+    "events_video.preset": "build_timelapse.py:2069",
+    "events_video.retention_days": "build_timelapse.py:1686",
+    "storage.stale_build_cleanup_hours": "build_timelapse.py:288",
+    "storage.build_lock_wait_minutes": "build_timelapse.py:2277",
+    "storage.sprite_detail": "build_timelapse.py:1608",
+    "storage.build_history_days": "common.py:1556",
+    "daily_video.retry_attempts": "build_timelapse.py:651",
+    "daily_video.retry_per_night": "build_timelapse.py:697",
+    "daily_video.max_mismatched_frames": "build_timelapse.py:1314",
+    "yearly.mismatched_resolution": "build_timelapse.py:2145",
+    "daily_video.encoder": "build_timelapse.py:1026",
+    "daily_video.vaapi_device": "build_timelapse.py:1029",
   };
   Object.keys(BUILD_CONSUMERS).forEach(path => {
     APPLIES[path] = {when: "build", consumer: BUILD_CONSUMERS[path]};
@@ -694,12 +721,18 @@
   // in the `attention` object of /api/availability. ATTENTION holds the defaults
   // (the same as common.WEBAPP_SETTINGS); ATTENTION_LIMITS the [min, max] each
   // accepts. diskWarnPct is where the storage tile turns to a warning.
-  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80};
+  // diskFullMb is the free space (MB) at or below which the disk counts as full;
+  // heavyDayPct the % of the heaviest recent day's growth the free space must
+  // cover (0 turns the heavy-day warning off) (RL-56).
+  const ATTENTION = {offlineIntervals: 3, gapMinutes: 30, diskPct: 90, diskWarnPct: 80,
+                     diskFullMb: 500, heavyDayPct: 100};
   const ATTENTION_LIMITS = {offlineIntervals: [1, 100], gapMinutes: [5, 1440],
-                            diskPct: [51, 99], diskWarnPct: [50, 98]};
+                            diskPct: [51, 99], diskWarnPct: [50, 98],
+                            diskFullMb: [50, 50000], heavyDayPct: [0, 500]};
   // The payload's key for each (snake_case, as the server writes them).
   const ATTENTION_KEYS = {offlineIntervals: "offline_intervals", gapMinutes: "gap_minutes",
-                          diskPct: "disk_pct", diskWarnPct: "disk_warn_pct"};
+                          diskPct: "disk_pct", diskWarnPct: "disk_warn_pct",
+                          diskFullMb: "disk_full_mb", heavyDayPct: "heavy_day_pct"};
 
   // The thresholds to use, from the payload's `attention` object. The page never
   // trusts the payload blindly: a value that is missing, not a finite number or
@@ -729,15 +762,26 @@
   //   offline  no frame for more than N intervals (attention.offline_intervals, 3 by
   //            default) while it should be capturing
   //   idle     outside its capture window (a daylight camera at night is not offline)
+  //   cant_save  the same silence, but capture says it could not write the frame
+  //            (latest.save_error, from capture's status file) or the disk is full
+  //            (`disk.full`, see diskFull): the camera is fine, the disk is not (RL-56)
   //   none     no frame on disk at all
   //   gap      capturing, but today had a gap worth a badge
   //   online   otherwise
-  function cameraState(latest, today, attention) {
+  // `disk` is optional ({full: boolean}); omitted it behaves as before.
+  function cameraState(latest, today, attention, disk) {
     const l = latest || {};
     const t = attentionSettings(attention);
     if (l.age_seconds == null) return l.in_window === false ? "idle" : "none";
     const interval = Number(l.interval_seconds) > 0 ? Number(l.interval_seconds) : 60;
-    if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) return "offline";
+    if (l.in_window !== false && l.age_seconds > t.offlineIntervals * interval) {
+      // Capture's own word wins: a local write failure (it carries a `problem`)
+      // is a save error, while a camera capture saw time out or refuse is offline
+      // whatever the disk is doing. Only without a status entry does a full
+      // disk stand in for it.
+      if (l.save_error) return l.save_error.problem ? "cant_save" : "offline";
+      return disk && disk.full ? "cant_save" : "offline";
+    }
     if (l.in_window === false) return "idle";
     const longest = Number((today || {}).longest_gap_seconds) || 0;
     if (longest >= Math.max(GAP_BADGE_SECONDS, 3 * interval)) return "gap";
@@ -745,10 +789,41 @@
   }
 
   const CAMERA_STATE_LABELS = {online: "Online", idle: "Idle", gap: "Gap today",
-                               offline: "Offline", none: "No frames"};
+                               offline: "Offline", cant_save: "Can't save", none: "No frames"};
   // The badge colour for each state: neutral, success, warning or danger only.
   const CAMERA_STATE_TONES = {online: "success", idle: "neutral", gap: "warning",
-                              offline: "danger", none: "neutral"};
+                              offline: "danger", cant_save: "danger", none: "neutral"};
+
+  // True when the disk is full: free space at or below attention.disk_full_mb,
+  // or 100% used. `system` is /api/storage's `system` (live free space).
+  function diskFull(system, attention) {
+    const sys = system || {};
+    const free = Number(sys.disk_free_gb), used = Number(sys.disk_used_pct);
+    if (sys.disk_free_gb == null && sys.disk_used_pct == null) return false;
+    const mb = attentionSettings(attention).diskFullMb;
+    return (Number.isFinite(free) && free * 1024 <= mb) || (Number.isFinite(used) && used >= 100);
+  }
+
+  const SAVE_PROBLEM_TEXT = {read_only: "read-only file system", permission: "permission denied",
+                             write_failed: "a write error"};
+
+  // "A heavy day here adds about 32 GB (Dec 13) and only 22 GB is free." when the
+  // free space is under attention.heavy_day_pct of the heaviest recent day's
+  // growth (system.heavy_day, from the storage stats); null otherwise, or when
+  // the check is off (0) or the data is missing.
+  function heavyDayWarning(system, attention) {
+    const sys = system || {};
+    const pct = attentionSettings(attention).heavyDayPct;
+    const hd = sys.heavy_day;
+    if (!pct || !hd) return null;
+    const gb = Number(hd.gb), free = Number(sys.disk_free_gb);
+    if (!(Number.isFinite(gb) && gb > 0 && Number.isFinite(free))) return null;
+    if (free >= gb * pct / 100) return null;
+    const fmt = n => n >= 10 ? String(Math.round(n)) : String(Math.round(n * 10) / 10);
+    const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(String(hd.date || ""));
+    const when = m && MONTH_NAMES[Number(m[1]) - 1] ? ` (${MONTH_NAMES[Number(m[1]) - 1]} ${Number(m[2])})` : "";
+    return {gb, free, text: `A heavy day here adds about ${fmt(gb)} GB${when} and only ${fmt(free)} GB is free.`};
+  }
 
   // Day-bar level for the 14-day strip: the same cut-offs as Capture health.
   function dayLevel(pct) {
@@ -802,17 +877,37 @@
     const items = [];
     const t = attentionSettings((input || {}).attention);
     const cams = (input && input.cameras) || [];
+    const sys = (((input || {}).storage || {}).system || {});
+    const full = diskFull(sys, (input || {}).attention);
+    const stateOf = c => cameraState(c.latest, c.today, (input || {}).attention, {full});
+    // Cameras that cannot save because of the DISK collapse into one item: the
+    // cameras are fine, and N "has sent no frame" lines point at the wrong place.
+    let diskCams = 0;
     cams.forEach(c => {
-      if (cameraState(c.latest, c.today, (input || {}).attention) === "offline") {
+      const state = stateOf(c);
+      if (state === "offline") {
         const l = c.latest || {};
         items.push({key: `offline:${c.name}`, rank: 0, severity: "danger", action: "cameras",
                     text: `${c.name} has sent no frame for ${ageLabel(l.age_seconds).replace(" ago", "")}`});
+      } else if (state === "cant_save") {
+        const problem = ((c.latest || {}).save_error || {}).problem;
+        if (!problem || problem === "disk_full") { diskCams += 1; return; }
+        items.push({key: `cant_save:${c.name}`, rank: 0, severity: "danger", action: "cameras",
+                    text: `${c.name} can't save frames: ${SAVE_PROBLEM_TEXT[problem] || SAVE_PROBLEM_TEXT.write_failed}`});
       }
     });
-    const used = Number((((input || {}).storage || {}).system || {}).disk_used_pct);
-    if (Number.isFinite(used) && used >= t.diskPct) {
+    if (diskCams) {
+      items.push({key: "disk", rank: 0, severity: "danger", action: "storage",
+                  text: `The disk is full: frames can't be saved (${diskCams} ${diskCams === 1 ? "camera" : "cameras"})`});
+    }
+    const used = Number(sys.disk_used_pct);
+    if (!diskCams && Number.isFinite(used) && used >= t.diskPct) {
       items.push({key: "disk", rank: 1, severity: "danger", action: "storage",
                   text: `The disk is ${used}% full`});
+    }
+    const heavy = heavyDayWarning(sys, (input || {}).attention);
+    if (heavy) {
+      items.push({key: "heavy-day", rank: 1, severity: "warning", action: "storage", text: heavy.text});
     }
     const last = (((input || {}).buildStatus) || {}).last;
     const running = (((input || {}).buildStatus) || {}).state === "running";
@@ -823,7 +918,8 @@
     }
     cams.forEach(c => {
       const longest = Number((c.today || {}).longest_gap_seconds) || 0;
-      if (cameraState(c.latest, c.today, (input || {}).attention) !== "offline" && longest >= t.gapMinutes * 60) {
+      const state = stateOf(c);
+      if (state !== "offline" && state !== "cant_save" && longest >= t.gapMinutes * 60) {
         items.push({key: `gap:${c.name}`, rank: 3, severity: "warning", action: "cameras",
                     text: `${c.name} had a ${Math.round(longest / 60)} min gap today`});
       }
@@ -839,23 +935,34 @@
     const tiles = [];
 
     if (cams) {
-      const states = cams.map(c => cameraState(c.latest, c.today, d.attention));
-      const online = states.filter(s => s !== "offline" && s !== "none").length;
+      const full = diskFull(((d.storage || {}).system), d.attention);
+      const states = cams.map(c => cameraState(c.latest, c.today, d.attention, {full}));
+      const online = states.filter(s => s !== "offline" && s !== "none" && s !== "cant_save").length;
       const ages = cams.map(c => (c.latest || {}).age_seconds).filter(a => a != null);
+      // A camera that cannot save because of the disk: say so, not "Last frame ...".
+      const diskBlocked = states.some((s, i) => s === "cant_save" && (
+        !((cams[i].latest || {}).save_error || {}).problem
+        || cams[i].latest.save_error.problem === "disk_full"));
       tiles.push({key: "cameras", label: "Cameras online", value: `${online} of ${cams.length}`,
-        sub: ages.length ? `Last frame ${ageLabel(Math.min(...ages))}` : "No frames yet",
+        sub: diskBlocked ? "Frames can't be saved: disk full"
+             : ages.length ? `Last frame ${ageLabel(Math.min(...ages))}` : "No frames yet",
         pct: cams.length ? 100 * online / cams.length : null,
         tone: !cams.length ? "neutral" : online === cams.length ? "success"
               : online === 0 ? "danger" : "warning"});
       let got = 0, want = 0;
       cams.forEach(c => {
         const t = c.today || {};
-        // Burst frames can push captured past expected: count at most what was due.
-        if (t.captured != null && t.expected > 0) { got += Math.min(t.captured, t.expected); want += t.expected; }
+        // Scheduled slots covered, not frame files: a burst morning must not
+        // cover for an afternoon of nothing (on_schedule, RL-56). Older answers
+        // without it fall back to the frames due, capped at what was due.
+        if (t.captured != null && t.expected > 0) {
+          got += t.on_schedule != null ? Math.min(t.on_schedule, t.expected) : Math.min(t.captured, t.expected);
+          want += t.expected;
+        }
       });
       const pct = want ? Math.min(100, Math.round(1000 * got / want) / 10) : null;
       tiles.push({key: "captured", label: "Captured today", value: pct == null ? "\u2014" : `${pct}%`,
-        sub: want ? `${got.toLocaleString("en-US")} of ${want.toLocaleString("en-US")} frames` : "Nothing scheduled yet",
+        sub: want ? `${got.toLocaleString("en-US")} of ${want.toLocaleString("en-US")} scheduled frames` : "Nothing scheduled yet",
         pct, tone: pct == null ? "neutral" : pct >= 98 ? "success" : pct >= 80 ? "warning" : "danger"});
     } else {
       tiles.push({key: "cameras", label: "Cameras online", value: null});
@@ -868,7 +975,8 @@
       tiles.push(Number.isFinite(used)
         ? {key: "disk", label: "Disk", value: `${used}%`,
            sub: `${sys.disk_free_gb} GB free of ${sys.disk_total_gb} GB`, pct: used,
-           tone: used >= th.diskPct ? "danger" : used >= th.diskWarnPct ? "warning" : "success"}
+           tone: used >= th.diskPct || diskFull(sys, d.attention) ? "danger"
+                 : used >= th.diskWarnPct ? "warning" : "success"}
         : {key: "disk", label: "Disk", value: "\u2014", sub: "No storage stats yet", pct: null, tone: "neutral"});
     } else {
       tiles.push({key: "disk", label: "Disk", value: null});
@@ -922,6 +1030,8 @@
   // still visible; a night with no recorded duration has no bar. Status comes from
   // ok: true -> "ok", false -> "failed", anything else -> "unknown" (no history line).
   const NIGHT_ROWS = 7;
+  const NIGHT_ENCODERS = {h264_vaapi: "encoded on the GPU", libx264: "encoded in software",
+                          mixed: "encoded on the GPU and in software"};
   function nightRows(nights, limit) {
     const n = limit || NIGHT_ROWS;
     const shown = (Array.isArray(nights) ? nights : [])
@@ -942,6 +1052,8 @@
         status,
         statusLabel: status === "ok" ? "OK" : status === "failed" ? "Failed" : "—",
         reason: status === "failed" ? String(x.reason || "") : "",
+        // Which encoder made the night's videos (RL-45); empty for nights from before it was recorded.
+        encoderLabel: Object.prototype.hasOwnProperty.call(NIGHT_ENCODERS, x.encoder) ? NIGHT_ENCODERS[x.encoder] : "",
         retries: (Array.isArray(x.retries) ? x.retries : []).filter(r => r && typeof r.label === "string")
           .map(r => ({label: r.label, ok: r.ok === true,
                       text: `retried ${shortDate(r.label)} ${r.ok === true ? "✓" : "✗"}`})),
@@ -1215,7 +1327,12 @@
     return `${day}, ${+m[3]} ${FULL_MONTH_NAMES[+m[2] - 1]} ${m[1]}`;
   }
 
+  // Tags whose label is not just the tag with its first letter capitalised.
+  // `manual` is an on-demand event (RL-50); the tag itself stays `manual`.
+  const TAG_TITLES = {manual: "On-demand"};
+
   function tagTitle(tag) {
+    if (Object.prototype.hasOwnProperty.call(TAG_TITLES, tag)) return TAG_TITLES[tag];
     const name = String(tag || "").replace(/-/g, " ");
     return name.charAt(0).toUpperCase() + name.slice(1);
   }
@@ -1397,10 +1514,130 @@
     return parts.join(" · ");
   }
 
+  // ---- Manual events and pause (RL-42) -------------------------------------
+  // Epoch seconds from /api/control, shown on the viewer's clock as HH:MM.
+  const MANUAL_DURATIONS = [5, 15, 30, 60, 120];
+
+  function clockLabel(epochSeconds) {
+    const d = new Date(epochSeconds * 1000);
+    return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  }
+
+  // The duration buttons: the fixed set, hidden above the configured maximum.
+  function manualDurations(maxMinutes) {
+    const max = Number.isInteger(maxMinutes) && maxMinutes > 0 ? maxMinutes : 240;
+    return MANUAL_DURATIONS.filter(m => m <= max);
+  }
+
+  function minutesLeft(event, nowSeconds) {
+    return Math.max(0, Math.ceil((event.expires - nowSeconds) / 60));
+  }
+
+  // "On-demand · until 14:35", for the Home panel and Capture health.
+  function manualLine(events) {
+    if (!events || !events.length) return null;
+    const until = Math.max.apply(null, events.map(e => e.expires));
+    return "On-demand \u00b7 until " + clockLabel(until);
+  }
+
+  // What one event says about itself: starting / waiting for capture / active.
+  function manualEventState(event) {
+    if (event.state === "waiting") return "waiting for capture";
+    if (event.state === "starting" || event.applied == null) return "starting\u2026";
+    return "running";
+  }
+
+  // The Tag dropdown's options, built from what the server allows (GET
+  // /api/control event_tags), never from a list of our own. `manual` is first.
+  function eventTagOptions(tags) {
+    const list = Array.isArray(tags) && tags.length ? tags : ["manual"];
+    return list.map(t => ({value: t, label: tagTitle(t)}));
+  }
+
+  // What the Home panel says after a start: the length clamp, and any camera left
+  // out (opted out of events, or already in an event).
+  function eventStartedMessage(data, maxMinutes) {
+    let text = data && data.clamped
+      ? `Event started (shortened to the ${maxMinutes}-minute limit).` : "Event started.";
+    const skipped = (data && data.skipped) || [];
+    const busy = Object.keys((data && data.busy) || {});
+    if (skipped.length) text += ` Left out (events off): ${skipped.join(", ")}.`;
+    if (busy.length) text += ` Left out (already in an event): ${busy.join(", ")}.`;
+    return text;
+  }
+
+  function manualEventCameras(event) {
+    return event.cameras == null ? "all cameras" : event.cameras.join(", ");
+  }
+
+  // "Paused \u00b7 resumes 18:00" (or just "Paused" when it has no end).
+  function pauseLabel(pause) {
+    if (!pause) return null;
+    return pause.until ? "Paused \u00b7 resumes " + clockLabel(pause.until) : "Paused";
+  }
+
+  // The minutes field: a whole number from 1 to the maximum, else null.
+  function parseManualMinutes(text, maxMinutes) {
+    if (!/^\d{1,4}$/.test(String(text).trim())) return null;
+    const n = parseInt(text, 10);
+    return n >= 1 && n <= maxMinutes ? n : null;
+  }
+
+  // ---- "What's new" banner (RL-59) -------------------------------------------
+  // The pure parts. The DOM is built in app.js with textContent only.
+  const WHATS_NEW_SEEN_KEY = "reolapse.whatsNewSeen";
+
+  // Show only when the server says so and this browser has not dismissed THIS version.
+  function shouldShowWhatsNew(data, seen) {
+    return !!data && data.show === true && typeof data.version === "string"
+      && data.version !== "" && seen !== data.version
+      && Array.isArray(data.sections) && data.sections.length > 0;
+  }
+
+  function whatsNewHeadline(data) {
+    return `Updated to ${data.version}` + (data.previous ? ` from ${data.previous}` : "")
+      + " — see what's new";
+  }
+
+  // Only links into this project's own GitHub pages (the wiki, issues, releases)
+  // become clickable; any other target is shown as its label, as plain text.
+  const WHATS_NEW_LINK_PREFIX = "https://github.com/SeriesOfTubez/reolapse/";
+  function safeChangelogHref(href) {
+    const h = String(href == null ? "" : href);
+    return h.startsWith(WHATS_NEW_LINK_PREFIX) && !/[\s"'<>\\]/.test(h) ? h : null;
+  }
+
+  // Split a changelog line into text / strong / code / link runs: **bold**,
+  // `code` and [label](url). Returns plain strings in parts, never markup, so the
+  // caller can only put them in with textContent (and a link's href, which
+  // safeChangelogHref has already limited to this project's GitHub). An
+  // unmatched marker stays literal text.
+  function inlineParts(text) {
+    const parts = [];
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
+    const src = String(text == null ? "" : text);
+    let last = 0, m;
+    while ((m = re.exec(src)) !== null) {
+      if (m.index > last) parts.push({kind: "text", text: src.slice(last, m.index)});
+      if (m[1] !== undefined) parts.push({kind: "strong", text: m[1]});
+      else if (m[2] !== undefined) parts.push({kind: "code", text: m[2]});
+      else {
+        const href = safeChangelogHref(m[4]);
+        parts.push(href ? {kind: "link", text: m[3], href} : {kind: "text", text: m[3]});
+      }
+      last = re.lastIndex;
+    }
+    if (last < src.length) parts.push({kind: "text", text: src.slice(last)});
+    return parts;
+  }
+
   return {
+    MANUAL_DURATIONS, clockLabel, manualDurations, minutesLeft, manualLine, manualEventState,
+    manualEventCameras, pauseLabel, parseManualMinutes, eventTagOptions, eventStartedMessage,
     cfgGet, cfgSet, cfgDelete,
     ACCENT_HEX, LEGACY_ACCENTS, DEFAULT_ACCENT, resolveAccent,
     migrateConfig, snapshotConfig, changedPaths, isDirty, dirtyCount, dirtyLabel,
+    compactChildren, saveDisabled,
     DOCS_BASE, CONFIG_SECTIONS, DEFAULT_SECTION, isSectionId, sectionFromHash, hashForSection, docsUrl,
     knownRule, ruleVisible, splitHint,
     STORM_SENSITIVITY_PRESETS, WIND_SENSITIVITY_PRESETS, SNOW_SENSITIVITY_PRESETS,
@@ -1412,7 +1649,7 @@
     sectionTagPlan, NOW_TAG, SECTION_TAG_MIN_FIELDS,
     TOAST_MS, toastPlan, NAV_ITEMS, VIDEO_VIEWS, isVideoView, shouldAutoplay,
     ATTENTION, ATTENTION_LIMITS, attentionSettings, GAP_BADGE_SECONDS, HOME_POLL_MS, CAMERA_STATE_LABELS, CAMERA_STATE_TONES,
-    cameraState, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
+    cameraState, diskFull, heavyDayWarning, dayLevel, ageLabel, lengthLabel, parseWhen, builtLabel,
     attentionItems, homeTiles, buildRows, nightRows, nightDuration, NIGHT_ROWS, noteworthyDays, nextBuildLabel, storageSegments,
     chanceLabel, collapseQuietDays, shortDate, quietRunLabel, isWeatherOffWarning, storageTone,
     formatEventLabel,
@@ -1423,5 +1660,6 @@
     showingLabel, pageList, whenOptions, monthLabel, cardDate, longDate, tagTitle, cardTagLine, monthSections,
     yearDays, spriteFrame, spritePosition, validFrames, frameIndexAt, clockText, clockAt,
     eventBars, nearbyVideos, stepPlan, playerMeta,
+    WHATS_NEW_SEEN_KEY, shouldShowWhatsNew, whatsNewHeadline, inlineParts, safeChangelogHref,
   };
 }));

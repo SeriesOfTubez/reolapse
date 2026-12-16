@@ -128,13 +128,13 @@ test.describe("stat tiles", () => {
     assert.equal(t.cameras.sub, "Last frame 30 s ago");
     assert.equal(t.cameras.tone, "warning");
     assert.equal(t.captured.value, "70.6%");
-    assert.equal(t.captured.sub, "1,270 of 1,800 frames");
+    assert.equal(t.captured.sub, "1,270 of 1,800 scheduled frames");
     assert.equal(t.captured.tone, "danger");
   });
   test("burst frames never push captured past expected in the tile", () => {
     const t = byKey(M.homeTiles({cameras: [
       cam("a", 30, {captured: 5833, expected: 1415}), cam("b", 30, {captured: 1400, expected: 1415})]}));
-    assert.equal(t.captured.sub, "2,815 of 2,830 frames");
+    assert.equal(t.captured.sub, "2,815 of 2,830 scheduled frames");
     assert.equal(t.captured.value, "99.5%");
   });
   test("all online is success, none online is danger", () => {
@@ -295,7 +295,7 @@ test.describe("the page keeps its rules", () => {
     assert.equal(M.HOME_POLL_MS, 60000);
     assert.match(home, /visibilityState === "visible"/);
     assert.match(home, /setInterval\(homeTick, M\.HOME_POLL_MS\)/);
-    assert.match(home, /\["today", "status", "builds"\]\.forEach\(homeFetch\)/);   // the cheap three only
+    assert.match(home, /\["today", "status", "builds", "control", "storage"\]\.forEach\(homeFetch\)/);   // the cheap ones (RL-42 adds control; RL-56 storage, whose disk numbers are live)
   });
   test("thumbnails are cache-busted by the frame name only", () => {
     assert.match(home, /latest\.jpg\?w=480&f=\$\{encodeURIComponent\(frame\)\}/);

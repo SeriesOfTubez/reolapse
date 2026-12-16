@@ -60,6 +60,11 @@ class Env(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"REOLINK_PASSWORD": "x"})
         env.start()
         self.addCleanup(env.stop)
+        # The snapshot resolution check (RL-46) asks each camera for its stream
+        # sizes at start and on reload; these tests have no camera to ask.
+        sizes = mock.patch.object(capture, "load_expected_sizes", return_value={})
+        sizes.start()
+        self.addCleanup(sizes.stop)
         self.write(cfg_dict(self.data))
 
     def write(self, cfg, text=None):
@@ -183,7 +188,7 @@ class Latency(Env):
 
         clock = FakeClock(start, on_sleep)
         with mock.patch.object(capture, "run_once",
-                               side_effect=lambda cfg, cond, win, tz, due:
+                               side_effect=lambda cfg, cond, win, tz, due, sizes=None, status=None:
                                captures.append((clock.now, cfg["capture"]["interval_seconds"]))), \
                 mock.patch.object(capture, "prune_old_snapshots"), \
                 mock.patch.object(capture, "reload_config", spy_reload), \
@@ -241,7 +246,7 @@ class BadConfig(Env):
         self.assertFalse([c for c in warn.call_args_list if "problem" in str(c)])
 
     def test_main_loads_through_load_startup_config(self):
-        self.assertIn("cfg = load_startup_config(args.config)",
+        self.assertIn("cfg = load_startup_config(config_path)",
                       Path(capture.__file__).read_text(encoding="utf-8"))
 
     def test_bad_file_keeps_old_runtime_logs_once_per_signature_and_recovers(self):

@@ -8,7 +8,7 @@ body:
         Thanks for taking the time to report this! Two quick things first:
         - Please skim [existing issues](../issues?q=is%3Aissue) so we don't duplicate.
         - **Never paste secrets.** Redact passwords/tokens and don't paste your `.env`.
-          `config.yaml` should only ever contain `${VAR}` references anyway — and scrub
+          `config/config.yaml` should only ever contain `${VAR}` references anyway — and scrub
           camera IPs/hostnames from logs if you'd rather not share them.
   - type: input
     id: version

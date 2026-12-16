@@ -17,7 +17,7 @@ Worth a private report:
 - **A way to make the app run commands you chose.** The app starts `ffmpeg` and its
   own build script with an argument list, never through a shell, and restarts its
   services only by touching a trigger file that a root-owned systemd path unit acts on
-  (the app has no sudo). A value in `config.yaml` or from
+  (the app has no sudo). A value in `config/config.yaml` or from
   the Config page that reaches those commands as anything but plain data counts.
 - **A way to expose camera, NVR or MQTT credentials**, through the web UI, the
   config API or the logs.

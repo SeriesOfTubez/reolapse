@@ -62,7 +62,15 @@ free disk space:
 - **Headroom** — every tier is bounded and there's room to spare once each
   reaches its ceiling.
 - **Shortage** — the bounded tiers' ceilings alone already exceed your free
-  space, before any unbounded growth is even considered.
+  space, before any unbounded growth is even considered. It also says when
+  the disk actually fills at today's rates ("disk full in ~3 months"): a
+  shortage means the retention settings need more than the disk has, not
+  that it is full now.
+
+The rates are measured from what is on disk. Snapshots use the average size
+of the complete days kept (so storm-burst days count), and event clips are
+spread over how long ReoLapse has been recording (from the oldest yearly
+archive frame, daily video or clip), capped at the events retention.
 
 This recalculates after every nightly build, so it tracks reality as your
 retention settings, camera count, or event frequency change — no manual math
@@ -70,9 +78,10 @@ required.
 
 ### Low-space warnings, and keeping the figures honest
 
-A banner appears when free space drops below **10%**, below **5%**, or is
-effectively gone, and also when the **runway forecast falls under a week**. It
-can be dismissed, and returns if the situation gets worse.
+A banner appears when free space drops below **10%**, below **5%**, or reaches
+the "full" mark (`webapp.attention_disk_full_mb`, 500 MB by default), and also
+when the **runway forecast falls under a week**. It can be dismissed, and
+returns if the situation gets worse.
 
 The thresholds are on free space and runway rather than the used percentage
 alone, because that percentage on its own is a poor alarm. The reference
@@ -80,13 +89,30 @@ deployment broke at a reported **98% full** — which was 2.0 GB free against
 ~1.2 GB/day of growth, about 1.4 days of runway, and read as perfectly calm
 right up until writes started failing.
 
-One thing to know about where these numbers come from: `storage_stats.json` is
-written at the **end of a successful daily build**. A stretch of failed builds
-therefore leaves the Storage tab quoting figures that are days old — exactly
-when accurate free space matters most. The banner says so when its own figures
-are stale, and the Storage tab has a **Refresh now** button that recomputes
-them on demand. Worth pressing after a disk fills up, gets expanded, or a build
-fails.
+**The disk figures are live.** The Disk tile on Home, the header banner, the
+Storage tab and the Home Assistant free-space sensor read the disk when you look.
+Before 0.8.0 they came from `storage_stats.json`, which is only written at the
+end of a build, so a disk that filled up at lunchtime still read "14.8 GB free"
+that evening. The rest of the Storage tab (per-camera sizes, growth rates) still
+comes from the last build, and **Refresh now** recomputes it on demand.
+
+**Heavy days.** The runway forecast uses average daily growth, and a snow or
+storm day can add several times the average: snapshots every 10 seconds, plus
+the event clips. So there is a second check. ReoLapse finds the heaviest of the
+last 14 complete days and warns when free space is less than that day added,
+for example "A heavy day here adds about 32 GB (Dec 13) and only 22 GB is free."
+`webapp.attention_heavy_day_pct` (default 100) sets the margin as a percentage of
+that day; 0 turns the check off.
+
+**When the disk is full.** Capture can't save frames, and Home says so. Each
+affected camera reads **Can't save** instead of Offline, and there is one line,
+"The disk is full: frames can't be saved", rather than one per camera. Capture
+keeps the reason in `capture_status.json`, a small file it creates at a fixed
+size and only ever overwrites, so it can still be updated when there is no free
+space at all. On copy-on-write filesystems (btrfs, zfs) even an overwrite can
+need space, so there it's best effort. A camera that can't save for another
+reason, such as a read-only filesystem or a permissions problem, gets its own
+line saying which.
 
 Note also that the percentage is computed the way `df` reports `Use%` —
 `used / (used + free)`. Where a filesystem sets a root reserve (ext4 defaults to
@@ -259,3 +285,106 @@ The Storage tab tracks your **own** build times (an "avg build time" figure in
 its footnote, averaged over the last 60 nightly builds) — that's the number to trust for
 your hardware and camera count, not the reference figures above. Reports from
 other hardware are welcome.
+
+### Hardware encoding (VAAPI)
+
+Encoding is the slow part of a build, so ReoLapse can hand it to a GPU. It uses
+VAAPI (`h264_vaapi` in ffmpeg), which on Linux means an Intel GPU
+(the iGPU in most Intel CPUs, or an Arc card) with Intel's media driver. It is
+used for daily, yearly and event videos alike, and for nothing else: posters,
+hover-preview sprites and the web UI's latest-frame thumbnails stay on the CPU.
+
+Measured on one machine (an N95 mini PC with its iGPU, Intel media driver
+26.1.2, ffmpeg 8.0.1; 1,440 frames of 3840×1440, bitrate cap 30 Mbps):
+
+| Encoder | Time | Bitrate | SSIM |
+|---|---|---|---|
+| libx264 (software) | 473 s | 30.4 Mbps | 0.947 |
+| h264_vaapi (QVBR) | 78 s | 30.4 Mbps | 0.930 |
+
+About 6 times faster for the same file size, at slightly lower quality
+(SSIM is a similarity score, 1.0 = identical). If you would rather have the last
+bit of quality and can wait, set `daily_video.encoder: software`.
+
+**How it chooses.** `daily_video.encoder: auto` (the default) tests the GPU with
+a tiny encode at the start of every build. If that works, the build uses it;
+if the node is missing, not readable, the driver is absent or the test encode
+fails, the build uses libx264 and says why in its log:
+
+```
+encoder: h264_vaapi (QVBR) on /dev/dri/renderD128
+encoder: libx264 (VAAPI unavailable: missing device)
+```
+
+A hardware encode that fails part-way is retried once in software, so the GPU is
+never the reason a day has no video. Which encoder made each night's videos shows
+in Home → Build nights, and in `build_history.jsonl` (`encoders`).
+
+**How the quality settings map.** With a bitrate cap (the default 30 Mbps) the
+GPU uses its quality-with-ceiling mode (QVBR) with **Quality (CRF)** as the
+quality target and the cap as the ceiling; GPUs without QVBR use plain VBR at the
+cap. With no cap it uses constant quality with CRF as the QP. **Encode preset**
+applies to software only. Hardware H.264 cannot encode wider than 4096 px, so
+the picture is scaled down to fit (a 5120×1920 camera is encoded at 4096×1536).
+
+**Who can use it.** Intel is tested and shipped. AMD is not supported yet
+(tracked as RL-48: it needs testing on real hardware); NVIDIA (NVENC) and the
+Raspberry Pi's encoder are not supported. Where the probe fails, builds are
+software, exactly as before.
+
+**Why web and capture don't encode any more.** To keep the GPU's driver out of
+the one process that listens on your network, only build runners hold the
+GPU. The web UI's Rebuild button and capture's night-mode builds now *queue* a
+build (a small file in `<storage root>/build_requests/`) and a runner executes
+it within seconds: `reolapse-build.service` on a systemd install, the scheduler
+container on Docker. The header shows "Queued" until the build starts, and
+"Queued … since 14:07" if it has waited a minute: that means the runner isn't
+running (`systemctl status reolapse-build.path`, or the scheduler's logs).
+Everything still goes through the one build lock, so builds never overlap.
+
+#### systemd install
+
+`install.sh` and `upgrade.sh` do the setup when a GPU render node
+(`/dev/dri/renderD*`) exists:
+
+- They look at the GPU vendor. For an Intel GPU without the driver they ask
+  *"Install intel-media-va-driver (plus vainfo)?"* (default **no**) and run
+  `apt-get install -y intel-media-va-driver vainfo` on yes. For an AMD GPU they
+  say it isn't supported yet and use software (unless you installed AMD's VA
+  driver yourself, in which case the probe decides). Other vendors: software.
+- They write a drop-in, `20-vaapi.conf`, **only for `reolapse-daily`,
+  `reolapse-yearly` and `reolapse-build`** (never web or capture):
+  `PrivateDevices=no`, `DevicePolicy=closed`, `DeviceAllow=/dev/dri/renderD128 rw`
+  and `SupplementaryGroups=` the node's group. It is removed again when the node
+  disappears or you opt out.
+- `REOLAPSE_HW_ENCODE=yes` installs the driver without asking
+  (`curl … | REOLAPSE_HW_ENCODE=yes bash`); `REOLAPSE_HW_ENCODE=no` never asks and
+  writes no GPU access. With no terminal and the variable unset, nothing is
+  installed and the apt command is printed. A "no" at the prompt is remembered in
+  `/opt/reolapse/.hw-encode-declined` until you pass `yes`.
+- If `vainfo` cannot open the node afterwards, the script prints a firmware hint:
+  on Ubuntu cloud/minimal images install `linux-firmware-intel-graphics`, on
+  Debian `firmware-misc-nonfree`. It never installs firmware itself.
+
+**Proxmox / VMs.** Pass the whole iGPU through to the guest (full PCI
+passthrough). A guest with a cloud or minimal image also needs
+`linux-firmware-intel-graphics`, or the GPU stays wedged and the probe fails.
+
+#### Docker
+
+The image already contains ffmpeg's VAAPI encoder, and on **amd64** Intel's VA
+driver (about 40 MB). Nothing happens until you give the **scheduler** (the
+service that encodes) the device, with the opt-in override file:
+
+```
+export REOLAPSE_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+docker compose -f docker-compose.yml -f docker-compose.hwaccel.yml up -d
+```
+
+`REOLAPSE_RENDER_GID` is the group id that owns the render node; on a Synology
+NAS that is the group that owns `/dev/dri/renderD128` (`videodriver` on DSM). It
+is a separate file because a `devices:` entry makes compose fail on a host with
+no render node. A GPU the image has no driver for (AMD, NVIDIA) fails the probe,
+the log says *"no driver for this GPU (the image ships Intel's driver only)"*, and
+builds are software. libva picks the driver from the GPU on its own; to force one
+set `LIBVA_DRIVER_NAME` on the scheduler yourself.

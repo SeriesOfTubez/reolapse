@@ -135,7 +135,7 @@ class ConfigPageSource(unittest.TestCase):
         self.assertIn("is-primary", m.group(1))
         self.assertIn("disabled: true", m.group(1))
         # ...and it follows the dirty count, so it is enabled only while there is something to save.
-        self.assertRegex(function_text(self.js, "updateCfgDirty"), r"save\.disabled = n === 0")
+        self.assertRegex(function_text(self.js, "updateCfgDirty"), r"save\.disabled = M\.saveDisabled\(n, ")
 
     def test_validation_problems_go_in_a_danger_notification_above_the_buttons(self):
         form = function_text(self.js, "renderConfigForm")

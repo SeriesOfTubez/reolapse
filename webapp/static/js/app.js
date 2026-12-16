@@ -222,6 +222,7 @@ async function load() {
   });
   checkForUpdate();
   checkStorage();
+  checkWhatsNew();
 
   state.cameras = data.cameras || [];
   // Home draws before this list arrives (and again each time a build finishes):
@@ -476,9 +477,11 @@ async function checkStorage() {
   const freePct = 100 - s.disk_used_pct;
   const freeGB = s.disk_free_gb;
   const runway = (s.forecast || {}).runway_days;
+  const attention = data.attention;
+  const heavy = M.heavyDayWarning(s, attention);
 
   let tier = null, msg = null, severity = "";
-  if (freePct <= 0 || freeGB <= 0.5) {
+  if (freePct <= 0 || M.diskFull(s, attention)) {
     tier = "full";
     severity = "warning-critical";
     msg = `Storage is effectively full — ${freeGB} GB free. Captures and video builds will fail.`;
@@ -493,16 +496,21 @@ async function checkStorage() {
   } else if (runway != null && runway < 7) {
     tier = "runway";
     severity = "warning-severe";
-    msg = `Storage runs out in about ${Math.max(1, Math.round(runway))} day(s) at the current growth rate.`;
+    const days = Math.max(1, Math.round(runway));
+    msg = `Storage runs out in about ${days} ${days === 1 ? "day" : "days"} at the current growth rate.`;
+  } else if (heavy) {
+    tier = "heavy";
+    severity = "warning-severe";
+    msg = heavy.text;
   }
   if (!tier) return;
 
-  // These figures are only rewritten by a completed build, so a run of failed
-  // builds leaves them days old -- say so rather than quoting stale free space
-  // as if it were current.
+  // The disk figures are read live (disk_live). Only an answer without them is
+  // a stats file as the last build wrote it, which a run of failed builds leaves
+  // days old -- say so rather than quoting stale free space as if it were current.
   let staleNote = "";
   const gen = data.generated_at ? Date.parse(data.generated_at.replace(" ", "T")) : NaN;
-  if (!isNaN(gen) && Date.now() - gen > 36 * 3600 * 1000) {
+  if (!s.disk_live && !isNaN(gen) && Date.now() - gen > 36 * 3600 * 1000) {
     staleNote = ` These figures are from ${data.generated_at} — use Refresh now on the Storage tab.`;
   }
 
@@ -515,6 +523,92 @@ async function checkStorage() {
   text.textContent = msg + staleNote;
   div.appendChild(text);
   makeDismissable(div, key);
+  warnBox.appendChild(div);
+}
+
+// RL-59: "Updated to X -- see what's new". The server says whether this start
+// followed an upgrade; the browser remembers which version it was dismissed for.
+// Every CHANGELOG string goes through textContent (M.inlineParts splits the
+// **bold** and `code` runs); nothing here uses innerHTML.
+async function checkWhatsNew() {
+  const warnBox = document.getElementById("warnings");
+  warnBox.querySelectorAll(".whatsnew-banner").forEach(el => el.remove());
+  let data;
+  try { data = await (await fetch("/api/whats-new")).json(); }
+  catch (e) { return; }   // best-effort
+  let seen = null;
+  try { seen = localStorage.getItem(M.WHATS_NEW_SEEN_KEY); } catch (e) {}
+  if (!M.shouldShowWhatsNew(data, seen)) return;
+
+  const div = document.createElement("div");
+  div.className = "warning whatsnew-banner";
+  const text = document.createElement("span");
+  text.className = "warn-text";
+  text.append(M.whatsNewHeadline(data) + " — ");
+  const toggle = document.createElement("button");
+  toggle.type = "button";
+  toggle.className = "whatsnew-toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.textContent = "Show";
+  text.appendChild(toggle);
+  div.appendChild(text);
+
+  const body = document.createElement("div");
+  body.className = "whatsnew-body";
+  body.hidden = true;
+  (data.sections || []).forEach(sec => {
+    const title = document.createElement("div");
+    title.className = "whatsnew-title";
+    title.textContent = sec.title;
+    body.appendChild(title);
+    const list = document.createElement("ul");
+    (sec.items || []).forEach(item => {
+      const li = document.createElement("li");
+      M.inlineParts(item).forEach(part => {
+        if (part.kind === "text") { li.append(part.text); return; }
+        if (part.kind === "link") {
+          const a = document.createElement("a");
+          a.href = part.href;          // limited to this project's GitHub by M.inlineParts
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = part.text;
+          li.appendChild(a);
+          return;
+        }
+        const el = document.createElement(part.kind === "code" ? "code" : "strong");
+        el.textContent = part.text;
+        li.appendChild(el);
+      });
+      list.appendChild(li);
+    });
+    body.appendChild(list);
+  });
+  if (data.changelog_url) {
+    const link = document.createElement("a");
+    link.href = data.changelog_url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = "Full changelog";
+    body.appendChild(link);
+  }
+  toggle.addEventListener("click", () => {
+    body.hidden = !body.hidden;
+    toggle.textContent = body.hidden ? "Show" : "Hide";
+    toggle.setAttribute("aria-expanded", body.hidden ? "false" : "true");
+  });
+
+  div.classList.add("warning-dismissable");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "warn-dismiss";
+  btn.setAttribute("aria-label", "Dismiss");
+  btn.textContent = "×";
+  btn.addEventListener("click", () => {
+    try { localStorage.setItem(M.WHATS_NEW_SEEN_KEY, String(data.version)); } catch (e) {}
+    div.remove();
+  });
+  div.appendChild(btn);
+  div.appendChild(body);
   warnBox.appendChild(div);
 }
 
@@ -1430,7 +1524,7 @@ async function renderStorage() {
     : "No builds recorded yet";
 
   const verdictText = {
-    shortage: `Storage shortage: ${fmtGB(f.shortage_gb)} short`,
+    shortage: `Storage shortage: ${fmtGB(f.shortage_gb)} short` + (f.runway_label ? ` \u00b7 ${f.runway_label}` : ""),
     excess: `Storage headroom: ${fmtGB(f.excess_gb)} to spare`,
     runway: `Storage runway: ${f.runway_label}`,
   }[f.verdict] || "Storage forecast unavailable";
@@ -1458,7 +1552,9 @@ async function renderStorage() {
   const view = h("div", {id: "storage-view"},
     h("div", {class: `forecast-banner forecast-${M.storageTone(f)}`},
       h("div", {class: "forecast-title", text: verdictText}),
-      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`})),
+      h("div", {class: "forecast-detail", text: `${boundedNote} ${unboundedNote}`}),
+      s.heavy_day ? h("div", {class: "forecast-detail", text:
+        `Heaviest of the last 14 complete days: ${s.heavy_day.date}, which added ${fmtGB(s.heavy_day.gb)}.`}) : null),
     h("div", {class: "stat-cards"}, cards.map(([label, val, sub]) =>
       h("div", {class: "stat-card"},
         h("div", {class: "stat-label", text: label}),
@@ -1501,6 +1597,7 @@ const REASON_LABELS = {
   bad_response: "bad response (not a JPEG)",
   http_error: "HTTP error",
   write_failed: "disk write failed",
+  wrong_size: "snapshot of the wrong size (kept in offsize/)",
   error: "other error",
 };
 
@@ -1551,13 +1648,39 @@ async function startBuild(label, camera, btn, kind = "daily") {
     toast("error", "Could not start the build: " + (data.error || res.status));
     return false;
   }
-  toast("success", kind === "thumbs" ? "Remaking the hover previews. Progress shows in the header."
-                                      : `Build started${label ? " for " + label : ""}.`);
+  // The web service only queues the build; the build runner starts it within seconds.
+  toast("success", kind === "thumbs" ? "Queued: remaking the hover previews. Progress shows in the header."
+                                      : `Build queued${label ? " for " + label : ""}. Progress shows in the header.`);
   pollBuildStatus();   // surface it in the header without waiting for the next tick
   return true;
 }
 
-function availCameraRow(c) {
+// Pause / resume for one camera, with "Paused · resumes 18:00" beside it.
+// `ctl` is {paused: {name: {since, until}}, repaint(): void}.
+function pauseToggle(name, ctl) {
+  const pause = (ctl.paused || {})[name];
+  const label = M.pauseLabel(pause);
+  const btn = h("button", {type: "button", class: "button is-small is-text",
+    text: pause ? "Resume" : "Pause",
+    title: pause ? `Resume capturing ${name}` : `Stop capturing ${name} until resumed (a deliberate pause is not counted as downtime)`});
+  btn.onclick = async () => {
+    btn.disabled = true;
+    const r = await controlPost(pause ? "/api/control/resume" : "/api/control/pause", {camera: name});
+    btn.disabled = false;
+    if (!r.ok) {
+      toast("error", r.status === 401
+        ? "Pausing a camera needs the Config-page passcode \u2014 open the Config tab and sign in first."
+        : controlRefusal(r, pause ? "Resume the camera" : "Pause the camera"));
+      return;
+    }
+    toast("success", pause ? `Resumed ${name}.` : `Paused ${name}.`);
+    ctl.repaint();
+  };
+  return h("span", {class: "avail-pause"},
+    label ? h("span", {class: "avail-pause-label", text: label}) : null, btn);
+}
+
+function availCameraRow(c, pauseCtl) {
   const row = document.createElement("div");
   row.className = "avail-row";
 
@@ -1581,6 +1704,7 @@ function availCameraRow(c) {
   pctEl.className = "avail-pct";
   pctEl.textContent = pct === null ? "—" : pct + "%";
   line.appendChild(pctEl);
+  if (pauseCtl) line.appendChild(pauseToggle(c.camera, pauseCtl));
   row.appendChild(line);
 
   const bits = [];
@@ -1643,6 +1767,12 @@ async function renderAvailability() {
     return;
   }
 
+  let control = null;
+  try {
+    const cres = await fetch("/api/control");
+    if (cres.ok) control = await cres.json();
+  } catch (e) { /* the page works without the pause toggles */ }
+
   area.innerHTML = `<div id="cameras-view"></div>`;
   const view = area.querySelector("#cameras-view");
 
@@ -1666,6 +1796,8 @@ async function renderAvailability() {
       h("div", {class: "page-sub", text: "Frames captured against the schedule, last 14 days."})),
     h("div", {class: "build-row", role: "group", "aria-label": "Build videos for a date"},
       dateInput, selectWrap(camSel), go)));
+  const manualLine = control && M.manualLine(control.events);
+  if (manualLine) view.appendChild(h("div", {class: "avail-manual", role: "status", text: manualLine}));
   view.appendChild(explain("Build rebuilds the timelapse for a day from the frames still on disk. Only possible "
     + "while those frames survive the snapshot retention window — past that, the day is gone. "
     + "One build runs at a time.", "build-hint", "building videos"));
@@ -1682,7 +1814,9 @@ async function renderAvailability() {
       head.appendChild(rebuild);
     }
     const card = h("div", {class: "avail-day"}, head);
-    (day.cameras || []).forEach(c => card.appendChild(availCameraRow(c)));
+    const pauseCtl = control && day.date === today
+      ? {paused: control.paused, repaint: renderAvailability} : null;
+    (day.cameras || []).forEach(c => card.appendChild(availCameraRow(c, pauseCtl)));
     view.appendChild(card);
   });
 
@@ -1741,6 +1875,8 @@ async function renderConfig() {
   state.detectedTimezone = data.detected_timezone || null;
   state.webappLimits = data.webapp_limits || {};
   state.spriteRedo = data.sprite_redo || {queued: false};
+  state.configWriteProblem = data.write_problem || null;
+  state.configWarnings = Array.isArray(data.config_warnings) ? data.config_warnings : [];
   renderConfigForm(area);
 }
 
@@ -2200,6 +2336,14 @@ function renderConfigForm(area) {
   phoneSelect.onchange = () => { location.hash = M.hashForSection(phoneSelect.value); };
   wrap.append(h("div", {class: "cfg-phone-nav"},
     h("div", {class: "select is-small is-fullwidth"}, phoneSelect)));
+  // RL-54: say so up front when the file can't be saved from here, or when two
+  // config files exist. Text only (textContent), never markup.
+  const notes = [];
+  if (state.configWriteProblem) {
+    notes.push(h("div", {id: "cfg-write-problem", class: "notification is-warning", role: "alert", text: state.configWriteProblem}));
+  }
+  (state.configWarnings || []).forEach(w => notes.push(h("div", {class: "notification is-warning cfg-config-warning", text: String(w)})));
+  notes.forEach(n => wrap.append(n));
   wrap.append(h("div", {id: "cfg-section-body"}));
 
   area.innerHTML = "";
@@ -2231,8 +2375,8 @@ function renderConfigForm(area) {
   // Validation problems from a refused save, above the buttons.
   const problems = h("div", {id: "cfg-problems", class: "notification is-danger", role: "alert", hidden: true});
   const showProblems = (error, list) => {
-    problems.replaceChildren(h("strong", {text: String(error)}),
-      list && list.length ? h("ul", null, ...list.map(x => h("li", {text: String(x)}))) : null);
+    problems.replaceChildren(...M.compactChildren([h("strong", {text: String(error)}),
+      list && list.length ? h("ul", null, ...list.map(x => h("li", {text: String(x)}))) : null]));
     problems.hidden = false;
   };
 
@@ -2400,7 +2544,7 @@ function renderConfigForm(area) {
   };
 
   const fine = h("span", {class: "cfg-footnote",
-    text: "Saves keep a backup in config.yaml.bak; comments in the file aren't kept."});
+    text: "Saves keep a backup in config/config.yaml.bak; comments in the file aren't kept."});
   footer.append(problems, saveBtn, restartBtn, dirtyEl, msg, fine);
   updateCfgDirty();
 }
@@ -2411,7 +2555,10 @@ function updateCfgDirty() {
   const el = document.getElementById("cfg-dirty");
   if (el) { el.textContent = M.dirtyLabel(n); el.hidden = n === 0; }
   const save = document.getElementById("cfg-save");
-  if (save) save.disabled = n === 0 || !!state.cfgSaving;
+  if (save) {
+    save.disabled = M.saveDisabled(n, state.cfgSaving, state.configWriteProblem);
+    if (state.configWriteProblem) save.title = state.configWriteProblem; else save.removeAttribute("title");
+  }
 }
 
 // A page reload or tab close would lose unsaved Config edits too.
@@ -2916,6 +3063,12 @@ function buildCaptureSection() {
     + "halving it doubles frame count, storage, and video length alike. Minimum 10s — faster polling risks "
     + "overloading the camera/NVR.",
     numberField("capture.interval_seconds", {default: 60, min: 10})));
+  sec.appendChild(fieldRow("Check snapshot resolution",
+    "Asks each camera what resolution its main stream is set to, and keeps a snapshot of any other size "
+    + "(the camera sometimes answers with its small sub-stream picture) in the day's offsize/ folder instead "
+    + "of the timelapse. Those frames count as missed on Camera availability. Turn it off if a camera "
+    + "misbehaves when asked; a camera that cannot be asked is simply not checked.",
+    checkboxField("capture.resolution_check", {default: true})));
   sec.appendChild(fieldRow("Auto daylight window",
     "Instead of a fixed clock window, computes actual sunrise/sunset for your location each day and captures "
     + "only within it (plus the buffer below). Useful for cameras that switch to IR/black-and-white at night — "
@@ -3127,14 +3280,21 @@ function buildVideoSection() {
     + "compression artifacts and smaller files. There's no fixed unit; each step up or down roughly halves or "
     + "doubles the file size. 18-23 is the commonly recommended \"visually lossless to very good\" range for "
     + "x264 — 18 looks close to the source but costs more disk, 23 is noticeably more compressed but much "
-    + "smaller. This project defaults to 20 as a middle ground.",
+    + "smaller. This project defaults to 20 as a middle ground. Hardware encoding (Encoder, below) uses "
+    + "this number as its quality target too.",
     numberField("daily_video.crf", {default: 20})));
   daily.appendChild(fieldRow("Encode preset", "x264's speed-vs-compression tradeoff during encoding. Slower "
     + "presets (toward veryslow) spend more CPU time finding a smaller file at the same Quality (CRF) above; "
     + "faster presets (toward ultrafast) encode quicker but produce a larger file for the same quality. This "
     + "only affects encode time and file size — not the frame rate or resolution of the result. \"medium\" is "
-    + "ffmpeg's own default and a reasonable starting point.",
+    + "ffmpeg's own default and a reasonable starting point. Applies to software encoding only: the "
+    + "hardware encoder ignores it.",
     selectField("daily_video.preset", X264_PRESETS, {default: "medium"})));
+  daily.appendChild(fieldRow("Encoder", "auto uses the GPU when an Intel GPU is available (about 6 times "
+    + "faster in testing, at slightly lower quality for the same file size) and falls back to software "
+    + "automatically if the GPU cannot encode; software always uses the CPU. Applies to daily, yearly and "
+    + "event videos. Encode preset applies to software only.",
+    selectField("daily_video.encoder", ["auto", "software"], {default: "auto"})));
   daily.appendChild(fieldRow("Deflicker window", "Number of neighboring frames averaged together to smooth out "
     + "brightness flicker between snapshots. Common with auto-exposure cameras, especially at dawn/dusk or in "
     + "changing cloud cover. Larger windows smooth more but can blur fast lighting changes; 0 disables "
@@ -3152,16 +3312,30 @@ function buildVideoSection() {
 
   // Yearly and event-clip encoding: their own keys and defaults, behind a fold.
   const adv = h("details", {class: "cfg-advanced"},
-    h("summary", {text: "Advanced: yearly and event-clip encoding"}));
+    h("summary", {text: "Advanced: hardware encoding, frame sizes, yearly and event-clip encoding"}));
+  const hardware = groupBox("Hardware encoding and frame sizes");
+  hardware.appendChild(fieldRow("VAAPI device", "The render node the hardware encoder uses when Encoder is "
+    + "auto. The default is the first GPU. It has to be a device under /dev/dri/.",
+    textField("daily_video.vaapi_device", {mono: true, default: "/dev/dri/renderD128"})));
+  hardware.appendChild(fieldRow("Max mismatched frames", "A day's frames normally share one size. When some "
+    + "are another size (a camera that briefly reported its sub-stream), up to this many are skipped; more "
+    + "than this are resized to the day's usual size instead. 0 always resizes. Applies to daily videos and "
+    + "event clips.",
+    numberField("daily_video.max_mismatched_frames", {default: 360, min: 0, max: 100000})));
   const yearly = groupBox("Yearly video");
   yearly.appendChild(fieldRow("Frame rate (fps)", "Playback speed of the rendered yearly video, in frames per "
     + "second — same idea as Daily video's Frame rate above.", numberField("yearly.fps", {default: 30})));
   yearly.appendChild(fieldRow("Quality (CRF)", "x264 quality for the yearly video, on the same scale as Daily video's "
-    + "Quality (CRF) above. Lower is higher quality and bigger file, higher is more compressed and smaller.",
+    + "Quality (CRF) above. Lower is higher quality and bigger file, higher is more compressed and smaller. "
+    + "The hardware encoder uses it as its quality target too.",
     numberField("yearly.crf", {default: 20})));
   yearly.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for the yearly video — same "
-    + "tradeoff as Daily video's Encode preset above.",
+    + "tradeoff as Daily video's Encode preset above (software encoding only; the hardware encoder ignores it).",
     selectField("yearly.preset", X264_PRESETS, {default: "medium"})));
+  yearly.appendChild(fieldRow("Mismatched frames", "Archived frames are permanent, so a frame of another size "
+    + "than the year's usual one is resized to it by default. Choose drop to leave such frames out of the "
+    + "yearly video instead.",
+    selectField("yearly.mismatched_resolution", ["resize", "drop"], {default: "resize"})));
   yearly.appendChild(fieldRow("Deflicker window", "Frames averaged to smooth exposure flicker in the yearly "
     + "video — same idea as Daily video's Deflicker window above, just wider by default since exposure varies "
     + "more day-to-day than minute-to-minute.", numberField("yearly.deflicker_size", {default: 15})));
@@ -3169,10 +3343,11 @@ function buildVideoSection() {
   clips.appendChild(fieldRow("Frame rate (fps)", "Playback speed of event clips, in frames per second — same "
     + "idea as Daily video's Frame rate.", numberField("events_video.fps", {default: 30})));
   clips.appendChild(fieldRow("Quality (CRF)", "x264 quality for event clips, on the same scale as Daily video's "
-    + "Quality (CRF). Lower is higher quality and bigger file, higher is more compressed and smaller.",
+    + "Quality (CRF). Lower is higher quality and bigger file, higher is more compressed and smaller. "
+    + "The hardware encoder uses it as its quality target too.",
     numberField("events_video.crf", {default: 20})));
   clips.appendChild(fieldRow("Encode preset", "x264 encode speed vs. compression for event clips — same "
-    + "tradeoff as Daily video's Encode preset.",
+    + "tradeoff as Daily video's Encode preset (software encoding only; the hardware encoder ignores it).",
     selectField("events_video.preset", X264_PRESETS, {default: "medium"})));
   clips.appendChild(fieldRow("Deflicker window",
     "Frames averaged to smooth exposure flicker in event clips. Defaults to 0 (off) here specifically because "
@@ -3180,7 +3355,7 @@ function buildVideoSection() {
     + "concern (e.g. snow) can look better. Per-tag overrides aren't editable in this UI — set "
     + "events_video.deflicker_by_tag directly in config.yaml.",
     numberField("events_video.deflicker_size", {default: 0})));
-  adv.append(yearly, clips);
+  adv.append(hardware, yearly, clips);
   sec.appendChild(adv);
 
   return sec;
@@ -3224,6 +3399,15 @@ function buildEventsSection() {
     + "so it's never just a blink-and-you-miss-it couple of frames. Converted to a frame count using Frame "
     + "rate (fps) in Video > Advanced.",
     numberField("events_video.min_seconds", {default: 5, min: 0, step: "0.5"})));
+  sec.appendChild(fieldRow("Maximum clip length (seconds)",
+    "0 = off (default). When set, a longer weather event's clip uses evenly spaced frames from the whole "
+    + "event so it fits: an all-day snow event becomes, say, a 60 second clip of the whole day played faster "
+    + "and a fraction of the size. Frames the clip skips are deleted with the snapshots after Keep "
+    + "snapshots (days). Applies only when a clip is built (the nightly build, or a Rebuild of a day whose "
+    + "frames are still on disk); clips already built are never changed. On-demand events are not capped "
+    + "here. Use 0 or at least the minimum. Per-tag values aren't editable in this UI: set "
+    + "events_video.max_seconds_by_tag directly in config.yaml.",
+    numberField("events_video.max_seconds", {default: 0, min: 0, step: "1"})));
   sec.appendChild(fieldRow("Merge gap (minutes)",
     "Two spans of the same tag separated by less than this are rendered as one clip instead of two — a "
     + "storm that briefly drops below threshold and comes right back still gets a single continuous video. "
@@ -3232,6 +3416,33 @@ function buildEventsSection() {
     + "overrides aren't editable in this UI — set events_video.gap_minutes_by_tag directly in config.yaml "
     + "(a hand-set value there survives a save from this page untouched).",
     numberField("events_video.gap_minutes", {default: 20, min: 0})));
+
+  const manual = groupBox("On-demand events & pause",
+    "\"On-demand event\" on Home captures at the Burst interval for a chosen number of minutes, with the "
+    + "tag you pick, and works even with weather, lunar and season tagging switched off. Pausing a camera "
+    + "(Capture health) stops its frames without counting as downtime.");
+  manual.appendChild(fieldRow("Default length (minutes)", "What an on-demand event starts with, and what an "
+    + "MQTT command without a length uses. Cannot be larger than the maximum.",
+    intField("control.manual_event_default_minutes", {default: 30, min: 1, max: 1440})));
+  manual.appendChild(fieldRow("Longest event (minutes)", "A longer request is shortened to this, "
+    + "whether it comes from the web page or from MQTT. At most 1440 (a day).",
+    intField("control.manual_event_max_minutes", {default: 240, min: 1, max: 1440})));
+  manual.appendChild(fieldRow("Events at once", "How many on-demand events can run together (a camera can be in only one), "
+    + "so a runaway automation cannot pile them up.",
+    intField("control.manual_event_max_active", {default: 5, min: 1, max: 50})));
+  manual.appendChild(fieldRow("Build a clip for each event", "Each on-demand event with the On-demand tag gets its own "
+    + "`manual` clip (events a few minutes apart merge into one, per Merge gap above). Their frames are "
+    + "left out of that day's daily video, so turning clips off puts those frames back in it. An event "
+    + "with a weather tag always gets a clip.",
+    checkboxField("control.manual_event_clip", {default: true})));
+  manual.appendChild(fieldRow("Override a camera's Events off", "When you pick a camera by name for an "
+    + "on-demand event, it takes part even if its Events setting is off. \"All cameras\" never includes "
+    + "a camera with Events off. Turn this off to skip such cameras.",
+    checkboxField("control.manual_event_overrides_opt_out", {default: true})));
+  manual.appendChild(fieldRow("Pause lasts at most (hours)", "A paused camera resumes by itself after "
+    + "this long. 0 means it stays paused until you resume it.",
+    intField("control.pause_max_hours", {default: 24, min: 0, max: 720})));
+  sec.appendChild(manual);
   return sec;
 }
 
@@ -3410,7 +3621,21 @@ function buildWebSection() {
   home.appendChild(fieldRow("Disk warning at (%)", `The Disk tile turns to a warning at this percentage; `
     + `keep it below the banner level (${range("attention_disk_warn_pct")}).`,
     intField("webapp.attention_disk_warn_pct", lim("attention_disk_warn_pct"))));
+  home.appendChild(fieldRow("Disk counts as full at (MB free)", `Free space at or below this many megabytes counts as `
+    + `a full disk: cameras that stop saving then read "Can't save", not "Offline" (${range("attention_disk_full_mb")}).`,
+    intField("webapp.attention_disk_full_mb", lim("attention_disk_full_mb"))));
+  home.appendChild(fieldRow("Heavy-day warning (% of the heaviest day)", `Warn when the free space is below this `
+    + `percentage of what the heaviest of the last 14 complete days added (${range("attention_heavy_day_pct")}). `
+    + "Zero turns the warning off.",
+    intField("webapp.attention_heavy_day_pct", lim("attention_heavy_day_pct"))));
   sec.appendChild(home);
+
+  const news = groupBox("What's new banner", "Shown in the header after ReoLapse is upgraded. "
+    + "Applies as soon as you save.");
+  news.appendChild(fieldRow("Show for (days)", `How long the banner stays after an upgrade; `
+    + `0 never shows it (${range("whats_new_days")}).`,
+    intField("webapp.whats_new_days", lim("whats_new_days"))));
+  sec.appendChild(news);
 
   const server = groupBox("Server");
   server.appendChild(fieldRow("Host", "Network interface this web UI listens on. 0.0.0.0 listens on every "
@@ -3487,6 +3712,15 @@ function buildHomeAssistantSection() {
     textField("mqtt.base_url", {mono: true, default: "", placeholder: "http://192.168.1.20:8080"}))));
   sec.appendChild(dep("mqtt", fieldRow("Publish interval (seconds)", "How often state is checked and changes published. "
     + "Minimum 10.", numberField("mqtt.publish_interval_seconds", {default: 30, min: 10}))));
+  sec.appendChild(dep("mqtt", fieldRow("Accept commands from MQTT", "Off by default. **When on, anything that "
+    + "can publish to your broker on `reolapse/<node>/cmd/...` can start an on-demand event, pause a camera or "
+    + "start today's build.** Home Assistant then gets a pause switch per camera, Start, Stop and Build "
+    + "buttons. The broker's own logins and ACLs are the protection; see the Security page of the wiki "
+    + "before turning this on.",
+    checkboxField("mqtt.commands_enabled", {default: false}))));
+  sec.appendChild(dep("mqtt", fieldRow("Commands per minute", "Messages handled per minute; the rest are "
+    + "dropped. Retained messages are always ignored.",
+    intField("mqtt.command_rate_per_minute", {default: 20, min: 1, max: 600}))));
   return sec;
 }
 
@@ -3597,20 +3831,22 @@ function sensitivityGroup(opts) {
 const HOME_SOURCES = {
   today: "/api/availability?days=1",       // status, last frame, today's counts (polled)
   history: "/api/availability?days=14",    // the 14-day strips (once per load)
-  storage: "/api/storage",                 // once per load
+  storage: "/api/storage",                 // polled: the disk numbers are read live
   status: "/api/build-status",             // polled
   builds: "/api/builds?days=7",            // polled
   forecast: "/api/forecast",               // once per load
+  control: "/api/control",                 // manual events + paused cameras (polled)
 };
 // Which panels repaint when a source changes.
 const HOME_PANELS = {
   today: ["banner", "tiles", "cams"], history: ["cams"], storage: ["banner", "tiles", "storage"],
   status: ["banner", "tiles"], builds: ["tiles", "builds", "nights"], forecast: ["coming"],
-  videos: ["builds", "cams"],
+  videos: ["builds", "cams"], control: ["record", "cams"],
 };
 const HOME_TILE_SOURCES = {cameras: ["today"], captured: ["today"], disk: ["storage"], builds: ["builds"]};
 const HOME_SOURCE_NAMES = {today: "camera status", history: "the 14-day history", storage: "storage",
-  status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list"};
+  status: "build status", builds: "builds", forecast: "the forecast", videos: "the video list",
+  control: "on-demand events"};
 
 const HOME = {root: null, gen: 0, data: {}, errors: {}, panels: {}, cards: {}, tiles: {},
               timer: null, lastPoll: 0};
@@ -3665,12 +3901,13 @@ function homeVideosFailed() {
   if (!state.videosLoaded && homeMounted()) { HOME.errors.videos = true; homePaint("videos"); }
 }
 
-// What changes minute to minute: the cheap, current numbers. The 14-day history,
-// storage and forecast are not re-read until the page is opened again.
+// What changes minute to minute: the cheap, current numbers. The 14-day history
+// and forecast are not re-read until the page is opened again; storage is (the
+// disk figures are live, so a filling disk shows up here without a reload).
 function homePoll() {
   if (!homeMounted()) return;
   HOME.lastPoll = Date.now();
-  ["today", "status", "builds"].forEach(homeFetch);
+  ["today", "status", "builds", "control", "storage"].forEach(homeFetch);
 }
 function homeTick() {
   if (!homeMounted()) { clearInterval(HOME.timer); HOME.timer = null; return; }
@@ -3739,7 +3976,145 @@ function homeCameras() {
     name, latest: (today.latest || {})[name], today: row.find(c => c.camera === name) || {}}));
 }
 
+// POST to a /api/control route. Resolves {ok, status, data}; a network failure
+// reads as status 0 so callers need one failure path.
+async function controlPost(url, body) {
+  try {
+    const res = await fetch(url, {method: "POST", headers: {"Content-Type": "application/json"},
+                                  body: JSON.stringify(body || {})});
+    const data = await res.json().catch(() => ({}));
+    return {ok: res.ok, status: res.status, data};
+  } catch (e) {
+    return {ok: false, status: 0, data: {}};
+  }
+}
+
+// What a refused control request says, as one sentence for a toast.
+function controlRefusal(r, what) {
+  if (r.status === 401) return `${what} needs the Config-page passcode.`;
+  if (r.status === 0) return `Could not reach the server to ${what.toLowerCase()}.`;
+  return (r.data && r.data.error) || `Could not ${what.toLowerCase()}.`;
+}
+
+// Home's "On-demand event" panel. Built once and kept across polls, so a half-typed
+// note survives the 60 s refresh; only the list of running events repaints.
+function buildRecordPanel() {
+  const cameraSel = h("select", {"aria-label": "Camera for the event"});
+  const tagSel = h("select", {"aria-label": "Event tag"});
+  const minutes = h("input", {class: "input is-small rec-minutes", type: "text", inputmode: "numeric",
+    maxlength: "4", "aria-label": "Minutes for the event"});
+  const note = h("input", {class: "input is-small", type: "text", maxlength: "60",
+    placeholder: "Note (optional)", "aria-label": "Note for this event"});
+  const quick = h("div", {class: "rec-quick", role: "group", "aria-label": "Duration in minutes"});
+  const start = h("button", {type: "button", class: "button is-small", text: "Start"});
+  const message = h("div", {class: "rec-message", role: "status"});
+  const pass = h("input", {class: "input is-small", type: "password", placeholder: "Passcode",
+    "aria-label": "Config passcode"});
+  const unlock = h("button", {type: "button", class: "button is-small", text: "Unlock"});
+  const passRow = h("div", {class: "rec-pass", hidden: true},
+    h("span", {class: "rec-pass-text", text: "Starting an event needs the Config-page passcode."}), pass, unlock);
+  const running = h("div", {class: "rec-running"});
+  const form = h("div", {class: "rec-form"},
+    h("div", {class: "rec-row"}, selectWrap(cameraSel), selectWrap(tagSel), quick,
+      h("span", {class: "rec-unit"}, minutes, h("span", {text: " min"}))),
+    h("div", {class: "rec-row"}, note, start),
+    passRow, message);
+  const el = h("div", {class: "rec-panel"}, running, form);
+  const panel = {el, cameraSel, tagSel, minutes, quick, running, message, passRow, max: 240, built: null, retry: null};
+
+  const say = (text, bad) => { message.textContent = text || ""; message.dataset.tone = bad ? "danger" : "neutral"; };
+  const submit = async () => {
+    const n = M.parseManualMinutes(minutes.value, panel.max);
+    if (n === null) { say(`Enter whole minutes from 1 to ${panel.max}.`, true); return; }
+    start.disabled = true;
+    const r = await controlPost("/api/control/event",
+      {minutes: n, cameras: cameraSel.value ? [cameraSel.value] : "all", reason: note.value,
+       tag: tagSel.value || "manual"});
+    start.disabled = false;
+    if (r.status === 401) { passRow.hidden = false; panel.retry = submit; pass.focus(); say(""); return; }
+    if (!r.ok) { say(controlRefusal(r, "Start the event"), true); return; }
+    passRow.hidden = true;
+    note.value = "";
+    say(M.eventStartedMessage(r.data, panel.max));
+    homeFetch("control");
+    setTimeout(() => { if (homeMounted()) homeFetch("control"); }, 7000);
+  };
+  start.onclick = submit;
+  unlock.onclick = async () => {
+    unlock.disabled = true;
+    try {
+      const res = await fetch("/api/auth", {method: "POST", headers: {"Content-Type": "application/json"},
+                                            body: JSON.stringify({passcode: pass.value})});
+      if (res.ok) { pass.value = ""; passRow.hidden = true; if (panel.retry) panel.retry(); }
+      else say("Incorrect passcode.", true);
+    } catch (e) { say("Could not check the passcode.", true); }
+    unlock.disabled = false;
+  };
+  pass.addEventListener("keydown", e => { if (e.key === "Enter") unlock.click(); });
+  panel.say = say;
+  return panel;
+}
+
+function paintRecordPanel(panel, ctl) {
+  const conf = ctl.settings || {};
+  panel.max = conf.max_minutes || 240;
+  const key = JSON.stringify([ctl.cameras, panel.max, conf.default_minutes, ctl.event_tags]);
+  if (panel.built !== key) {                    // camera list or limits changed: rebuild the controls
+    panel.built = key;
+    const current = panel.cameraSel.value;
+    panel.cameraSel.replaceChildren(h("option", {value: "", text: "All cameras"}),
+      ...(ctl.cameras || []).map(c => {
+        const off = !c.events_enabled;
+        const locked = off && !conf.overrides_opt_out;
+        return h("option", {value: c.name, disabled: locked,
+          text: !off ? c.name : locked ? `${c.name} (events off)` : `${c.name} (events off, named only)`});
+      }));
+    panel.cameraSel.value = current;
+    const chosenTag = panel.tagSel.value;
+    panel.tagSel.replaceChildren(...M.eventTagOptions(ctl.event_tags).map(o =>
+      h("option", {value: o.value, text: o.label})));
+    panel.tagSel.value = chosenTag || "manual";
+    if (!panel.minutes.value) panel.minutes.value = String(conf.default_minutes || 30);
+    panel.quick.replaceChildren(...M.manualDurations(panel.max).map(m => {
+      const b = h("button", {type: "button", class: "button is-small", text: String(m)});
+      b.onclick = () => { panel.minutes.value = String(m); };
+      return b;
+    }));
+  }
+  const now = ctl.now || Math.floor(Date.now() / 1000);
+  const events = ctl.events || [];
+  const line = M.manualLine(events);
+  panel.running.replaceChildren(...(line ? [h("div", {class: "rec-line", text: "Running"}),
+      h("div", {class: "rec-line", text: line})] : []),
+    ...events.map(e => {
+      const stop = h("button", {type: "button", class: "button is-small", text: "Stop"});
+      stop.onclick = async () => {
+        stop.disabled = true;
+        const r = await controlPost("/api/control/event/stop", {id: e.id});
+        stop.disabled = false;
+        if (r.status === 401) { panel.passRow.hidden = false; panel.retry = () => stop.click(); return; }
+        if (!r.ok && r.status !== 404) { panel.say(controlRefusal(r, "Stop the event"), true); return; }
+        homeFetch("control");
+      };
+      return h("div", {class: "rec-event"},
+        h("span", {class: "rec-event-text"},
+          h("strong", {class: "mono", text: M.manualEventCameras(e)}),
+          h("span", {text: ` \u00b7 ${M.tagTitle(e.tag || "manual")} \u00b7 ${M.manualEventState(e)} \u00b7 ${M.minutesLeft(e, now)} min left`
+            + (e.reason ? ` \u00b7 ${e.reason}` : "")})),
+        stop);
+    }));
+}
+
 const HOME_RENDER = {
+  record() {
+    const box = HOME.panels.record;
+    const status = homeStatus(["control"]);
+    if (status === "loading") { box.replaceChildren(skel("skel-line"), skel("skel-line")); HOME.rec = null; return; }
+    if (status === "error") { box.replaceChildren(homeError(["control"])); HOME.rec = null; return; }
+    if (!HOME.rec || !HOME.rec.el.isConnected) { HOME.rec = buildRecordPanel(); box.replaceChildren(HOME.rec.el); }
+    paintRecordPanel(HOME.rec, HOME.data.control);
+  },
+
   banner() {
     const box = HOME.panels.banner;
     const items = M.attentionItems({cameras: homeCameras() || [], storage: HOME.data.storage,
@@ -3941,7 +4316,8 @@ const HOME_RENDER = {
         badge = h("span", {class: `type-chip night-status is-${r.status}`, text: r.statusLabel,
                            title: r.status === "ok" ? "Built" : "No outcome recorded for this night"});
       }
-      const notes = [r.reason ? h("div", {class: "night-note is-failed", text: r.reason}) : null]
+      const notes = [r.reason ? h("div", {class: "night-note is-failed", text: r.reason}) : null,
+                     r.encoderLabel ? h("div", {class: "night-note", text: r.encoderLabel}) : null]
         .concat(r.retries.map(t => h("div", {class: `night-note${t.ok ? "" : " is-failed"}`, text: t.text})))
         .filter(Boolean);
       return h("li", {class: "night-row"},
@@ -3979,11 +4355,11 @@ const HOME_RENDER = {
       h("li", null, h("span", {class: `stack-swatch seg-${g.key}`, "aria-hidden": "true"}),
         h("span", {class: "legend-label", text: g.label}), h("span", {class: "legend-gb", text: fmtGB(g.gb)}))));
     const runway = f.verdict === "runway" && f.runway_label ? `Disk lasts ${f.runway_label}`
-      : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}`
+      : f.verdict === "shortage" ? `Short by ${fmtGB(f.shortage_gb)}` + (f.runway_label ? ` \u00b7 ${f.runway_label}` : "")
       : f.runway_label ? f.runway_label.replace(/^./, c => c.toUpperCase()) : null;
-    body.replaceChildren(bar, legend,
+    body.replaceChildren(...M.compactChildren([bar, legend,
       runway ? h("div", {class: "home-fact"}, h("span", {class: "fact-label", text: "Runway"}), h("span", {text: runway})) : null,
-      h("div", {class: "home-retention", text: retentionText(s.retention || {})}));
+      h("div", {class: "home-retention", text: retentionText(s.retention || {})})]));
   },
 };
 
@@ -4008,7 +4384,8 @@ function makeCamCard(name) {
 }
 
 function updateCamCard(card, c) {
-  const state_ = M.cameraState(c.latest, c.today, homeAttention());
+  const state_ = M.cameraState(c.latest, c.today, homeAttention(),
+    {full: M.diskFull((HOME.data.storage || {}).system, homeAttention())});
   card.badge.textContent = M.CAMERA_STATE_LABELS[state_];
   card.badge.dataset.tone = M.CAMERA_STATE_TONES[state_];
 
@@ -4023,6 +4400,8 @@ function updateCamCard(card, c) {
     ? frame.split("/")[1].replace(/^(\d\d)(\d\d)(\d\d)\.jpg$/, "$1:$2:$3") : null;
   card.last.textContent = clock
     ? `Last frame ${clock} · ${M.ageLabel(c.latest.age_seconds)}` : "No frames yet";
+  const paused = M.pauseLabel(((HOME.data.control || {}).paused || {})[c.name]);
+  if (paused) card.last.textContent += ` · ${paused}`;
 
   // The 14-day strip: oldest to newest, today's cell from the live answer.
   const hist = HOME.data.history;
@@ -4087,21 +4466,23 @@ function renderHome() {
   const cams = h("div", {id: "home-cams"});
   const builds = homePanel("home-builds", "Latest builds", "daily", "All videos");
   const nights = homePanel("home-nights", "Build nights", "storage", "Storage");
+  const record = homePanel("home-record", "On-demand event");
   const coming = homePanel("home-coming", "Coming up", "forecast", "Forecast");
   const storage = homePanel("home-storage", "Storage", "storage", "Storage");
-  HOME.panels = {banner, tiles, cams, builds: builds.body, nights: nights.body, coming: coming.body, storage: storage.body};
+  HOME.rec = null;
+  HOME.panels = {banner, tiles, cams, record: record.body, builds: builds.body, nights: nights.body, coming: coming.body, storage: storage.body};
   HOME.root = h("div", {id: "home-view"},
     h("div", {class: "page-head"}, h("div", null,
       h("h2", {class: "page-title", text: "Home"}),
       h("div", {class: "page-sub", text: "How the cameras and builds are doing right now."}))),
     banner, tiles, cams,
-    h("div", {class: "home-columns"}, h("div", {class: "home-side"}, builds.el, nights.el), h("div", {class: "home-side"}, coming.el, storage.el)));
+    h("div", {class: "home-columns"}, h("div", {class: "home-side"}, record.el, builds.el, nights.el), h("div", {class: "home-side"}, coming.el, storage.el)));
   area.replaceChildren(HOME.root);
 
   // Paint every panel once (placeholders), then ask for the data. The cheap
   // current-state calls go first; the 14-day history is the slow one.
   Object.keys(HOME_RENDER).forEach(p => HOME_RENDER[p]());
-  ["today", "status", "builds", "storage", "forecast", "history"].forEach(homeFetch);
+  ["today", "status", "builds", "control", "storage", "forecast", "history"].forEach(homeFetch);
   HOME.lastPoll = Date.now();
   if (!HOME.timer) HOME.timer = setInterval(homeTick, M.HOME_POLL_MS);
 }
@@ -4131,7 +4512,7 @@ async function showBuildFailure(entry, opts) {
   // Nightly builds run under reolapse-daily, night-mode builds are started by
   // capture, and Rebuild / Redo previews by the web app: name all three.
   const logs = "Check the service logs for the reason: "
-    + "`journalctl -u reolapse-daily -u reolapse-web -u reolapse-capture`";
+    + "`journalctl -u reolapse-daily -u reolapse-build -u reolapse-web -u reolapse-capture`";
   const rebuildable = !readOnly && (kind === "daily" || kind === "yearly") && last.label;
   const trigger = (opts && opts.trigger) || document.getElementById("build-indicator");
   const again = await confirmDialog({
@@ -4166,7 +4547,10 @@ async function pollBuildStatus() {
     const running = s.state === "running";
     const last = s.last || {};
     _lastBuild = s.last || null;
-    const failed = !running && last.ok === false;
+    // Builds the web app or capture queued that the build runner has not started yet.
+    const queued = Array.isArray(s.queued) ? s.queued : [];
+    const waiting = !running && queued.length > 0;
+    const failed = !running && !waiting && last.ok === false;
     el.classList.toggle("build-failed", failed);
     // Keyboard users get the same details the click opens.
     if (failed) { el.setAttribute("role", "button"); el.tabIndex = 0; }
@@ -4181,6 +4565,21 @@ async function pollBuildStatus() {
       if (s.detail) el.append(` — ${s.detail}`);
       el.append("…");
       el.title = el.textContent.trim();   // full text when the header truncates
+      el.hidden = false;
+    } else if (waiting) {
+      // Queued, not started. Say since when once it has waited a little, so a
+      // build runner that is not running shows up instead of failing silently.
+      const first = queued[0];
+      const since = Date.parse(first.requested_at || "");
+      const late = Number.isFinite(since) && Date.now() - since > 60000;
+      el.textContent = "";
+      el.appendChild(h("span", {class: "build-dot", "aria-hidden": "true"}));
+      el.append(first.kind === "thumbs" ? "Queued: remaking hover previews"
+                                         : `Queued: ${first.kind} build${first.label ? " for " + first.label : ""}`);
+      if (queued.length > 1) el.append(` (+${queued.length - 1} more)`);
+      if (late) el.append(` since ${new Date(since).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})}`);
+      el.title = late ? "Waiting for the build runner (reolapse-build.service, or the scheduler in Docker)"
+                      : "Waiting for the build runner to start it";
       el.hidden = false;
     } else if (last.ok === false) {
       // A failed build used to render nothing at all -- the indicator simply

@@ -14,6 +14,10 @@ Thumbnails (poster + hover sprite) for videos built before they existed; the
 nightly daily build does this by itself, this is the manual form:
     python build_timelapse.py thumbs
 
+Builds queued by the web app and capture (run by reolapse-build.service, or by
+the scheduler in Docker):
+    python build_timelapse.py run-requests
+
 Only one build runs at a time (a lock file in the storage root). A second one
 exits 75 unless given --wait, which waits for the running build.
 """
@@ -38,13 +42,18 @@ try:
 except ImportError:  # Windows: no advisory locks, builds are not serialised
     fcntl = None
 
+import control
 import events
 from common import (NO_VIDEO_MARKERS, YEARLY_ARCHIVED_MARKER, build_lock_wait_minutes, build_status_path,
-                    camera_events_enabled, daily_retry_attempts, daily_retry_per_night,
+                    build_request_key, build_request_label, build_requests_dir,
+                    camera_events_enabled, daily_max_mismatched_frames, daily_retry_attempts,
+                    daily_retry_per_night, jpeg_size, vaapi_device, video_encoder,
+                    yearly_mismatched_resolution,
                     read_daily_retries, write_daily_retries,
                     camera_include_events_in_daily, camera_interval_seconds,
-                    event_gap_minutes, event_min_frames, load_config,
-                    local_today, mp4_duration_seconds, probe_frame_count, read_build_status,
+                    event_gap_minutes, event_max_frames, event_min_frames, load_config,
+                    local_today, mp4_duration_seconds, pending_build_requests, probe_frame_count,
+                    read_build_request, read_build_status, stray_build_request_entries,
                     record_build_history, remove_video_files, sidecar_path, snapshots_dir,
                     sprite_detail as sprite_detail_setting, sweep_orphan_sidecars,
                     clear_sprite_redo_request, read_sprite_redo_request,
@@ -218,6 +227,7 @@ def build_status(cfg, kind, label, history=True):
     # covers, and which of them failed. They only feed the history line.
     heartbeat.cameras = []
     heartbeat.failed = []
+    heartbeat.encoders = {}         # {camera: encoder name}, for the history line
     heartbeat()
     ok = True
     try:
@@ -236,15 +246,17 @@ def build_status(cfg, kind, label, history=True):
                 "finished_at": dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")}})
         if history:
             record_history(cfg, kind, label, heartbeat.cameras, ok, seconds,
-                           None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"))
+                           None if ok else ("cameras_failed" if heartbeat.failed else "interrupted"),
+                           encoders=heartbeat.encoders)
 
 
-def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, retry=False):
+def record_history(cfg, kind, label, cameras, ok, seconds, reason_key=None, retry=False, encoders=None):
     """Append to the build history (RL-24). Best-effort, like the status file: a
     history write must never turn a finished build into a failed one. Only a
     fixed reason phrase is stored (common.BUILD_REASONS); the cause is logged."""
     try:
-        record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key, retry=retry)
+        record_build_history(cfg, kind, label, cameras, ok, seconds, reason_key, retry=retry,
+                             encoders=encoders)
     except Exception:
         log.exception("could not record the build history")
 
@@ -712,14 +724,15 @@ def retry_unbuilt_days(cfg, today=None):
         cam = next(c for c in cfg["cameras"] if str(c.get("name")) == name)
         t0 = time.time()
         log.info("%s: retrying the missing daily video for %s (attempt %d)", name, date, counts[key])
+        encoders = {}
         try:
-            build_camera_day(cfg, cam, date, season_metadata(cfg, date))
+            note_encoder(encoders, name, build_camera_day(cfg, cam, date, season_metadata(cfg, date)))
         except Exception:
             log.exception("%s: retry of the daily build for %s failed", name, date)
         video = videos_dir(cfg) / name / "daily" / f"{date.isoformat()}.mp4"
         ok = video.exists()
         record_history(cfg, "daily", date.isoformat(), [name], ok, time.time() - t0,
-                       None if ok else "retry_failed", retry=True)
+                       None if ok else "retry_failed", retry=True, encoders=encoders)
         built += ok
     # Drop entries that are done (video exists) or moot (folder gone).
     live = {k: v for k, v in counts.items()
@@ -763,6 +776,127 @@ def nightly_maintenance(cfg):
         log.exception("orphan sidecar sweep failed (the daily build is unaffected)")
 
 
+# --- Build requests (RL-45) -----------------------------------------------------
+# The web app and capture queue builds as small JSON files (common.queue_build);
+# this runner is the process that executes them, so it is the only one that
+# needs the GPU. Every file is treated as hostile input: it is parsed by
+# common.read_build_request (size cap, whitelist, re-validation against the
+# CURRENT config) and the argv below is built from the cleaned values alone.
+
+
+def request_argv(request, config_path=None):
+    """The build_timelapse.py command line for one cleaned request. Nothing here
+    comes from a file except through common.clean_build_request's validation.
+    --camera uses the `=` form so a name that starts with a dash cannot be read
+    as an option."""
+    kind = request["kind"]
+    if kind == "daily":
+        args = ["daily", "--date", request["date"]]
+    elif kind == "yearly":
+        # --force: someone asking for this year by hand has already decided it
+        # is worth rendering, however few days it holds.
+        args = ["yearly", "--year", str(request["year"]), "--force"]
+    else:
+        args = ["thumbs", "--redo"]
+    if request["camera"]:
+        args.append(f"--camera={request['camera']}")
+    # --wait: the build waits for a running one (the nightly timers' too)
+    # instead of dropping the request.
+    args.append("--wait")
+    if config_path:
+        args += ["--config", str(config_path)]
+    return [sys.executable, str(Path(__file__).resolve()), *args]
+
+
+def _run_build_process(argv):
+    """Run one build as a child (it takes the build lock and records its own
+    history); returns its exit status. Output goes to the runner's own log."""
+    return subprocess.run(argv, stdin=subprocess.DEVNULL).returncode
+
+
+def _discard(path):
+    """Delete a queue entry; a directory is only logged (rmtree on a path an
+    unknown writer chose is not worth the risk). Returns True when it is gone."""
+    try:
+        if path.is_dir() and not path.is_symlink():
+            log.warning("build request directory %s is unexpected; leaving it", path.name)
+            return False
+        path.unlink()
+        return True
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        log.warning("could not delete %s: %s", path.name, exc)
+        return False
+
+
+def run_build_requests(cfg, config_path=None, run_build=None):
+    """Run every queued build request, oldest first, until the queue is empty.
+    Returns the number of builds started.
+
+    A request file is deleted AFTER its build ends (success or failure: the
+    child records the outcome in the build history as any build does); a crash
+    in between leaves it for the next run. Identical requests pending together
+    collapse into one build. A file that is not a valid request is deleted with
+    one warning and a history line, and never reaches a subprocess."""
+    run_build = run_build or _run_build_process
+    build_requests_dir(cfg).mkdir(parents=True, exist_ok=True, mode=0o750)
+    started = 0
+    stuck = set()                      # entries that would not delete: never retried in this run
+    while True:
+        for stray in stray_build_request_entries(cfg):
+            if stray.name in stuck:
+                continue
+            log.warning("removing unexpected entry %s from the build queue", stray.name)
+            if not _discard(stray):
+                stuck.add(stray.name)
+        pending = [p for p in pending_build_requests(cfg) if p.name not in stuck]
+        if not pending:
+            return started
+        path = pending[0]
+        request, problem = read_build_request(cfg, path)
+        if request is None:
+            log.warning("discarding build request %s: %s", path.name, problem)
+            record_history(cfg, "daily", "request", [], False, 0, "invalid_request")
+            if not _discard(path):
+                stuck.add(path.name)
+            continue
+        key = build_request_key(request)
+        twins = []
+        for other in pending[1:]:
+            other_request, _problem = read_build_request(cfg, other)
+            if other_request is not None and build_request_key(other_request) == key:
+                twins.append(other)
+        argv = request_argv(request, config_path)
+        log.info("running queued %s build for %s (%s, requested by %s)", request["kind"],
+                 build_request_label(request), request["camera"] or "all cameras",
+                 request["source"] or "unknown")
+        began = time.time()
+        try:
+            status = run_build(argv)
+            started += 1
+            if status:
+                log.warning("queued %s build for %s exited with status %s",
+                            request["kind"], build_request_label(request), status)
+        except Exception:
+            log.exception("could not run the queued %s build for %s", request["kind"],
+                          build_request_label(request))
+            record_history(cfg, request["kind"], build_request_label(request),
+                           [request["camera"]] if request["camera"] else [], False,
+                           time.time() - began, "failed")
+        # Only reached when the build ended (or could not start): a crash of the
+        # runner itself (BaseException: killed, interrupted) skips this and leaves
+        # the request for the next run.
+        for done in [path, *twins]:
+            if not _discard(done):
+                stuck.add(done.name)
+
+
+def cmd_run_requests(cfg, args):
+    count = run_build_requests(cfg, getattr(args, "config", None))
+    log.info("build queue empty: %d queued build(s) run", count)
+
+
 def cmd_thumbs(cfg, args):
     if getattr(args, "redo", False):
         try:
@@ -784,9 +918,202 @@ X264_PRESETS = ("ultrafast", "superfast", "veryfast", "faster", "fast",
                 "medium", "slow", "slower", "veryslow")
 
 
+# --- Encoder choice and the ffmpeg command (RL-45) -----------------------------
+VAAPI_MAX_WIDTH = 4096              # Intel and AMD H.264 hardware encoders reject wider
+VAAPI_PROBE_TIMEOUT_SECONDS = 60
+VAAPI_NO_DRIVER_IN_CONTAINER = "no driver for this GPU (the image ships Intel's driver only)"
+VAAPI_NO_DRIVER = "no VA driver for this GPU (install intel-media-va-driver for an Intel GPU)"
+
+
+class VideoEncoder:
+    """Which encoder a video is made with. `mode` is the VAAPI rate-control
+    mode the probe found working ("qvbr" or "vbr"); None for libx264."""
+
+    def __init__(self, name, device=None, mode=None, reason=None):
+        self.name, self.device, self.mode, self.reason = name, device, mode, reason
+
+    def __repr__(self):
+        return f"VideoEncoder({self.name!r}, {self.device!r}, {self.mode!r})"
+
+
+SOFTWARE_ENCODER = VideoEncoder("libx264")
+
+_VAAPI_PROBES = {}                  # device -> (capability or None, reason or None)
+_ENCODER_ANNOUNCED = set()          # one info line per process, i.e. per build
+
+
+def _probe_command(device, rate_control):
+    return ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-vaapi_device", device,
+            "-f", "lavfi", "-i", "testsrc2=s=256x144:r=10", "-frames:v", "10",
+            "-vf", "format=nv12,hwupload", "-c:v", "h264_vaapi", *rate_control,
+            "-f", "null", "-"]
+
+
+# What the probe tries, best first. QVBR honours both a quality target and a
+# bitrate ceiling (the right mode for a capped timelapse); plain VBR honours
+# the ceiling only.
+_PROBE_MODES = (("qvbr", ["-rc_mode", "QVBR", "-global_quality", "20",
+                          "-b:v", "1M", "-maxrate", "1M", "-bufsize", "2M"]),
+                ("vbr", ["-rc_mode", "VBR", "-b:v", "1M", "-maxrate", "1M", "-bufsize", "2M"]))
+
+
+def vaapi_probe(device):
+    """(capability, reason) for `device`, cached for the life of the process.
+
+    capability is None, "qvbr" or "vbr"; `reason` is a short fixed phrase when
+    it is None. Tiny test encodes (10 frames of lavfi testsrc2) are the only
+    way to know: the node can exist and the driver still refuse H.264 encode."""
+    if device in _VAAPI_PROBES:
+        return _VAAPI_PROBES[device]
+    result = _vaapi_probe_uncached(device)
+    _VAAPI_PROBES[device] = result
+    return result
+
+
+def _vaapi_probe_uncached(device):
+    if not os.path.exists(device):
+        return None, "missing device"
+    if not os.access(device, os.R_OK | os.W_OK):
+        return None, "permission denied"
+    try:
+        listing = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"], capture_output=True,
+                                 text=True, timeout=VAAPI_PROBE_TIMEOUT_SECONDS,
+                                 stdin=subprocess.DEVNULL).stdout
+    except (OSError, subprocess.SubprocessError):
+        listing = ""
+    if "h264_vaapi" not in listing:
+        return None, "no h264_vaapi in ffmpeg"
+    no_driver = False
+    for mode, rate_control in _PROBE_MODES:
+        try:
+            subprocess.run(_probe_command(device, rate_control), check=True, capture_output=True,
+                           timeout=VAAPI_PROBE_TIMEOUT_SECONDS, stdin=subprocess.DEVNULL)
+            return mode, None
+        except subprocess.CalledProcessError as exc:
+            text = (exc.stderr or b"").decode("utf-8", "replace")
+            if "Failed to initialise VAAPI" in text or "vaInitialize" in text:
+                no_driver = True
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if no_driver:
+        return None, (VAAPI_NO_DRIVER_IN_CONTAINER if os.environ.get("REOLAPSE_CONTAINER") == "1"
+                      else VAAPI_NO_DRIVER)
+    return None, "probe encode failed"
+
+
+def vaapi_capability(device):
+    """None, "qvbr" or "vbr": what the GPU at `device` can do (see vaapi_probe)."""
+    return vaapi_probe(device)[0]
+
+
+def reset_encoder_state():
+    """Forget probe results and announcements (tests; a long-lived process)."""
+    _VAAPI_PROBES.clear()
+    _ENCODER_ANNOUNCED.clear()
+
+
+def _announce(line):
+    if line not in _ENCODER_ANNOUNCED:
+        _ENCODER_ANNOUNCED.add(line)
+        log.info("%s", line)
+
+
+def encoder_for(cfg):
+    """The VideoEncoder for this build, from daily_video.encoder and the probe.
+    Logs one info line per process saying what was chosen and, when it is
+    software, why."""
+    if video_encoder(cfg, warn=log.warning) == "software":
+        _announce("encoder: libx264 (daily_video.encoder is software)")
+        return SOFTWARE_ENCODER
+    device = vaapi_device(cfg, warn=log.warning)
+    mode, reason = vaapi_probe(device)
+    if mode is None:
+        _announce(f"encoder: libx264 (VAAPI unavailable: {reason})")
+        return VideoEncoder("libx264", reason=reason)
+    _announce(f"encoder: h264_vaapi ({mode.upper()}) on {device}")
+    return VideoEncoder("h264_vaapi", device, mode)
+
+
+def _even_floor(value):
+    return max(2, int(value + 1e-9) // 2 * 2)
+
+
+def encode_size(size, max_height=0, max_width=0):
+    """(w, h) a video of `size` frames is encoded at: no taller than
+    `max_height` and no wider than `max_width` (0 = no limit), aspect kept,
+    both dimensions even (yuv420p/nv12 need that)."""
+    w, h = size
+    scale = 1.0
+    if max_height and h > max_height:
+        scale = min(scale, max_height / h)
+    if max_width and w > max_width:
+        scale = min(scale, max_width / w)
+    if scale == 1.0:
+        return _even_floor(w), _even_floor(h)
+    return _even_floor(w * scale), _even_floor(h * scale)
+
+
+def encode_command(tmp, part_path, encoder, *, size, fps, crf, deflicker_size, max_height,
+                   max_bitrate_mbps, metadata, preset):
+    """The ffmpeg argv that encodes the numbered frames in `tmp` into `part_path`."""
+    vaapi = encoder.name == "h264_vaapi"
+    filters = []
+    # Scale BEFORE deflicker. deflicker buffers `size` whole frames, and
+    # buffering them at source resolution is what dominates this filter
+    # graph's memory: a 5120x1920 camera holds ~147 MB in the window
+    # alone, which on a small host pushes the encode into swap and makes
+    # the build I/O-bound rather than CPU-bound. Downscaling first roughly
+    # halves that. It is smoothing exposure flicker between frames, which
+    # works the same after a resize. The size is computed here, in Python,
+    # so the hardware path's width limit applies to it too.
+    if size:
+        out_w, out_h = encode_size(size, max_height, VAAPI_MAX_WIDTH if vaapi else 0)
+        filters.append(f"scale={out_w}:{out_h}")
+    elif max_height:
+        filters.append(f"scale=-2:min(ih\\,{max_height})")
+    if deflicker_size and deflicker_size > 1:
+        filters.append(f"deflicker=mode=pm:size={deflicker_size}")
+    filters.append("format=nv12,hwupload" if vaapi else "format=yuv420p")
+
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y"]
+    if vaapi:
+        cmd += ["-vaapi_device", encoder.device]
+    cmd += ["-framerate", str(fps), "-i", str(tmp / "%06d.jpg"), "-vf", ",".join(filters)]
+    capped = bool(max_bitrate_mbps and max_bitrate_mbps > 0)
+    # bufsize at 2x maxrate: lets a busy stretch borrow from quiet ones while
+    # keeping the average a browser has to stream bounded.
+    if vaapi:
+        cmd += ["-c:v", "h264_vaapi"]
+        if capped and encoder.mode == "qvbr":
+            cmd += ["-rc_mode", "QVBR", "-global_quality", str(crf),
+                    "-b:v", f"{max_bitrate_mbps}M", "-maxrate", f"{max_bitrate_mbps}M",
+                    "-bufsize", f"{max_bitrate_mbps * 2}M"]
+        elif capped:
+            cmd += ["-rc_mode", "VBR", "-b:v", f"{max_bitrate_mbps}M",
+                    "-maxrate", f"{max_bitrate_mbps}M", "-bufsize", f"{max_bitrate_mbps * 2}M"]
+        else:
+            cmd += ["-rc_mode", "CQP", "-qp", str(crf)]
+    else:
+        cmd += ["-c:v", "libx264", "-preset", preset, "-crf", str(crf)]
+        if capped:
+            cmd += ["-maxrate", f"{max_bitrate_mbps}M", "-bufsize", f"{max_bitrate_mbps * 2}M"]
+    for key, value in (metadata or {}).items():
+        cmd += ["-metadata", f"{key}={value}"]
+    # use_metadata_tags: the mov/mp4 muxer otherwise only writes a fixed
+    # whitelist of "known" keys (comment, artist, ...) and silently drops
+    # anything else, including custom keys like "season".
+    movflags = "+faststart+use_metadata_tags" if metadata else "+faststart"
+    # -f mp4 is required, not decorative: ffmpeg picks its muxer from the
+    # output extension, and ".part" maps to nothing ("Unable to choose an
+    # output format"). The suffix has to stay non-.mp4 so a half-written
+    # file never matches the *.mp4 globs the web UI and pruning walk.
+    return cmd + ["-movflags", movflags, "-f", "mp4", str(part_path)]
+
+
 def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=0,
                 max_bitrate_mbps=0, metadata=None, preset="medium", progress=None,
-                frame_clock=None, sprite_detail="fast"):
+                frame_clock=None, sprite_detail="fast", target_size=None, encoder=None):
     """Encode an ordered list of JPEGs into an mp4.
 
     Frames are hardlinked (copy fallback) into a temp dir as a numbered
@@ -818,6 +1145,15 @@ def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=
     failure is logged and never fails the build. `sprite_detail` ("fast" or
     "exact", storage.sprite_detail) is passed in by the caller, as `frame_clock`
     is, so this function never reads the config itself.
+
+    `target_size` ((w, h), from split_by_resolution) is the size every staged
+    frame must have: a frame of another size is staged as a pre-scaled copy
+    (the original is never touched), and one that cannot be scaled is skipped.
+    ffmpeg must never see two sizes in one sequence (#73).
+
+    `encoder` is a VideoEncoder from encoder_for(cfg) (None = libx264). A VAAPI
+    encode that fails, or that fails the frame-count check, is retried once with
+    libx264. Returns the name of the encoder that produced the video.
     """
     if preset not in X264_PRESETS:
         log.warning("unknown preset %r, falling back to medium", preset)
@@ -825,76 +1161,76 @@ def build_video(frames, out_path: Path, *, fps, crf, deflicker_size, max_height=
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="timelapse_", dir=out_path.parent) as tmp:
         tmp = Path(tmp)
-        for i, src in enumerate(frames):
-            dst = tmp / f"{i:06d}.jpg"
+        staged = []
+        for src in frames:
+            dst = tmp / f"{len(staged):06d}.jpg"
+            if target_size is not None:
+                size = jpeg_size(src)
+                if size != target_size:
+                    if size is None or not prescale_frame(src, dst, size, target_size):
+                        log.warning("skipping %s: could not bring it to %dx%d",
+                                    Path(src).name, target_size[0], target_size[1])
+                        dst.unlink(missing_ok=True)
+                        continue
+                    staged.append(src)
+                    continue
             try:
                 os.link(src, dst)
             except OSError:
                 shutil.copy2(src, dst)
+            staged.append(src)
+        frames = staged
 
-        filters = []
-        # Scale BEFORE deflicker. deflicker buffers `size` whole frames, and
-        # buffering them at source resolution is what dominates this filter
-        # graph's memory: a 5120x1920 camera holds ~147 MB in the window
-        # alone, which on a small host pushes the encode into swap and makes
-        # the build I/O-bound rather than CPU-bound. Downscaling first roughly
-        # halves that. It is smoothing exposure flicker between frames, which
-        # works the same after a resize.
-        if max_height:
-            filters.append(f"scale=-2:min(ih\\,{max_height})")
-        if deflicker_size and deflicker_size > 1:
-            filters.append(f"deflicker=mode=pm:size={deflicker_size}")
-        filters.append("format=yuv420p")
+        # The frame size every staged frame now has: the caller's target_size,
+        # else whatever the first frame is (a caller that did not check sizes).
+        size = (target_size or jpeg_size(frames[0])) if frames else None
 
-        cmd = [
-            "ffmpeg", "-hide_banner", "-loglevel", "warning", "-y",
-            "-framerate", str(fps),
-            "-i", str(tmp / "%06d.jpg"),
-            "-vf", ",".join(filters),
-            "-c:v", "libx264", "-preset", preset, "-crf", str(crf),
-        ]
-        if max_bitrate_mbps and max_bitrate_mbps > 0:
-            # bufsize at 2x maxrate: lets a busy stretch borrow from quiet
-            # ones while keeping the average a browser has to stream bounded.
-            cmd += ["-maxrate", f"{max_bitrate_mbps}M",
-                    "-bufsize", f"{max_bitrate_mbps * 2}M"]
-        for key, value in (metadata or {}).items():
-            cmd += ["-metadata", f"{key}={value}"]
-        # use_metadata_tags: the mov/mp4 muxer otherwise only writes a fixed
-        # whitelist of "known" keys (comment, artist, ...) and silently drops
-        # anything else, including custom keys like "season".
-        movflags = "+faststart+use_metadata_tags" if metadata else "+faststart"
         # Encode to a temp name and rename in only once the result is verified.
         # ffmpeg writes its output in place, so encoding straight to out_path
         # publishes a half-written file for the whole run -- long enough for
         # prune_old_snapshots to accept it as "built" and delete the source
         # frames while they are still being read.
         part_path = out_path.with_name(out_path.name + ".part")
-        # -f mp4 is required, not decorative: ffmpeg picks its muxer from the
-        # output extension, and ".part" maps to nothing ("Unable to choose an
-        # output format"). The suffix has to stay non-.mp4 so a half-written
-        # file never matches the *.mp4 globs the web UI and pruning walk.
-        cmd += ["-movflags", movflags, "-f", "mp4", str(part_path)]
-        try:
-            run_ffmpeg(cmd, total=len(frames), progress=progress)
+        # A VAAPI encode that fails is retried once in software (RL-45): the GPU
+        # must never be the reason a day has no video.
+        encoder = encoder if (encoder and size) else SOFTWARE_ENCODER     # VAAPI needs an explicit size
+        attempts = [encoder] + ([SOFTWARE_ENCODER] if encoder.name == "h264_vaapi" else [])
+        used = None
+        for number, enc in enumerate(attempts):
+            cmd = encode_command(tmp, part_path, enc, size=size, fps=fps, crf=crf,
+                                 deflicker_size=deflicker_size, max_height=max_height,
+                                 max_bitrate_mbps=max_bitrate_mbps, metadata=metadata, preset=preset)
+            try:
+                run_ffmpeg(cmd, total=len(frames), progress=progress)
 
-            # The image2 demuxer stops at the first frame it cannot decode and
-            # still exits 0, so a single corrupt JPEG yields a truncated video
-            # that looks like a clean build. Check what actually came out.
-            # deflicker buffers a window, so allow for that many frames.
-            encoded = probe_frame_count(part_path)
-            tolerance = max(1, deflicker_size or 0)
-            if encoded is not None and encoded < len(frames) - tolerance:
-                raise RuntimeError(
-                    f"encoded only {encoded} of {len(frames)} frames -- an "
-                    f"unreadable input frame stopped the encode early")
-            size_mb = part_path.stat().st_size / 1e6
-            os.replace(part_path, out_path)
-        except BaseException:
-            part_path.unlink(missing_ok=True)
-            raise
-    log.info("wrote %s (%d frames, %.1f MB)", out_path, len(frames), size_mb)
+                # The image2 demuxer stops at the first frame it cannot decode and
+                # still exits 0, so a single corrupt JPEG yields a truncated video
+                # that looks like a clean build. Check what actually came out.
+                # deflicker buffers a window, so allow for that many frames.
+                encoded = probe_frame_count(part_path)
+                tolerance = max(1, deflicker_size or 0)
+                if encoded is not None and encoded < len(frames) - tolerance:
+                    raise RuntimeError(
+                        f"encoded only {encoded} of {len(frames)} frames \u2014 ffmpeg stopped "
+                        f"early or dropped frames (an unreadable frame, or the resolution "
+                        f"changed mid-sequence)")
+                size_mb = part_path.stat().st_size / 1e6
+                os.replace(part_path, out_path)
+                used = enc
+                break
+            except BaseException as exc:
+                part_path.unlink(missing_ok=True)
+                if enc.name == "h264_vaapi" and number + 1 < len(attempts) \
+                        and isinstance(exc, (subprocess.CalledProcessError, RuntimeError)):
+                    why = (f"ffmpeg exited with status {exc.returncode}"
+                           if isinstance(exc, subprocess.CalledProcessError) else str(exc))
+                    log.warning("%s: hardware encode failed (%s); retrying with libx264",
+                                out_path.name, why)
+                    continue
+                raise
+    log.info("wrote %s (%d frames, %.1f MB, %s)", out_path, len(frames), size_mb, used.name)
     finish_sidecars(out_path, frames, frame_clock, sprite_detail)
+    return used.name
 
 
 def max_bitrate_mbps(cfg):
@@ -905,7 +1241,8 @@ def max_bitrate_mbps(cfg):
 
 
 def usable_frame(path) -> bool:
-    """False for a frame ffmpeg cannot possibly decode: empty, or not a JPEG.
+    """False for a frame ffmpeg cannot possibly decode: empty, not a JPEG, or a
+    JPEG whose frame header cannot be read (truncated before it).
 
     The image2 demuxer stops at the first such frame, so one of these in a
     build's input fails the whole encode. A disk that filled up before
@@ -913,11 +1250,7 @@ def usable_frame(path) -> bool:
     them reached the permanent yearly archive -- where, unlike a day's
     snapshots, nothing ever ages them out.
     """
-    try:
-        with open(path, "rb") as f:
-            return f.read(2) == b"\xff\xd8"
-    except OSError:
-        return False
+    return jpeg_size(path) is not None
 
 
 def usable_frames(frames, what):
@@ -927,9 +1260,101 @@ def usable_frames(frames, what):
         (good if usable_frame(f) else bad).append(f)
     if bad:
         bad = [f.name for f in bad]
-        log.warning("%s: skipping %d unreadable frame(s) (empty or not a JPEG): %s%s",
+        log.warning("%s: skipping %d unreadable frame(s) (unreadable or not a JPEG): %s%s",
                     what, len(bad), ", ".join(bad[:5]), " ..." if len(bad) > 5 else "")
     return good
+
+
+def split_by_resolution(frames):
+    """(target_size, matching, mismatched) for a list of frame paths.
+
+    The target is the most common frame size (a tie goes to the larger pixel
+    area); `matching` keeps the input order. A frame whose size cannot be read
+    counts as mismatched (usable_frames normally removed those already).
+    A resolution change inside an image sequence makes ffmpeg reconfigure its
+    filter graph, and deflicker loses its buffered window when that happens
+    (#73), so the odd frames have to be dealt with before ffmpeg reads them.
+    """
+    sizes = [jpeg_size(f) for f in frames]
+    counts = {}
+    for size in sizes:
+        if size is not None:
+            counts[size] = counts.get(size, 0) + 1
+    if not counts:
+        return None, [], list(frames)
+    target = max(counts, key=lambda s: (counts[s], s[0] * s[1]))
+    matching = [f for f, size in zip(frames, sizes) if size == target]
+    mismatched = [f for f, size in zip(frames, sizes) if size != target]
+    return target, matching, mismatched
+
+
+def describe_sizes(frames):
+    """`3840x2160` or `3840x2160 (2), 640x360 (1)` for the sizes found in `frames`."""
+    counts = {}
+    for f in frames:
+        size = jpeg_size(f)
+        label = f"{size[0]}x{size[1]}" if size else "unknown size"
+        counts[label] = counts.get(label, 0) + 1
+    if len(counts) == 1:
+        return next(iter(counts))
+    return ", ".join(f"{label} ({n})" for label, n in sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
+def apply_resolution_policy(cfg, frames, what):
+    """(frames, target_size) for a daily video or an event clip's day (RL-46).
+
+    Frames of another size than the day's usual one are skipped when there are
+    at most daily_video.max_mismatched_frames of them (a short stretch, e.g. a
+    camera that briefly reported its sub-stream), and resized to the usual size
+    when there are more (a day that really changed resolution). Either way the
+    build goes on; resolution never fails it."""
+    target, matching, mismatched = split_by_resolution(frames)
+    if not mismatched or target is None:
+        return frames, target
+    limit = daily_max_mismatched_frames(cfg, warn=log.warning)
+    names = ", ".join(f.name for f in mismatched[:5]) + (" ..." if len(mismatched) > 5 else "")
+    if len(mismatched) <= limit:
+        log.warning("%s: skipping %d frame(s) at %s (the day is %dx%d): %s",
+                    what, len(mismatched), describe_sizes(mismatched), target[0], target[1], names)
+        return matching, target
+    log.warning("%s: %d frames at another resolution, more than "
+                "daily_video.max_mismatched_frames (%d): resizing them to %dx%d instead of skipping",
+                what, len(mismatched), limit, target[0], target[1])
+    return frames, target
+
+
+# Within this relative difference in aspect ratio an odd-sized frame is stretched
+# to the target size; beyond it, it is letterboxed (black bars) so it is not
+# distorted. A guard on geometry, not a cap, so a constant rather than a setting.
+ASPECT_STRETCH_TOLERANCE = 0.02
+PRESCALE_TIMEOUT_SECONDS = 120
+
+
+def prescale_filter(src_size, target_size):
+    """ffmpeg -vf to bring a frame of `src_size` to exactly `target_size`."""
+    tw, th = target_size
+    sw, sh = src_size
+    if abs((sw / sh) / (tw / th) - 1) <= ASPECT_STRETCH_TOLERANCE:
+        return f"scale={tw}:{th}"
+    return (f"scale={tw}:{th}:force_original_aspect_ratio=decrease,"
+            f"pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2")
+
+
+def prescale_frame(src, dst, src_size, target_size):
+    """Write a copy of `src` scaled to exactly `target_size` at `dst`. True when
+    a non-empty file was written; failures are logged and return False, so the
+    caller can skip the frame."""
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+           "-vf", prescale_filter(src_size, target_size), "-q:v", "2", "-frames:v", "1", str(dst)]
+    try:
+        subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, capture_output=True,
+                       timeout=PRESCALE_TIMEOUT_SECONDS)
+        return Path(dst).is_file() and Path(dst).stat().st_size > 0
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        detail = (getattr(exc, "stderr", None) or b"").decode("utf-8", "replace").strip()[-200:]
+        log.warning("could not resize %s to %dx%d, skipping it: %s",
+                    Path(src).name, target_size[0], target_size[1], detail or exc)
+        return False
 
 
 def select_evenly(frames, n):
@@ -1069,7 +1494,8 @@ def cmd_daily(cfg, args):
 
                 try:
                     beat()
-                    build_camera_day(cfg, cam, date, season, progress=beat)
+                    note_encoder(heartbeat.encoders, cam["name"],
+                                 build_camera_day(cfg, cam, date, season, progress=beat))
                 except Exception:
                     # One camera's unreadable frame must not cost every camera
                     # after it in the list. Record it and carry on; the build
@@ -1123,8 +1549,19 @@ def cmd_daily(cfg, args):
         nightly_maintenance(cfg)
 
 
+def note_encoder(encoders, camera, used):
+    """Record which encoder made a camera's video in `encoders` ({camera: name});
+    a camera whose videos used both encoders reads "mixed"."""
+    if encoders is None or not used:
+        return
+    previous = encoders.get(camera)
+    encoders[camera] = used if previous in (None, used) else "mixed"
+
+
 def build_camera_day(cfg, cam, date, season, progress=None):
     """Build one camera's daily video for `date`, then archive its yearly frames.
+    Returns the name of the encoder that made the video (None when no video was
+    built).
 
     Split out of cmd_daily so each camera can be isolated behind its own
     try/except -- see the caller.
@@ -1132,11 +1569,17 @@ def build_camera_day(cfg, cam, date, season, progress=None):
     # Filtered once here so neither the daily video nor the yearly archive
     # ever sees a frame ffmpeg cannot read.
     frames = usable_frames(day_frames(cfg, cam["name"], date), f"{cam['name']} {date}")
+    # Frames of another resolution than the day's usual one are skipped (or
+    # resized, past daily_video.max_mismatched_frames) HERE, before the yearly
+    # archive copies anything: a skipped frame is not archived either (RL-46).
+    frames, target_size = apply_resolution_policy(cfg, frames, f"{cam['name']} {date}")
+    used = None
     if len(frames) < MIN_FRAMES:
         log.warning("%s: only %d frame(s) for %s, skipping", cam["name"], len(frames), date)
-        return
-    tags = daily_exclusion_tags(cfg, cam)
-    daily_frames = frames_outside_spans(cfg, date, frames, tags) if tags else frames
+        return used
+    tags, explicit_only, od_tags = daily_exclusion_plan(cfg, cam)
+    daily_frames = (frames_outside_spans(cfg, date, frames, tags, cam["name"], explicit_only, od_tags)
+                    if tags or od_tags else frames)
     dropped = len(frames) - len(daily_frames)
     if dropped:
         log.info("%s: excluded %d event-burst frame(s) from the daily video for %s "
@@ -1152,7 +1595,7 @@ def build_camera_day(cfg, cam, date, season, progress=None):
     else:
         d = cfg["daily_video"]
         out = videos_dir(cfg) / cam["name"] / "daily" / f"{date.isoformat()}.mp4"
-        build_video(
+        used = build_video(
             daily_frames, out,
             fps=d["fps"], crf=d["crf"],
             deflicker_size=d.get("deflicker_size", 0),
@@ -1163,8 +1606,11 @@ def build_camera_day(cfg, cam, date, season, progress=None):
             progress=progress,
             frame_clock={"date": date.isoformat(), "tz": events.resolve_timezone(cfg)},
             sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
+            target_size=target_size,
+            encoder=encoder_for(cfg),
         )
     archive_yearly_frames(cfg, cam["name"], date, frames)
+    return used
 
 
 def record_build_time(cfg, date, seconds, keep_last=60):
@@ -1284,7 +1730,18 @@ def sync_events_index(cfg):
     return dropped
 
 
-def tag_spans(cfg, date, tag, gap_minutes=None):
+def tag_spans(cfg, date, tag, gap_minutes=None, camera=None, explicit_only=False):
+    return _tag_spans(cfg, date, tag, gap_minutes, camera, explicit_only)
+
+
+def on_demand_spans(cfg, date, tag, camera):
+    """When an on-demand event carried `tag` on `camera` (RL-50): spans from the
+    log entries whose `on_demand` record lists the camera for the tag. Logs
+    written before on-demand events recorded it give none."""
+    return _tag_spans(cfg, date, tag, None, camera, False, on_demand_only=True)
+
+
+def _tag_spans(cfg, date, tag, gap_minutes, camera, explicit_only, on_demand_only=False):
     """Reconstruct when a tag was active on a date from the conditions log.
 
     The log records tag-set *changes*, so state at midnight is seeded from
@@ -1295,6 +1752,17 @@ def tag_spans(cfg, date, tag, gap_minutes=None):
     daily-video-event-frames) frames_outside_spans — agree per tag without
     either needing to remember to pass it. The explicit parameter stays for
     one-off overrides and manual testing.
+
+    `camera` matters for tags limited to some cameras (a manual event for one
+    camera): a log entry may carry `scope: {tag: [cameras]}`, and then the tag
+    counts for `camera` only when it is listed. An entry with no scope for the
+    tag means every camera, so every log written before scopes existed reads
+    exactly as it did. With no `camera`, scope is ignored.
+
+    `explicit_only` (RL-50) counts an entry only when its scope for the tag
+    NAMES `camera`: how a camera that opted out of events gets spans for the
+    on-demand events that name it and never for the weather. (on_demand_spans
+    is the same reconstruction over the `on_demand` record instead of scope.)
     """
     if gap_minutes is None:
         gap_minutes = event_gap_minutes(cfg, tag)
@@ -1320,15 +1788,28 @@ def tag_spans(cfg, date, tag, gap_minutes=None):
 
     day_start = dt.datetime.combine(date, dt.time.min)
 
+    def covers(entry):
+        if tag not in entry["tags"]:
+            return False
+        if on_demand_only:
+            od = entry.get("on_demand")
+            listed = od.get(tag) if isinstance(od, dict) else None
+            return isinstance(listed, list) and camera in listed
+        scope = entry.get("scope")
+        limited = scope.get(tag) if isinstance(scope, dict) else None
+        if explicit_only:
+            return isinstance(limited, list) and camera in limited
+        return camera is None or not isinstance(limited, list) or camera in limited
+
     active_since = None
     prev = entries(date - dt.timedelta(days=1))
-    if prev and tag in prev[-1]["tags"]:
+    if prev and covers(prev[-1]):
         active_since = day_start
 
     spans = []
     for entry in entries(date):
         ts = dt.datetime.strptime(entry["ts"], "%Y-%m-%d %H:%M:%S")
-        has = tag in entry["tags"]
+        has = covers(entry)
         if has and active_since is None:
             active_since = ts
         elif not has and active_since is not None:
@@ -1375,17 +1856,54 @@ def daily_exclusion_tags(cfg, cam):
     burst = ecfg.get("burst_interval_seconds")
     if burst is None or burst >= camera_interval_seconds(cfg, cam):
         return []
-    return events.effective_tags(cfg, "burst_tags")
+    # A manual event (RL-42) always bursts the cameras it covers, so its frames
+    # are extra frames too, whatever burst_tags says. They are only taken out of
+    # the daily video while they get a clip of their own: with
+    # control.manual_event_clip off they would otherwise land in no video at all
+    # (the Config page and wiki promise that turning clips off keeps them).
+    tags = events.effective_tags(cfg, "burst_tags")
+    if control.MANUAL_TAG in tags or not control.manual_clip_enabled(cfg):
+        return tags
+    return tags + [control.MANUAL_TAG]
 
 
-def frames_outside_spans(cfg, date, frames, tags):
+def daily_exclusion_plan(cfg, cam):
+    """(tags, explicit_only, on_demand_tags) for taking event frames out of this
+    camera's daily video, extending daily_exclusion_tags for on-demand events
+    (RL-50): a camera that opted out of events gets exactly the spans an
+    on-demand event named it for (only tags that get a clip, so frames never land
+    in no video), and any camera also loses the stretches of an on-demand event
+    whose tag is not a burst tag."""
+    if camera_include_events_in_daily(cfg, cam):
+        return [], False, []
+    ecfg = cfg.get("events") or {}
+    burst = ecfg.get("burst_interval_seconds")
+    if burst is None or burst >= camera_interval_seconds(cfg, cam):
+        return [], False, []
+    clip_tags = [t for t in control.event_tags(cfg)
+                 if t != control.MANUAL_TAG or control.manual_clip_enabled(cfg)]
+    if not camera_events_enabled(cfg, cam):
+        return clip_tags, True, []
+    tags = daily_exclusion_tags(cfg, cam)
+    return tags, False, [t for t in clip_tags if t not in tags]
+
+
+def frames_outside_spans(cfg, date, frames, tags, camera=None, explicit_only=False,
+                         on_demand_tags=()):
     """`frames` minus any whose HHMMSS stem falls inside an active span of
     `tags` on `date`. Same span reconstruction (and 20-minute gap merge) the
     event clips use, so a frame is excluded from the daily video exactly when
-    it's inside the span that produced an event clip."""
+    it's inside the span that produced an event clip. `camera` applies a tag's
+    per-camera scope (see tag_spans). `explicit_only` is for a camera that opted
+    out of events (only spans an on-demand event named it for), and
+    `on_demand_tags` are further tags whose on-demand stretches alone are taken
+    out (an on-demand event's tag that is not a burst tag)."""
     windows = []
     for tag in tags:
-        for start, end in tag_spans(cfg, date, tag):
+        for start, end in tag_spans(cfg, date, tag, camera=camera, explicit_only=explicit_only):
+            windows.append((start.strftime("%H%M%S"), end.strftime("%H%M%S")))
+    for tag in on_demand_tags:
+        for start, end in on_demand_spans(cfg, date, tag, camera):
             windows.append((start.strftime("%H%M%S"), end.strftime("%H%M%S")))
     if not windows:
         return list(frames)
@@ -1428,7 +1946,49 @@ def pad_to_min_frames(all_frames, start_hhmmss, end_hhmmss, min_frames):
     return all_frames[lo:hi + 1]
 
 
-def build_event_videos(cfg, date, camera=None):
+def subsample_evenly(frames, n):
+    """`frames` unchanged when it already fits in `n`; else exactly `n` frames
+    spread evenly across the whole list (first and last always kept, order
+    kept, no duplicates). n == 1 gives the first frame (RL-57)."""
+    if n >= len(frames):
+        return frames
+    if n <= 1:
+        return frames[:1]
+    last = len(frames) - 1
+    return [frames[round(i * last / (n - 1))] for i in range(n)]
+
+
+def trim_for_on_demand(cfg, date, camera, spans_by_tag):
+    """`spans_by_tag` with the on-demand stretches of OTHER tags cut out of each
+    tag's spans (RL-50 D8). A span wholly inside one is dropped; a frame boundary
+    second is kept out of both sides. Logs written before on-demand events
+    recorded `on_demand` have no such stretches, so nothing changes for them."""
+    cuts = {t: on_demand_spans(cfg, date, t, camera)
+            for t in spans_by_tag}
+    if not any(cuts.values()):
+        return spans_by_tag
+    one = dt.timedelta(seconds=1)
+    out = {}
+    for tag, spans in spans_by_tag.items():
+        others = sorted(c for t, cs in cuts.items() if t != tag for c in cs)
+        pieces = list(spans)
+        for lo, hi in others:
+            nxt = []
+            for start, end in pieces:
+                if hi < start or lo > end:
+                    nxt.append((start, end))
+                    continue
+                if start < lo:
+                    nxt.append((start, lo - one))
+                if end > hi:
+                    nxt.append((hi + one, end))
+            pieces = nxt
+        out[tag] = pieces
+    return out
+
+
+def build_event_videos(cfg, date, camera=None, encoders=None):
+    """`encoders`, when given, is filled with {camera: encoder name} for the clips built."""
     ev = cfg.get("events_video") or {}
     tags = events.effective_tags(cfg, "video_tags")
     if not tags:
@@ -1436,31 +1996,68 @@ def build_event_videos(cfg, date, camera=None):
     min_frames = event_min_frames(cfg)
     index_path = cfg["storage"]["root"] / "events.jsonl"
 
-    # Drop stale index entries for this date before re-adding (rebuild-safe)
+    # Drop this date's index entries for the cameras being rebuilt before
+    # re-adding them (rebuild-safe). Only those cameras: a one-camera build
+    # (--camera, a queued per-camera build, a daily retry) used to drop every
+    # camera's entries for the date, so the other cameras' clips vanished from
+    # the gallery while their files stayed on disk.
+    rebuilt = {c["name"] for c in selected_cameras(cfg, camera)}
     index = []
     if index_path.exists():
-        index = [json.loads(line) for line in index_path.read_text(encoding="utf-8").splitlines()
-                 if line.strip() and json.loads(line).get("date") != date.isoformat()]
+        for line in index_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            entry = json.loads(line)
+            if entry.get("date") == date.isoformat() and entry.get("camera") in rebuilt:
+                continue
+            index.append(entry)
 
     deflicker_by_tag = ev.get("deflicker_by_tag") or {}
     default_deflicker = ev.get("deflicker_size", 0)
     season = season_metadata(cfg, date)
 
     for cam in selected_cameras(cfg, camera):
-        if not camera_events_enabled(cfg, cam):
+        opted_out = not camera_events_enabled(cfg, cam)
+        if opted_out and not control.overrides_opt_out(cfg):
             log.info("%s: events_enabled is false, skipping event videos", cam["name"])
             continue
-        all_frames = day_frames(cfg, cam["name"], date)
+        # A camera that opted out gets clips only for the on-demand events that
+        # name it (spans whose scope lists it), never for the weather (RL-50).
+        spans_by_tag = {t: tag_spans(cfg, date, t, camera=cam["name"], explicit_only=opted_out)
+                        for t in tags}
+        if opted_out and not any(spans_by_tag.values()):
+            log.info("%s: events_enabled is false, skipping event videos", cam["name"])
+            continue
+        # An on-demand event keeps its own clip when an automatic event of
+        # another tag begins during it: those spans start after it ends and
+        # every frame lands in exactly one clip (RL-50 D8).
+        spans_by_tag = trim_for_on_demand(cfg, date, cam["name"], spans_by_tag)
+        # The events path used to read the day's frames unfiltered; an unreadable
+        # or odd-sized frame there broke the clip the same way (RL-46).
+        all_frames = usable_frames(day_frames(cfg, cam["name"], date), f"{cam['name']} {date}")
+        all_frames, target_size = apply_resolution_policy(cfg, all_frames, f"{cam['name']} {date}")
         for tag in tags:
-            for i, (start, end) in enumerate(tag_spans(cfg, date, tag)):
+            for i, (start, end) in enumerate(spans_by_tag[tag]):
                 frames = pad_to_min_frames(
                     all_frames, start.strftime("%H%M%S"), end.strftime("%H%M%S"), min_frames)
                 if not frames:
                     continue
+                # RL-57: an optional ceiling on a weather event's clip, met by
+                # spreading frames evenly across the whole event. On-demand
+                # events have their own cap (control.manual_event_max_minutes).
+                source_frames = None
+                cap = event_max_frames(cfg, tag)
+                if cap and len(frames) > cap and not any(
+                        start <= hi and end >= lo
+                        for lo, hi in on_demand_spans(cfg, date, tag, cam["name"])):
+                    source_frames = len(frames)
+                    frames = subsample_evenly(frames, cap)
+                    log.info("%s %s %s: %d frames condensed to %d (events_video.max_seconds)",
+                             cam["name"], tag, date.isoformat(), source_frames, len(frames))
                 suffix = f"-{i + 1}" if i else ""
                 out = (videos_dir(cfg) / cam["name"] / "events"
                        / f"{date.isoformat()}_{tag}{suffix}.mp4")
-                build_video(
+                used = build_video(
                     frames, out,
                     fps=ev.get("fps", 30), crf=ev.get("crf", 20),
                     # deflicker defaults to off (storm's lightning flashes
@@ -1473,12 +2070,16 @@ def build_event_videos(cfg, date, camera=None):
                     metadata=season,
                     frame_clock={"date": date.isoformat(), "tz": events.resolve_timezone(cfg)},
                     sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
+                    target_size=target_size,
+                    encoder=encoder_for(cfg),
                 )
+                note_encoder(encoders, cam["name"], used)
                 index.append({
                     "date": date.isoformat(), "tag": tag, "camera": cam["name"],
                     "video": f"{cam['name']}/events/{out.name}",
                     "start": start.strftime("%H:%M"), "end": end.strftime("%H:%M"),
                     "frames": len(frames),
+                    **({"source_frames": source_frames} if source_frames else {}),
                 })
 
     with open(index_path, "w", encoding="utf-8") as f:
@@ -1490,13 +2091,15 @@ def cmd_events(cfg, args):
     date = resolve_date(args.date, build_timezone(cfg))
     started = time.time()
     cameras = [c["name"] for c in selected_cameras(cfg, args.camera)]
+    encoders = {}
     try:
-        build_event_videos(cfg, date, args.camera)
+        build_event_videos(cfg, date, args.camera, encoders)
     except BaseException:
         record_history(cfg, "event", date.isoformat(), cameras, False,
-                       time.time() - started, "failed")
+                       time.time() - started, "failed", encoders=encoders)
         raise
-    record_history(cfg, "event", date.isoformat(), cameras, True, time.time() - started)
+    record_history(cfg, "event", date.isoformat(), cameras, True, time.time() - started,
+                   encoders=encoders)
 
 
 def cmd_yearly(cfg, args):
@@ -1521,13 +2124,33 @@ def cmd_yearly(cfg, args):
             # camera's bad archive must not cost every camera after it.
             try:
                 beat()
-                build_camera_year(cfg, cam, year, args, progress=beat)
+                note_encoder(heartbeat.encoders, cam["name"],
+                             build_camera_year(cfg, cam, year, args, progress=beat))
             except Exception:
                 log.exception("%s: yearly build failed for %s (continuing with "
                               "the remaining cameras)", cam["name"], year)
                 failed.append(cam["name"])
         if failed:
             raise RuntimeError("yearly build failed for: " + ", ".join(failed))
+
+
+def apply_yearly_resolution_policy(cfg, frames, what):
+    """(frames, target_size) for the yearly video (RL-46). Archived frames are
+    permanent, so by default (yearly.mismatched_resolution: resize) odd-sized
+    ones are resized to the year's usual size; `drop` leaves them out, with a
+    warning that says how many and at what size."""
+    target, matching, mismatched = split_by_resolution(frames)
+    if not mismatched or target is None:
+        return frames, target
+    if yearly_mismatched_resolution(cfg, warn=log.warning) == "drop":
+        log.warning("%s: dropping %d archived frame(s) at %s (the year is %dx%d; "
+                    "yearly.mismatched_resolution is drop)",
+                    what, len(mismatched), describe_sizes(mismatched), target[0], target[1])
+        return matching, target
+    log.warning("%s: resizing %d archived frame(s) at %s to %dx%d "
+                "(yearly.mismatched_resolution is resize)",
+                what, len(mismatched), describe_sizes(mismatched), target[0], target[1])
+    return frames, target
 
 
 def build_camera_year(cfg, cam, year, args, progress=None):
@@ -1544,13 +2167,14 @@ def build_camera_year(cfg, cam, year, args, progress=None):
                  cam["name"], days_archived, year, min_days)
         return
     frames = select_video_frames(archived, cfg["yearly"])
+    frames, target_size = apply_yearly_resolution_policy(cfg, frames, f"{cam['name']} {year}")
     if len(frames) < MIN_FRAMES:
         log.warning("%s: only %d yearly frame(s) for %s, skipping — "
                     "run daily builds first", cam["name"], len(frames), year)
         return
     y = cfg["yearly"]
     out = videos_dir(cfg) / cam["name"] / "yearly" / f"{year}.mp4"
-    build_video(
+    used = build_video(
         frames, out,
         fps=y["fps"], crf=y["crf"],
         deflicker_size=y.get("deflicker_size", 0),
@@ -1559,11 +2183,14 @@ def build_camera_year(cfg, cam, year, args, progress=None):
         preset=y.get("preset", "medium"),
         progress=progress,
         sprite_detail=sprite_detail_setting(cfg, warn=log.warning),
+        target_size=target_size,
+        encoder=encoder_for(cfg),
     )
     try:
         prune_yearly_videos(cfg, cam["name"])
     except Exception:
         log.exception("%s: yearly video retention pruning failed", cam["name"])
+    return used
 
 
 def build_timezone(cfg):
@@ -1595,7 +2222,7 @@ def main():
     # and a subparser's own default would otherwise overwrite a value given
     # BEFORE the subcommand (`--wait daily` silently didn't wait).
     shared = argparse.ArgumentParser(add_help=False, argument_default=argparse.SUPPRESS)
-    shared.add_argument("--config", help="path to config.yaml")
+    shared.add_argument("--config", help="path to config/config.yaml")
     shared.add_argument("--wait", action="store_true",
                         help="if another build is running, wait for it (up to "
                              "storage.build_lock_wait_minutes) instead of exiting 75")
@@ -1632,11 +2259,19 @@ def main():
                           help="remake the hover-preview sprite of every existing video with "
                                "the current storage.sprite_detail, and make any missing poster")
 
+    sub.add_parser("run-requests", parents=[shared],
+                   help="run the builds queued in <storage root>/build_requests/ by the web "
+                        "app and capture, then exit when the queue is empty")
+
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     require_ffmpeg()
     cfg = load_config(getattr(args, "config", None))
+    if args.command == "run-requests":
+        # No build lock here: each queued build is its own process and takes it.
+        cmd_run_requests(cfg, args)
+        return
     wait_seconds = None
     if getattr(args, "wait", False):
         wait_seconds = 60 * build_lock_wait_minutes(cfg, warn=log.warning)

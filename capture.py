@@ -13,8 +13,8 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import shutil
-import subprocess
 import sys
 import time
 import uuid
@@ -24,14 +24,16 @@ from urllib.parse import quote, quote_plus
 import requests
 import urllib3
 
+import control
 import events
 import update_check
-from common import (APP_ROOT, APP_VERSION, DEFAULT_CONFIG, VIDEO_DELETED_MARKER,
+from common import (APP_VERSION, VIDEO_DELETED_MARKER, config_path_or_default,
                     YEARLY_ARCHIVED_MARKER,
                     camera_daylight_config,
                     camera_events_enabled, camera_interval_seconds,
-                    check_storage_writable, classify_capture_failure,
-                    config_signature, daily_retry_attempts, load_config, local_now,
+                    CaptureStatus, check_storage_writable, classify_capture_failure,
+                    capture_resolution_check, config_signature, daily_retry_attempts, jpeg_size,
+                    last_conditions_entry, load_config, local_now, queue_build,
                     local_today, probe_frame_count, read_daily_retries, record_capture_miss,
                     snapshots_dir, tzinfo_for, videos_dir, write_capture_config)
 from config_validation import validate_config
@@ -78,6 +80,17 @@ class Conditions:
         self.log_dir = cfg["storage"]["root"] / "conditions"
         self.ephem_dir = cfg["storage"]["root"] / "ephemeris"
         self.tags = {}
+        # Tags from weather/lunar/season only; self.tags is these plus `manual`.
+        self.source_tags = {}
+        # Live manual events (control.json) as of the last refresh, and the
+        # cameras they cover. A manual event does not depend on any tag source.
+        self.manual = []
+        self.manual_cams = set()
+        # {tag: sorted cameras} each tag an on-demand event contributes covers,
+        # and {tag: cameras} for tags limited to some cameras (RL-50 D3).
+        self.on_demand = {}
+        self.scope = {}
+        # (frozenset of tags, scope) as last written to the conditions log.
         self._known = None
         self._last_poll = None
         # Last successful result per source, so a failed poll can carry the
@@ -90,10 +103,13 @@ class Conditions:
         set is not logged again as a change. _last_poll stays unset on purpose:
         the first refresh() polls straight away, so new thresholds apply now
         rather than a poll_minutes later. When weather/lunar/season tagging has
-        been turned off, nothing is carried: refresh() would never clear them."""
+        been turned off, no source tags are carried: refresh() would never clear
+        them. What the log last recorded is always carried, so the reload neither
+        repeats a line nor leaves a stale tag open in the log."""
+        self._known = previous._known
         if self.enabled:
             self.tags = dict(previous.tags)
-            self._known = None if previous._known is None else set(previous._known)
+            self.source_tags = dict(previous.source_tags)
             self._last_good = dict(previous._last_good)
 
     def _stale_grace(self):
@@ -112,8 +128,14 @@ class Conditions:
         return self.wcfg.get("poll_minutes", 5) * 60 * 3
 
     def refresh(self):
-        if not self.enabled:
-            return
+        try:
+            if self.enabled:
+                self._poll_sources()
+        finally:
+            # A failing weather lookup must not hold back a manual event.
+            self._merge_manual()
+
+    def _poll_sources(self):
         now = dt.datetime.now()
         poll_secs = self.wcfg.get("poll_minutes", 5) * 60
         if self._last_poll and (now - self._last_poll).total_seconds() < poll_secs:
@@ -142,13 +164,62 @@ class Conditions:
 
         for tag in self.wcfg.get("force_tags") or []:  # testing hook
             tags.setdefault(tag, "forced via config")
-        self.tags = tags
+        self.source_tags = tags
 
-        if set(self.tags) != self._known:
+    def _merge_manual(self):
+        """Fold manual events into the tag set on EVERY pass (not throttled by
+        poll_minutes, and independent of the weather/lunar/season switches),
+        write the conditions log when the tag set or a tag's camera scope
+        changes, then acknowledge the events to the web app."""
+        now_epoch = int(time.time())
+        raw = control.load(self.cfg)
+        live = control.view(raw, now_epoch)["events"]
+        self.manual = live
+
+        # Per tag an on-demand event carries: the cameras it covers.
+        by_tag = {}
+        for e in live:
+            by_tag.setdefault(e["tag"], []).append(e)
+        covered = {tag: control.covered_cameras(self.cfg, evs) for tag, evs in by_tag.items()}
+        covered = {tag: cams for tag, cams in covered.items() if cams}
+        self.manual_cams = set().union(*covered.values()) if covered else set()
+        self.on_demand = {tag: sorted(cams) for tag, cams in covered.items()}
+
+        participating = {c["name"] for c in self.cfg.get("cameras") or []
+                         if isinstance(c, dict) and c.get("name")
+                         and camera_events_enabled(self.cfg, c)}
+        tags = dict(self.source_tags)
+        scope = {}
+        for tag, cams in covered.items():
+            evs = by_tag[tag]
+            reasons = list(dict.fromkeys(e["reason"] for e in evs if e["reason"]))
+            opted_out = cams - participating
+            if tag in self.source_tags:
+                # Also running from a tag source: it applies to every
+                # participating camera plus the opted-out cameras an event names.
+                joined = [self.source_tags[tag]] + reasons
+                if opted_out:
+                    scope[tag] = sorted(participating | cams)
+            else:
+                joined = reasons or ["on-demand event"]
+                if opted_out or not any(e["cameras"] is None for e in evs):
+                    scope[tag] = sorted(cams)
+            tags[tag] = "; ".join(joined)[:255]
+        self.tags = tags
+        self.scope = scope
+
+        key = (frozenset(tags), tuple(sorted((t, tuple(c)) for t, c in scope.items())),
+               tuple(sorted((t, tuple(c)) for t, c in self.on_demand.items())))
+        if key != self._known and self._worth_logging(tags):
+            now = dt.datetime.now()
             log.info("conditions now: %s", sorted(self.tags) or "clear")
             self.log_dir.mkdir(parents=True, exist_ok=True)
             entry = {"ts": now.strftime("%Y-%m-%d %H:%M:%S"),
                      "tags": sorted(self.tags), "detail": self.tags}
+            if scope:
+                entry["scope"] = scope
+            if self.on_demand:
+                entry["on_demand"] = self.on_demand
             with open(self.log_dir / f"{now:%Y-%m-%d}.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(entry) + "\n")
             # Only now is the change actually recorded. Marking it known
@@ -156,20 +227,63 @@ class Conditions:
             # change for good: the next poll saw no difference and never
             # retried, so a storm could begin and end with nothing in the
             # log to rebuild its event clip from.
-            self._known = set(self.tags)
+            self._known = key
+        elif key != self._known:
+            self._known = key
 
-    def interval(self, base_seconds, events_enabled=True):
+        if control.needs_housekeeping(raw, now_epoch):
+            try:
+                control.mark_applied(self.cfg, [e["id"] for e in live if e["applied"] is None],
+                                     now_epoch)
+            except Exception as exc:
+                log.warning("could not update %s (%s); will retry", control.CONTROL_FILE, exc)
+
+    def _worth_logging(self, tags):
+        """Whether a change should reach the conditions log. With tagging on,
+        always (as before). With every tag source off, only when manual events
+        are involved: a first look finding nothing to say writes nothing, but a
+        manual tag left open in the log by an earlier run (an event that ended
+        while capture was stopped) is closed with a line."""
+        if self.enabled or tags or self._known is not None:
+            return True
+        last = last_conditions_entry(self.cfg["storage"]["root"])
+        return bool(last and (control.MANUAL_TAG in last["tags"] or last.get("on_demand")))
+
+    def tags_for(self, camera):
+        """The tags that apply to `camera`: a tag limited to some cameras (a
+        scope, or a tag only an on-demand event contributes) only if listed."""
+        out = []
+        for tag in sorted(self.tags):
+            limited = self.scope.get(tag)
+            if limited is None and tag in self.on_demand and tag not in self.source_tags:
+                limited = self.on_demand[tag]
+            if limited is None or camera in limited:
+                out.append(tag)
+        return out
+
+    def interval(self, base_seconds, events_enabled=True, camera=None):
         """The effective interval for one camera: shortened to the burst
         interval while a burst tag is active, otherwise its base interval.
 
-        A camera with events_enabled: false never bursts — it holds its base
-        interval through the storm, since the weather isn't visible from it.
-        """
+        A camera with events_enabled: false never bursts for the weather, since
+        the weather isn't visible from it. An on-demand event always bursts the
+        cameras it covers, opted-out ones included when the event names them
+        (RL-50), whatever tag it carries and whether or not that tag is among
+        events.burst_tags: that is its purpose. It never counts as a burst for
+        a camera it does not cover. With no `camera`, any live on-demand event
+        counts."""
+        covered = bool(self.manual_cams) if camera is None else camera in self.manual_cams
+        burst = self.wcfg.get("burst_interval_seconds", 10)
+        if covered:
+            return max(MIN_INTERVAL_SECONDS, burst)
         if not events_enabled:
             return base_seconds
         burst_tags = set(events.effective_tags(self.cfg, "burst_tags"))
-        if burst_tags & set(self.tags):
-            return max(MIN_INTERVAL_SECONDS, self.wcfg.get("burst_interval_seconds", 10))
+        active = set(self.tags) if camera is None else set(self.tags_for(camera))
+        if camera is None:
+            active -= {t for t in self.on_demand if t not in self.source_tags}
+        if burst_tags & (active - {control.MANUAL_TAG}):
+            return max(MIN_INTERVAL_SECONDS, burst)
         return base_seconds
 
 
@@ -290,7 +404,8 @@ def ptz_at_home(cam, capture_cfg):
     return True
 
 
-def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
+def fetch_snapshot(cam, capture_cfg) -> bytes:
+    """One Snap from the camera or NVR channel; the JPEG bytes."""
     params = {
         "cmd": "Snap",
         "channel": cam.get("channel", 0),
@@ -309,6 +424,115 @@ def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
     if not data.startswith(JPEG_MAGIC):
         # Reolink returns a JSON error body with HTTP 200 on bad auth etc.
         raise RuntimeError(f"response is not a JPEG: {data[:200]!r}")
+    return data
+
+
+# --- Snapshot resolution check (RL-46) ---------------------------------------
+# A Reolink device answers Snap at its main-stream resolution, but now and then
+# returns a sub-stream-sized frame instead. One such frame in a day's sequence
+# is what broke the daily build (#73). Capture asks the device what its main
+# stream is (GetEnc) and sets aside any snapshot that disagrees.
+OFFSIZE_DIR = "offsize"
+_STREAM_SIZE_RE = re.compile(r"^(\d{2,5})\*(\d{2,5})$")
+SNAP_RETRY_PAUSE_SECONDS = 2
+
+
+def parse_stream_size(text):
+    """(w, h) from GetEnc's "3840*2160", else None."""
+    m = _STREAM_SIZE_RE.match(text) if isinstance(text, str) else None
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+class ExpectedSize:
+    """What one camera's GetEnc said: the main stream's size (what Snap should
+    return) and the sub stream's (only used to word the warning)."""
+
+    def __init__(self, main, sub=None):
+        self.main, self.sub = main, sub
+
+
+def query_expected_size(cam, capture_cfg):
+    """GetEnc for this camera's own channel: an ExpectedSize, or an exception.
+
+    Works the same for a camera connected directly and for an NVR channel: the
+    request goes to api_url(cam) with cam's channel, exactly as take_snapshot's
+    Snap does, never to a separate address. A non-zero `code` or a missing
+    field raises."""
+    resp = requests.post(
+        api_url(cam),
+        params={"cmd": "GetEnc", "user": cam["username"], "password": cam["password"]},
+        json=[{"cmd": "GetEnc", "action": 0, "param": {"channel": cam.get("channel", 0)}}],
+        timeout=capture_cfg.get("timeout_seconds", 15),
+        verify=cam.get("verify_ssl", True),
+    )
+    resp.raise_for_status()
+    reply = resp.json()[0]
+    if reply.get("code") != 0:
+        raise RuntimeError(f"GetEnc answered with code {reply.get('code')!r}")
+    enc = reply["value"]["Enc"]
+    main = parse_stream_size(enc["mainStream"]["size"])
+    if main is None:
+        raise RuntimeError("GetEnc has no usable mainStream size")
+    return ExpectedSize(main, parse_stream_size((enc.get("subStream") or {}).get("size")))
+
+
+def load_expected_sizes(cfg):
+    """{camera name: ExpectedSize} for the cameras whose size could be read.
+    Empty when capture.resolution_check is off. A camera whose query fails is
+    left out, so its check is off until the next start or reload, with one
+    warning (fail open, like ptz_at_home). Reolink only: this is the seam for
+    other camera sources (RL-38), which have no GetEnc and so no check."""
+    if not capture_resolution_check(cfg, warn=log.warning):
+        return {}
+    out = {}
+    for cam in cfg["cameras"]:
+        try:
+            out[cam["name"]] = query_expected_size(cam, cfg["capture"])
+        except Exception as exc:
+            log.warning("%s: could not read the camera's stream sizes (%s); the snapshot "
+                        "resolution check is off for it until capture restarts or reloads",
+                        cam["name"], redact_password(exc, cam.get("password")))
+    return out
+
+
+def _settings_changed(cam, capture_cfg, expected, size):
+    """Re-ask the camera: True (and `expected` updated) when its main stream now
+    is `size`, i.e. someone changed the resolution in the camera's settings."""
+    try:
+        fresh = query_expected_size(cam, capture_cfg)
+    except Exception as exc:
+        log.debug("%s: GetEnc re-check failed: %s", cam["name"],
+                  redact_password(exc, cam.get("password")))
+        return False
+    if size is not None and fresh.main == size:
+        log.info("%s: the camera's main stream is now %dx%d (was %dx%d); using that as "
+                 "the expected snapshot size", cam["name"], size[0], size[1], *expected.main)
+        expected.main, expected.sub = fresh.main, fresh.sub
+        return True
+    return False
+
+
+def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None, expected=None):
+    """Fetch and save one snapshot; (path, bytes). With `expected` (an
+    ExpectedSize) the frame's size is checked against it: a mismatch is
+    re-checked against the camera's settings, then the Snap is retried once,
+    and a frame that is still the wrong size is saved under <day>/offsize/
+    instead (kept, excluded from builds, pruned with the day)."""
+    data = fetch_snapshot(cam, capture_cfg)
+    subdir = None
+    if expected is not None and not quarantine:
+        size = jpeg_size(data)
+        if size != expected.main and not _settings_changed(cam, capture_cfg, expected, size):
+            time.sleep(SNAP_RETRY_PAUSE_SECONDS)
+            data = fetch_snapshot(cam, capture_cfg)
+            size = jpeg_size(data)
+            if size != expected.main:
+                subdir = OFFSIZE_DIR
+                got = f"{size[0]}x{size[1]}" if size else "an unreadable size"
+                log.warning("%s: snapshot is %s, camera is set to %dx%d%s \u2014 kept in %s/",
+                            cam["name"], got, expected.main[0], expected.main[1],
+                            " (that is its sub-stream size)" if size and size == expected.sub else "",
+                            OFFSIZE_DIR)
     if tags:
         data = jpeg_with_comment(data, {"tags": tags})
 
@@ -317,6 +541,8 @@ def take_snapshot(cam, capture_cfg, out_root, now, quarantine=False, tags=None):
         # Off-position frames are kept but excluded from video builds
         # (which only read *.jpg directly inside the day folder).
         day_dir = day_dir / "offposition"
+    elif subdir:
+        day_dir = day_dir / subdir      # same mechanism: kept, not built, pruned with the day
     day_dir.mkdir(parents=True, exist_ok=True)
     path = day_dir / (now.strftime("%H%M%S") + ".jpg")
     # Write to a temp file beside the target and rename into place. A partial
@@ -438,13 +664,16 @@ def prune_old_snapshots(cfg, tz=None):
             log.info("pruned snapshots %s/%s", cam_dir.name, day_dir.name)
 
 
-def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
+def run_once(cfg, conditions=None, windows=None, tz=None, due=None, sizes=None, status=None):
     """Capture one frame per due camera.
 
     Each camera is gated on its own daylight window, so a night camera and a
     daytime one can coexist in the same tick. `due` optionally limits the run
     to a subset of camera names (used by the loop for per-camera intervals);
-    None means every camera.
+    None means every camera. `sizes` is {camera: ExpectedSize} from
+    load_expected_sizes: a camera in it has its snapshots' resolution checked.
+    `status` is a common.CaptureStatus (RL-56): told once per camera whether the
+    frame saved or why it did not, on state changes only.
     """
     now = local_now(tz)
     capture_cfg = cfg["capture"]
@@ -455,10 +684,23 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
     # builds, not metadata — the JPEG comment costs nothing and keeps the
     # frame record complete for the search/filter features built on it.
     tags = sorted(conditions.tags) if conditions else []
+    tags_for = getattr(conditions, "tags_for", None)
     out_root = snapshots_dir(cfg)
+    # Read fresh on every run, not from the last refresh: a pause asked for in
+    # the last slice before a tick must still stop that tick's frame.
+    try:
+        paused = control.paused_cameras(cfg)
+    except Exception:
+        log.exception("could not read the pause state; capturing normally")
+        paused = set()
     for cam in cfg["cameras"]:
         name = cam["name"]
         if due is not None and name not in due:
+            continue
+        # A pause is not an incident: skipped BEFORE any network call and with
+        # no capture-miss record, so it never raises a "camera down" banner.
+        if name in paused:
+            log.debug("%s: paused, skipping", name)
             continue
         daylight = windows.get(name)
         if not within_window(now, capture_cfg, daylight):
@@ -478,8 +720,23 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
             log.info("%s: not at home position, quarantining frame", cam["name"])
         for attempt in (1, 2):
             try:
-                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine, tags)
+                # A tag an on-demand event contributes is on the frames of the
+                # cameras that event covers only (RL-50).
+                cam_tags = tags_for(name) if callable(tags_for) else tags
+                extra = {"expected": sizes[name]} if sizes and name in sizes else {}
+                path, size = take_snapshot(cam, capture_cfg, out_root, capture_dt, quarantine,
+                                           cam_tags, **extra)
+                if path.parent.name == OFFSIZE_DIR:
+                    # take_snapshot already warned. The frame is not usable, so for
+                    # availability this is a miss, with its own reason.
+                    record_capture_miss(cfg, name, "wrong_size",
+                                        detail=f"kept in {OFFSIZE_DIR}/ ({path.name})", when=now)
+                    if status is not None:
+                        status.ok(name)       # the frame did reach the disk
+                    break
                 log.info("%s: saved %s (%d KB)", cam["name"], path.name, size // 1024)
+                if status is not None:
+                    status.ok(name)
                 break
             except Exception as exc:
                 # requests errors embed the full URL, password included
@@ -492,29 +749,29 @@ def run_once(cfg, conditions=None, windows=None, tz=None, due=None):
                     # Durable, unlike the log line: the journal is exactly what
                     # stops being reliable during an incident, and a camera that
                     # loses power should still show up in availability after.
-                    record_capture_miss(cfg, cam["name"],
-                                        classify_capture_failure(exc),
-                                        detail=msg, when=now)
+                    reason = classify_capture_failure(exc)
+                    record_capture_miss(cfg, cam["name"], reason, detail=msg, when=now)
+                    # Where a full disk cannot stop it (the line above cannot
+                    # append when there is no space): the camera reads "Can't
+                    # save" on Home instead of "Offline".
+                    if status is not None:
+                        status.failed(name, reason, exc, msg, when=now)
 
 
-def trigger_night_build(config_path, date, camera=None):
-    """Launch the daily build for a just-completed night as a detached process,
-    so a slow ffmpeg run never stalls capture. build_timelapse handles its own
-    logging and failures; a bad build must not take capture down.
+def trigger_night_build(cfg, date, camera=None):
+    """Queue the daily build for a just-completed night (RL-45). Capture does not
+    run the encode itself: it drops a request into <storage root>/build_requests/
+    and the build runner (the only process with the GPU) picks it up, so a slow
+    ffmpeg run never stalls capture. A queueing failure is logged and must not
+    take capture down.
 
     Scoped to one camera: nights end at that camera's own dawn, and the other
     cameras' videos are built on the normal daily schedule."""
-    cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"),
-           "daily", "--wait", "--date", date.isoformat()]
-    if camera:
-        cmd += ["--camera", camera]
-    if config_path:
-        cmd += ["--config", str(config_path)]
-    log.info("%s: night ended — launching build for %s", camera or "all", date)
+    log.info("%s: night ended \u2014 queueing the build for %s", camera or "all", date)
     try:
-        subprocess.Popen(cmd)
+        queue_build(cfg, source="capture", kind="daily", date=date.isoformat(), camera=camera)
     except Exception:
-        log.exception("failed to launch night build for %s", date)
+        log.exception("failed to queue the night build for %s", date)
 
 
 def start_mqtt(cfg, tz, get_cfg=None, get_tz=None):
@@ -557,6 +814,9 @@ class Runtime:
         self.windows = windows
         self.intervals = intervals
         self.events_on = events_on
+        # {camera: ExpectedSize} for the snapshot resolution check (RL-46); filled
+        # at capture start and after each reload by load_expected_sizes.
+        self.sizes = {}
 
     @property
     def tz_key(self):
@@ -586,7 +846,7 @@ def build_runtime(cfg):
                         "are ignored for this camera", name)
         log.info("%s: %s mode, every %ds%s", name,
                  win.mode if win.enabled else "all-day", intervals[name],
-                 "" if events_on[name] else " (ignores events: no burst, no event videos)")
+                 "" if events_on[name] else " (ignores weather events)")
     if any(w.night for w in windows.values()):
         log.info("night mode active; each night's video is built ~%d min after "
                  "that camera's window closes at dawn", NIGHT_BUILD_DELAY.seconds // 60)
@@ -605,6 +865,8 @@ class LoopState:
         # Which clock-aligned slot each camera last fired in, so cameras on
         # different intervals stay aligned to the wall clock instead of drifting.
         self.last_slot = {}
+        # RL-56: why a frame could not be saved, kept in a preallocated file.
+        self.status = CaptureStatus(rt.cfg, [c["name"] for c in rt.cfg["cameras"]])
 
 
 class ConfigWatcher:
@@ -641,6 +903,54 @@ class ConfigWatcher:
         self.bad_sig = sig
         log.error("config.yaml changed on disk but could not be used; keeping the "
                   "previous config until it is fixed: %s", exc)
+
+
+class ControlWatcher:
+    """Notices control.json changing (a manual event started or stopped, a
+    camera paused or resumed), by (mtime_ns, size, inode) signature, and notices
+    the moment an event or pause is due to end, so capture reacts within one
+    CONFIG_POLL_SECONDS slice instead of at the next tick. Like try_reload, it
+    never raises."""
+
+    def __init__(self):
+        self.sig = None
+        self.deadline = None      # epoch of the next expiry/resume we know of
+
+    @staticmethod
+    def _signature(cfg):
+        try:
+            st = control.control_path(cfg).stat()
+        except OSError:
+            return None
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def prime(self, cfg):
+        """Remember what the file looks like now. Called BEFORE the refresh
+        reads it: a write landing in between then shows up as a change rather
+        than being lost."""
+        self.sig = self._signature(cfg)
+        state = control.load(cfg)
+        ends = [e["expires"] for e in state["events"]]
+        ends += [p["until"] for p in state["paused"].values() if p["until"] is not None]
+        # Only ends still ahead: one already past is dealt with by the refresh
+        # that follows, which drops it from the file.
+        now = time.time()
+        ends = [t for t in ends if t > now]
+        self.deadline = min(ends) if ends else None
+
+    def changed(self, cfg, now=None):
+        now = time.time() if now is None else now
+        if self.deadline is not None and now >= self.deadline:
+            return True
+        return self._signature(cfg) != self.sig
+
+
+def try_control(state, ctl):
+    try:
+        return ctl.changed(state.rt.cfg)
+    except Exception:
+        log.exception("control check failed unexpectedly; carrying on")
+        return False
 
 
 def changed_sections(old_cfg, new_cfg):
@@ -703,7 +1013,9 @@ def reload_config(state, watcher):
     watcher.accept(sig)
 
     new_rt.conditions.adopt(old.conditions)
+    new_rt.sizes = load_expected_sizes(new_rt.cfg)     # the cameras' settings may have changed
     state.rt = new_rt
+    state.status.reconfigure([c["name"] for c in new_rt.cfg["cameras"]])
 
     # Per-camera state survives for cameras that still exist (by name).
     names = set(new_rt.windows)
@@ -769,24 +1081,31 @@ def loop(cfg, config_path=None, signature=None):
     state = LoopState(rt)
     # `signature` is the file's signature from BEFORE main() loaded it, so an
     # edit landing between that load and here is still noticed.
-    watcher = ConfigWatcher(config_path or DEFAULT_CONFIG,
+    config_path = config_path or config_path_or_default()
+    watcher = ConfigWatcher(config_path,
                             signature if signature is not None
-                            else config_signature(Path(config_path or DEFAULT_CONFIG).resolve()))
+                            else config_signature(Path(config_path).resolve()))
     start_mqtt(rt.cfg, rt.tz, lambda: state.rt.cfg, lambda: state.rt.tz)
     write_capture_config(rt.cfg, watcher.sig, [], event="startup")
+    ctl = ControlWatcher()
+    rt.sizes = load_expected_sizes(rt.cfg)
 
     while True:
         rt = state.rt
+        try:
+            ctl.prime(rt.cfg)
+        except Exception:
+            log.exception("could not read the control state; carrying on")
         refresh_conditions(rt.conditions)
         # Burst tags (storm/wind/snow) shorten the interval; pick a burst interval
         # that divides the base one so burst frames stay clock-aligned too.
         # Resolved per camera, so a camera that ignores events keeps its own
         # interval while the rest burst.
-        effective = {name: rt.conditions.interval(secs, rt.events_on.get(name, True))
+        effective = {name: rt.conditions.interval(secs, rt.events_on.get(name, True), name)
                      for name, secs in rt.intervals.items()}
         # Tick at the fastest camera's rate; slower ones simply aren't due yet.
         tick = min(effective.values()) if effective else rt.conditions.interval(MIN_INTERVAL_SECONDS)
-        if wait_for_next_tick(tick, lambda: try_reload(state, watcher)):
+        if wait_for_next_tick(tick, lambda: try_reload(state, watcher) or try_control(state, ctl)):
             continue  # new config: recompute intervals and tick from it
 
         now = time.time()
@@ -797,7 +1116,7 @@ def loop(cfg, config_path=None, signature=None):
                 state.last_slot[name] = slot
                 due.add(name)
         if due:
-            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due)
+            run_once(rt.cfg, rt.conditions, rt.windows, rt.tz, due, rt.sizes, status=state.status)
 
         now_local = local_now(rt.tz)
         for name, win in rt.windows.items():
@@ -813,7 +1132,7 @@ def loop(cfg, config_path=None, signature=None):
                              name, build_date, build_at.strftime("%H:%M"))
             pending = state.pending_build.get(name)
             if pending and now_local >= pending[1]:
-                trigger_night_build(config_path, pending[0], camera=name)
+                trigger_night_build(rt.cfg, pending[0], camera=name)
                 state.pending_build.pop(name, None)
             if win.night:
                 state.was_in_window[name] = in_window
@@ -840,7 +1159,7 @@ def load_startup_config(config_path=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default=None, help="path to config.yaml")
+    parser.add_argument("--config", default=None, help="path to config/config.yaml")
     parser.add_argument("--loop", action="store_true", help="run continuously")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
@@ -852,8 +1171,9 @@ def main():
     log.info("ReoLapse capture v%s", APP_VERSION)
     # Taken before the load: an edit landing in between is then noticed as a
     # change by the loop rather than lost.
-    signature = config_signature(Path(args.config or DEFAULT_CONFIG).resolve())
-    cfg = load_startup_config(args.config)
+    config_path = config_path_or_default(args.config, log)
+    signature = config_signature(config_path.resolve())
+    cfg = load_startup_config(config_path)
 
     # Fail fast and loudly if the sandboxed service can't write to storage
     # (typically: storage.root was changed without re-running upgrade.sh).
@@ -861,13 +1181,13 @@ def main():
         sys.exit(1)
 
     if args.loop:
-        loop(cfg, args.config, signature)
+        loop(cfg, config_path, signature)
     else:
         tz = tzinfo_for(events.resolve_timezone(cfg))
         conditions = Conditions(cfg)
         conditions.refresh()
         windows = {cam["name"]: DaylightWindow(cfg, tz, cam) for cam in cfg["cameras"]}
-        run_once(cfg, conditions, windows, tz)
+        run_once(cfg, conditions, windows, tz, sizes=load_expected_sizes(cfg))
         prune_old_snapshots(cfg, tz)
 
 

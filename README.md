@@ -94,7 +94,7 @@ through a bundled web app.
   yellow, green, cyan), so an accent is not mistaken for a warning. The old
   names still load as the nearest new color (amber and red → tangerine,
   yellow → lime, green → teal, purple → violet).
-- **Config page.** Edit `config.yaml` from the browser — every setting except
+- **Config page.** Edit `config/config.yaml` from the browser — every setting except
   secrets, which stay read-only and env-var-only. Includes network discovery
   to find Reolink cameras/NVRs on your LAN. See
   [Config page & network discovery](#config-page--network-discovery).
@@ -115,6 +115,8 @@ through a bundled web app.
   lists whichever ones you've defined.
 
 ## Supported hardware
+
+### Confirmed
 
 Any Reolink device that exposes the HTTP **`Snap`** CGI command — which is
 essentially all current cameras and NVRs. It works both ways, so use whichever
@@ -157,6 +159,14 @@ Reported working by users:
 > 10–30s, so ReoLapse's interval polling would keep it awake and drain the
 > battery fast. Only practical with **continuously-powered** cameras behind
 > the hub (wired, or a battery cam left on permanent USB power).
+
+### Other brands
+
+ReoLapse captures from **Reolink devices only** today. To find out what your camera
+answers to, run the `test-camera` tool (`python camera_check.py <camera-ip> --user NAME --report`)
+and post the result with the [camera report form](https://github.com/SeriesOfTubez/reolapse/issues/new?template=camera_report.yml).
+A passing result on another brand is a data point for future support, not support. See the
+[Camera Compatibility wiki page](https://github.com/SeriesOfTubez/reolapse/wiki/Camera-Compatibility).
 
 ## How it works
 
@@ -204,7 +214,7 @@ frames are never pruned.
 git clone https://github.com/SeriesOfTubez/reolapse.git
 cd reolapse
 
-cp config.example.yaml config.yaml   # edit: cameras, location, options
+mkdir -p config && cp config.example.yaml config/config.yaml   # edit: cameras, location, options
 cp .env.example .env                 # set REOLINK_PASSWORD
 
 docker compose pull && docker compose up -d   # runs the latest release image
@@ -223,7 +233,7 @@ docker compose up -d --build
 
 Open <http://localhost:8080>. Three services start: `capture` (continuous),
 `scheduler` (nightly/weekly builds), and `web`. Keep `storage.root: ./data` in
-`config.yaml` so data lands on the Docker volume. To upgrade later, see
+`config/config.yaml` so data lands on the Docker volume. To upgrade later, see
 [Upgrading](#upgrading).
 
 ## Install on a Linux VM (systemd)
@@ -238,12 +248,12 @@ curl -fsSL https://raw.githubusercontent.com/SeriesOfTubez/reolapse/main/install
 
 (Piping a script into your shell means running it unread — reasonable to
 `curl -o install.sh` and skim it first.) Run it as a normal user with sudo,
-not as root. It stops short of capturing — you still fill in `config.yaml`
+not as root. It stops short of capturing — you still fill in `config/config.yaml`
 and `.env` before starting the capture service; the script prints the exact
 next steps.
 
 The code stays owned by you; the services run as `reolapse` (own data folder,
-no shell, no sudo) inside a systemd sandbox, and you edit `config.yaml` and
+no shell, no sudo) inside a systemd sandbox, and you edit `config/config.yaml` and
 `.env` as yourself without sudo. The Config page's Restart button works
 without any sudo rule. Details: the wiki's Security page.
 
@@ -254,7 +264,7 @@ wiki page.
 
 ## Upgrading
 
-Upgrades only touch code — the contents of `config.yaml`, `.env`, and `data/`
+Upgrades only touch code — the contents of `config/config.yaml`, `.env`, and `data/`
 are never touched. The first upgrade from an older install also migrates it to
 the dedicated `reolapse` service user (it prints every ownership and unit change
 it makes, and a second run changes nothing). If you change `storage.root`
@@ -272,7 +282,7 @@ wiki page.
 
 ## Configuration
 
-Everything lives in `config.yaml` (copy from `config.example.yaml`); secrets
+Everything lives in `config/config.yaml` (copy from `config.example.yaml`); secrets
 don't — reference them as `${VAR}` and put the real values in `.env`. See the
 inline comments in `config.example.yaml`, or the
 [Configuration Reference](https://github.com/SeriesOfTubez/reolapse/wiki/Configuration-Reference)
@@ -280,7 +290,7 @@ wiki page for every field explained.
 
 ## Config page & network discovery
 
-The **Config** page edits `config.yaml` from the browser — every setting
+The **Config** page edits `config/config.yaml` from the browser — every setting
 except secrets, which stay read-only and env-var-only. Passwords are always
 shown as a `${VAR}` dropdown, never a real value. It also includes network
 discovery to find Reolink cameras/NVRs on your LAN.
@@ -318,7 +328,8 @@ video in about 45–50 minutes; encoding is the bottleneck and threads across
 available cores. See the
 [Storage & Performance](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#performance)
 wiki page for tuning options and what the Storage tab tracks for your own
-hardware.
+hardware. An Intel GPU can do the encoding about 6 times faster (see
+[Hardware encoding](https://github.com/SeriesOfTubez/reolapse/wiki/Storage-and-Performance#hardware-encoding-vaapi)).
 
 ## Usage
 
@@ -397,7 +408,7 @@ wiki page for the daylight/night-mode options and per-camera schedules.
 
 **There is no authentication.** The web UI has no login — anyone who can
 reach port 8080 can browse and download every video, and the Config page can
-rewrite `config.yaml`. **ReoLapse is a LAN-only tool — do not expose it to
+rewrite `config/config.yaml`. **ReoLapse is a LAN-only tool — do not expose it to
 the internet.** An optional passcode can gate the Config page (video browsing
 stays open); see the
 [Security](https://github.com/SeriesOfTubez/reolapse/wiki/Security)

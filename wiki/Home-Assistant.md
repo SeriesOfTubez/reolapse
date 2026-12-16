@@ -4,10 +4,11 @@ ReoLapse can publish its status to [Home Assistant](https://www.home-assistant.i
 over MQTT, using MQTT discovery so the entities appear on their own. It is
 **off by default**.
 
-> **Phase 1 is read-only.** ReoLapse publishes state to Home Assistant; nothing
-> in Home Assistant can send a command back (no "build now", no config changes).
-> The only thing ReoLapse subscribes to is Home Assistant's own birth message
-> (`homeassistant/status`), so it can re-announce itself when HA restarts.
+> **Read-only unless you turn commands on.** By default ReoLapse only publishes
+> state; nothing in Home Assistant can send a command back. The only thing it
+> subscribes to is Home Assistant's own birth message (`homeassistant/status`),
+> so it can re-announce itself when HA restarts. [Commands](#commands-optional)
+> are a separate opt-in (`mqtt.commands_enabled`).
 
 ## How it works
 
@@ -41,7 +42,7 @@ warns if you enter it.
 ## 2. Configure ReoLapse
 
 On the Config page, open **Home Assistant (MQTT)** under App Settings, or edit
-`config.yaml`:
+`config/config.yaml`:
 
 ```yaml
 mqtt:
@@ -64,7 +65,7 @@ If your broker needs no login, leave `password` out entirely. Referencing a
 unset camera password.
 
 Capture picks up changed MQTT settings (on the Config page or in
-`config.yaml`) within a few seconds: it disconnects cleanly, publishing
+`config/config.yaml`) within a few seconds: it disconnects cleanly, publishing
 `offline`, and reconnects with the new settings. A change elsewhere, such as
 a weather threshold or the capture interval, leaves the connection alone.
 Adding, removing or renaming a camera, or changing the time zone, also
@@ -183,6 +184,41 @@ automation:
 
 (The `url` attribute exists only when `mqtt.base_url` is set.)
 
+## Commands (optional)
+
+Off by default. Set `mqtt.commands_enabled: true` (Config, Home Assistant) and ReoLapse also
+subscribes to exactly these topics, nothing wider:
+
+| Topic | Payload | What it does |
+|---|---|---|
+| `reolapse/<node_id>/cmd/event` | `{"minutes": 10, "camera": "all", "tag": "storm", "reason": "lightning 8 km"}` | Starts an on-demand event. `camera` is `all` or a camera name or slug (a named camera takes part even with Events off, see `control.manual_event_overrides_opt_out`); `tag` is `manual` (default) or a weather tag that gets a clip (`storm`, `wind`, `snow`), anything else is refused as "unknown tag"; a camera already in an event is refused ("event already active"); `minutes` is a whole number (longer than `control.manual_event_max_minutes` is shortened, and the result says so); every key is optional |
+| `reolapse/<node_id>/cmd/event_stop` | `{}`, empty, or `{"id": "..."}` | Stops all on-demand events, or one |
+| `reolapse/<node_id>/cmd/build` | `{}` or `{"camera": "front-yard"}` | Starts today's daily build (refused while another build is running) |
+| `reolapse/<node_id>/<camera slug>/cmd/pause` | `ON` / `OFF` | Pauses or resumes that camera |
+
+Every command is checked before it does anything. Retained messages are ignored; a
+payload over 512 bytes, one that is not UTF-8 or JSON, an unknown key, minutes that are
+not a whole number above zero, or an unknown camera is rejected. At most
+`mqtt.command_rate_per_minute` (default 20) messages are handled per minute. After each
+command ReoLapse publishes (not retained) `{"command", "ok", "message", "id"?, "clamped"?,
+"skipped"?}` to `reolapse/<node_id>/cmd/result`; `message` is a fixed phrase.
+
+With commands on, Home Assistant also gets, per camera, a **<camera> capture paused** switch, and a
+**Start on-demand event** button (all cameras, default length, `manual` tag), a **Stop on-demand events** button, a
+**Build now** button and an **On-demand event active** sensor (attributes: cameras, tags, until, source).
+**Burst active** is also on during an on-demand event; it is one switch for the whole system, not per camera. For a length or note, publish to
+`cmd/event` from an automation:
+
+```yaml
+action: mqtt.publish
+data:
+  topic: reolapse/reolapse/cmd/event
+  payload: '{"minutes": 10, "camera": "all", "reason": "lightning 8 km"}'
+```
+
+Anyone who can publish to those topics can use them, so protect them with the broker's
+own login and ACLs: see [Security](Security#mqtt-commands).
+
 ## Topics
 
 Everything ReoLapse publishes lives under `reolapse/<node_id>/` and is retained
@@ -192,4 +228,5 @@ service dies. Discovery configs are at
 `<discovery_prefix>/<component>/<node_id>/<object_id>/config`.
 
 If you use broker ACLs, ReoLapse needs publish on `reolapse/<node_id>/#` and
-`<discovery_prefix>/#`, and read on `<discovery_prefix>/status`.
+`<discovery_prefix>/#`, and read on `<discovery_prefix>/status` (and, with commands on,
+on the command topics above).

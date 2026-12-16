@@ -3,6 +3,7 @@ name: Publish image
 # Build and push multi-arch (amd64 + arm64) container images to GHCR:
 #   * on a version tag  -> :x.y.z, :x.y, :latest   (stable releases)
 #   * on push to main   -> :edge                    (latest development code)
+#   * run by hand on a release/* branch -> :x.y.z-rc.N   (a test image)
 # amd64 covers x86 hosts; arm64 covers Raspberry Pi and other ARM boards.
 #
 # Every image is scanned before it is pushed, then signed (cosign, keyless) and
@@ -12,12 +13,24 @@ name: Publish image
 # A version tag refuses to publish if VERSION doesn't match it, or if that
 # version's image already exists: a published release image is never replaced.
 # (A push to main moves :edge on purpose.)
+#
+# A test image (gh workflow run publish-image.yml --ref release/x.y.z -f rc=N)
+# gets ONLY its :x.y.z-rc.N tag: never :latest or :x.y, no git tag, no GitHub
+# Release, no wiki sync. A git tag isn't used for these on purpose: install.sh
+# and upgrade.sh before 0.8.0 take the highest v* tag as the latest release,
+# and sort -V ranks v0.8.0-rc.1 above v0.8.0.
 
 on:
   push:
     branches: [main]
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      rc:
+        description: "Test image number N, published as :<VERSION>-rc.N (run on a release/* branch)"
+        required: true
+        type: string
 
 permissions: {}
 
@@ -49,6 +62,20 @@ jobs:
         id: name
         run: echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
+      - name: Test images come only from a release branch
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          RC: ${{ inputs.rc }}
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/release/*) ;;
+            *) echo "::error::Run this on a release/* branch, not $GITHUB_REF."; exit 1 ;;
+          esac
+          if ! [[ "$RC" =~ ^[1-9][0-9]{0,2}$ ]]; then
+            echo "::error::rc must be a number from 1 to 999."
+            exit 1
+          fi
+
       - name: VERSION must match the tag
         if: github.ref_type == 'tag'
         run: |
@@ -73,22 +100,46 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Never overwrite a published release. Only "not found" counts as free:
-      # any other registry error stops the job rather than guessing.
+      # The version this run publishes: the tag for a release, or VERSION plus
+      # -rc.N for a test image. Empty on a push to main (:edge only).
+      - name: Image version
+        id: version
+        env:
+          RC: ${{ inputs.rc }}
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            file="$(tr -d '[:space:]' < VERSION)"
+            if ! [[ "$file" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::VERSION is '$file'; a test image needs a plain X.Y.Z."
+              exit 1
+            fi
+            # release/0.8.0 publishes 0.8.0-rc.N only: a branch that still has the
+            # previous VERSION would otherwise publish a test image of the old number.
+            if [ "$file" != "${GITHUB_REF_NAME#release/}" ]; then
+              echo "::error::VERSION is '$file' but this is $GITHUB_REF_NAME. Bump VERSION on the branch first."
+              exit 1
+            fi
+            echo "version=${file}-rc.${RC}" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Never overwrite a published release or test image. Only "not found"
+      # counts as free: any other registry error stops the job rather than guessing.
       - name: This version must not already be published
-        if: github.ref_type == 'tag'
+        if: steps.version.outputs.version != ''
         env:
           IMAGE: ${{ steps.name.outputs.image }}
+          IMAGE_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          if out=$(docker buildx imagetools inspect "${IMAGE}:${version}" 2>&1); then
-            echo "::error::${IMAGE}:${version} already exists. A published release image is never overwritten;" \
-                 "bump VERSION to a new version and tag again."
+          if out=$(docker buildx imagetools inspect "${IMAGE}:${IMAGE_VERSION}" 2>&1); then
+            echo "::error::${IMAGE}:${IMAGE_VERSION} already exists. A published release image is never overwritten;" \
+                 "bump VERSION and tag again (or, for a test image, use the next rc number)."
             exit 1
           elif grep -qE ': not found$' <<<"$out"; then
-            echo "${IMAGE}:${version} is not published yet"
+            echo "${IMAGE}:${IMAGE_VERSION} is not published yet"
           else
-            echo "::error::Could not tell whether ${IMAGE}:${version} exists:"
+            echo "::error::Could not tell whether ${IMAGE}:${IMAGE_VERSION} exists:"
             echo "$out"
             exit 1
           fi
@@ -101,11 +152,13 @@ jobs:
           # No implicit "latest"; we add it explicitly for tags only, so a
           # push to main only moves :edge and never clobbers :latest.
           flavor: latest=false
+          # A test image gets its -rc.N tag and nothing else.
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
             type=edge,branch=main
+            type=raw,value=${{ steps.version.outputs.version }},enable=${{ github.event_name == 'workflow_dispatch' }}
 
       # Build amd64 locally first and scan it, so a vulnerable image is never
       # pushed. The multi-arch push below reuses this build's cache (same

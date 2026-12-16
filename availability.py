@@ -15,8 +15,10 @@ import json
 import logging
 import os
 
+import control
 from common import (camera_daylight_config, camera_interval_seconds, newest_frame,
-                    probe_frame_count, read_capture_misses, snapshots_dir, videos_dir)
+                    probe_frame_count, read_capture_misses, read_capture_status,
+                    snapshots_dir, videos_dir)
 
 log = logging.getLogger("availability")
 
@@ -32,6 +34,8 @@ def expected_ticks(cfg, cam, date, tz=None, now=None, as_bounds=False):
     With as_bounds, returns (count, first_sec, last_sec) instead -- the
     seconds-of-day of the first and last scheduled tick, which find_gaps needs
     to see an outage that runs to the end of the day.
+
+    Ticks inside a paused span (control_log.jsonl) are not expected either.
 
     Each candidate tick is gated through capture.within_window, so a daylight-
     or night-limited camera is measured against its own schedule instead of the
@@ -61,11 +65,15 @@ def expected_ticks(cfg, cam, date, tz=None, now=None, as_bounds=False):
     if end <= start:
         return 0
 
+    # A paused interval is not "expected": the owner asked for no frames, so a
+    # paused day must not read as an outage.
+    paused = control.pause_spans(cfg, cam["name"], start, end, tz)
     ticks = []
     step = dt.timedelta(seconds=interval)
     tick = start
     while tick < end:
-        if capture.within_window(tick, cfg["capture"], daylight):
+        if (capture.within_window(tick, cfg["capture"], daylight)
+                and not any(lo <= tick < hi for lo, hi in paused)):
             ticks.append(tick)
         tick += step
     if not as_bounds:
@@ -132,6 +140,54 @@ def find_gaps(times, interval, start_sec=None, end_sec=None):
     return gaps
 
 
+def paused_second_ranges(cfg, cam, date, tz=None):
+    """Paused spans for `cam` on `date` as seconds-of-day ranges, matching the
+    HHMMSS frame names. A span that crosses midnight (a night folder runs noon
+    to noon) is split in two."""
+    start = dt.datetime.combine(date, dt.time.min)
+    end = start + dt.timedelta(days=1)
+    import capture
+    if capture.DaylightWindow(cfg, tz, cam).night:
+        start += NIGHT_DAY_SHIFT
+        end += NIGHT_DAY_SHIFT
+    out = []
+    for lo, hi in control.pause_spans(cfg, cam["name"], start, end, tz):
+        a = lo.hour * 3600 + lo.minute * 60 + lo.second
+        b = a + int((hi - lo).total_seconds())
+        if b > 86400:
+            out += [(a, 86400), (0, b - 86400)]
+        else:
+            out.append((a, b))
+    return out
+
+
+def subtract_ranges(gaps, ranges, interval):
+    """`gaps` with the seconds-of-day `ranges` cut out. A piece shorter than
+    the gap threshold is jitter, not a gap, so it is dropped."""
+    if not ranges:
+        return gaps
+    threshold = interval * GAP_FACTOR
+    out = []
+    for gap in gaps:
+        pieces = [(gap["start"], gap["end"])]
+        for lo, hi in ranges:
+            nxt = []
+            for a, b in pieces:
+                if hi <= a or lo >= b:
+                    nxt.append((a, b))
+                    continue
+                if lo > a:
+                    nxt.append((a, lo))
+                if hi < b:
+                    nxt.append((hi, b))
+            pieces = nxt
+        for a, b in pieces:
+            if b - a > threshold:
+                out.append({"start": a, "end": b,
+                            "missed": max(1, int(round((b - a) / interval)))})
+    return out
+
+
 def hourly_misses(gaps, interval):
     """Missing frames bucketed by the hour they should have landed in."""
     hours = [0] * 24
@@ -159,17 +215,30 @@ def camera_day_report(cfg, cam, date, tz=None, now=None, misses=None):
     video = videos_dir(cfg) / name / "daily" / (date.isoformat() + ".mp4")
 
     gaps, hours, source = [], [0] * 24, "frames"
+    on_schedule = missed = None
     if day_dir.is_dir():
         times = frame_seconds(day_dir)
         captured = len(times)
         gaps = find_gaps(times, interval, first_sec, last_sec)
+        gaps = subtract_ranges(gaps, paused_second_ranges(cfg, cam, date, tz), interval)
         hours = hourly_misses(gaps, interval)
+        # Scheduled slots covered, not frames: burst capture (10 s in snow
+        # against a 60 s interval) piles up frames, so counting files let a
+        # morning of bursts cover for an afternoon of nothing (RL-56).
+        missed = min(expected, sum(g["missed"] for g in gaps))
+        # Never more than the frames that exist: a night camera has no schedule
+        # bounds, so a day with no frames at all shows no gap to subtract.
+        on_schedule = max(0, min(expected - missed, captured))
+        missed = expected - on_schedule
     elif video.exists():
         # Frames already pruned. The built video is the next best witness,
         # but it undercounts whenever event-burst frames were left out of
         # it, so it is reported as a weaker source rather than as fact.
         captured = probe_frame_count(video)
         source = "video" if captured is not None else "unknown"
+        if captured is not None:
+            on_schedule = min(captured, expected)   # no gaps to read
+            missed = max(0, expected - captured)
     else:
         captured = None
         source = "unknown"
@@ -181,15 +250,16 @@ def camera_day_report(cfg, cam, date, tz=None, now=None, misses=None):
         reasons[reason] = reasons.get(reason, 0) + 1
 
     pct = None
-    if captured is not None and expected > 0:
-        pct = round(min(100.0, 100.0 * captured / expected), 1)
+    if on_schedule is not None and expected > 0:
+        pct = round(100.0 * on_schedule / expected, 1)
 
     return {
         "camera": name,
         "interval_seconds": interval,
         "expected": expected,
         "captured": captured,
-        "missed": None if captured is None else max(0, expected - captured),
+        "on_schedule": on_schedule,
+        "missed": missed,
         "availability_pct": pct,
         "source": source,
         "gaps": gaps,
@@ -214,6 +284,9 @@ def day_report(cfg, date, tz=None, now=None):
 # on a three-camera host). So past days are cached on disk next to
 # build_status.json. Today is always computed live.
 CACHE_NAME = "availability_cache.json"
+# Bumped when the formula behind a cached report changes: older entries carry no
+# (or a lower) version in their fingerprint, so they miss and are recomputed once.
+CACHE_SCHEMA = 2
 CACHE_KEEP_DAYS = 70          # past the longest report (60 days) plus a margin
 
 
@@ -241,8 +314,16 @@ def fingerprint(cfg, cam, date):
     schedule = json.dumps(
         [camera_interval_seconds(cfg, cam), cfg.get("capture"),
          camera_daylight_config(cfg, cam), place], sort_keys=True, default=str)
-    return {"dir": _stat_part(day_dir), "video": _stat_part(video),
-            "schedule": hashlib.sha256(schedule.encode("utf-8")).hexdigest()[:12]}
+    # A pause that started or ended after the day closed changes its answer.
+    # Spans are clipped to a day either side so a pause still running does not
+    # change a long-closed day's fingerprint every second.
+    noon = int(dt.datetime.combine(date, dt.time(12)).replace(tzinfo=dt.timezone.utc).timestamp())
+    lo, hi = noon - 2 * 86400, noon + 2 * 86400
+    pauses = [[max(a, lo), min(b, hi)] for a, b in control.pause_epoch_spans(cfg, cam["name"])
+              if b > lo and a < hi]
+    return {"v": CACHE_SCHEMA, "dir": _stat_part(day_dir), "video": _stat_part(video),
+            "schedule": hashlib.sha256(schedule.encode("utf-8")).hexdigest()[:12],
+            "paused": hashlib.sha256(json.dumps(pauses).encode("utf-8")).hexdigest()[:12]}
 
 
 def _read_cache(cfg):
@@ -294,6 +375,11 @@ def latest_frames(cfg, now=None, tz=None):
     # means what it means to capture.
     now = now or local_now(tz)
     out = {}
+    try:
+        save_errors = read_capture_status(cfg)
+    except Exception:
+        log.exception("capture status unreadable")
+        save_errors = {}
     for cam in cfg.get("cameras") or []:
         name = cam["name"]
         found = newest_frame(cfg, name)
@@ -312,6 +398,8 @@ def latest_frames(cfg, now=None, tz=None):
             in_window = True            # fail open, as capture itself does
         out[name] = {"frame": frame, "age_seconds": age, "in_window": in_window,
                      "interval_seconds": camera_interval_seconds(cfg, cam)}
+        if name in save_errors:
+            out[name]["save_error"] = save_errors[name]
     return out
 
 

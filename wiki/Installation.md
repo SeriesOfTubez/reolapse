@@ -11,7 +11,7 @@
 git clone https://github.com/SeriesOfTubez/reolapse.git
 cd reolapse
 
-cp config.example.yaml config.yaml   # edit: cameras, location, options
+mkdir -p config && cp config.example.yaml config/config.yaml   # edit: cameras, location, options
 cp .env.example .env                 # set REOLINK_PASSWORD
 
 docker compose pull && docker compose up -d   # runs the latest release image
@@ -30,7 +30,7 @@ docker compose up -d --build
 
 Open <http://localhost:8080>. Three services start: `capture` (continuous),
 `scheduler` (nightly/weekly builds), and `web`. Keep `storage.root: ./data` in
-`config.yaml` so data lands on the Docker volume. To upgrade later, see
+`config/config.yaml` so data lands on the Docker volume. (The config is mounted as a directory, so replacing the file on the host can't break the mount.) To upgrade later, see
 [Upgrading](#upgrading) below.
 
 ## Install on a Linux VM (systemd)
@@ -59,7 +59,7 @@ bash install.sh
 By default it installs the **latest stable release**; run interactively it asks
 whether you'd rather have `main` (latest development code). Run it as a normal
 user with sudo — **not** as root. It deliberately stops short of capturing: you
-still fill in `config.yaml` and `.env` (or use the web UI's Config tab), then
+still fill in `config/config.yaml` and `.env` (or use the web UI's Config tab), then
 `sudo systemctl start reolapse-capture.service` — the script prints the exact
 next steps.
 
@@ -67,18 +67,29 @@ Env-var options: `REOLAPSE_DIR=` (install location), `REOLAPSE_REF=` (a tag or
 `main` to skip the prompt — e.g. `REOLAPSE_REF=main` for dev code, or
 `REOLAPSE_REF=v0.1.0` to pin a release), `REOLAPSE_YES=1` (non-interactive,
 takes the stable default), `REOLAPSE_USER=` (service account name, default
-`reolapse`).
+`reolapse`), `REOLAPSE_HW_ENCODE=yes|no` (GPU video encoding on an Intel GPU:
+`yes` installs the Intel driver without asking, `no` never asks; see
+[Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi); for example
+`curl … | REOLAPSE_HW_ENCODE=yes bash`).
 
 **Who owns what.** You (the account that ran the script) own the code and the
-venv, so a compromised service can't rewrite them. `config.yaml` and
-`config.yaml.bak` are `you:reolapse` mode `0660` (you edit them; the Config page
+venv, so a compromised service can't rewrite them. `config/` is `you:reolapse` mode `2750`, and `config/config.yaml` and
+`config/config.yaml.bak` are `you:reolapse` mode `0660` (you edit them; the Config page
 saves through the group), `.env` is `you:reolapse` mode `0640` (the service
 reads it, never writes it), and the storage root (default `/opt/reolapse/data`)
-is `reolapse:reolapse`. Edit `config.yaml` and `.env` as yourself — no sudo
+is `reolapse:reolapse`. Edit `config/config.yaml` and `.env` as yourself, no sudo
 needed. If you run a build or capture by hand, do it as the service user
 (`sudo -u reolapse /opt/reolapse/venv/bin/python /opt/reolapse/build_timelapse.py daily`)
 so you don't leave files in `data/` it can't overwrite; the next upgrade also
 repairs ownership.
+
+**Why the config has its own directory.** The web service runs in a sandbox
+where everything is read-only except the paths it needs. Before 0.8.0 that
+meant the single file `config.yaml`, and replacing the file (an editor,
+`sed -i`, `mv`) cut the permission off, so Config page saves failed with
+"Read-only file system". Granting the `config/` directory survives a replace.
+Mode `2750` means the web service still can't create new files in it, and it
+can't write the code or anything outside `config/` and the storage root.
 
 Only one build runs at a time. If a build is already running, a manual
 `build_timelapse.py` run exits with code `75` ("try again later") and names the
@@ -95,17 +106,17 @@ cd /opt/reolapse
 sudo apt install -y ffmpeg
 python3 -m venv venv && venv/bin/pip install -r requirements.txt
 
-cp config.example.yaml config.yaml   # edit for your setup
+mkdir -p config && cp config.example.yaml config/config.yaml   # edit for your setup
 cp .env.example .env                  # set REOLINK_PASSWORD
 ```
 
 **What you must configure** before the services will work:
 
-1. **`config.yaml`** — your cameras (host/channel/name), and optionally location
+1. **`config/config.yaml`**: your cameras (host/channel/name), and optionally location
    and capture settings. See the
    [Configuration Reference](Configuration-Reference) for every field.
 2. **`.env`** — set `REOLINK_PASSWORD` (and any extra `REOLINK_PASSWORD_*`) to
-   your real camera/NVR password(s). `config.yaml` only ever references these by
+   your real camera/NVR password(s). `config/config.yaml` only ever references these by
    name, never the literal value.
 
 Test one capture before wiring up the services (`venv/bin/python capture.py -v` —
@@ -113,16 +124,17 @@ a JPEG should appear under `data/snapshots/…`).
 
 **Then create the service user and set ownership.** The services run as a
 dedicated no-login `reolapse` user, never as you. You keep owning the code; the
-service user owns only the data and shares the two config files:
+service user owns only the data and shares the config files in `config/`:
 
 ```bash
 sudo groupadd --system reolapse
 sudo useradd --system --gid reolapse --no-create-home --home-dir /nonexistent \
      --shell /usr/sbin/nologin reolapse
 
-cp config.yaml config.yaml.bak                      # so the Config page never creates files here
-sudo chown "$(id -un):reolapse" config.yaml config.yaml.bak .env
-sudo chmod 660 config.yaml config.yaml.bak          # you edit; the web app saves via the group
+cp config/config.yaml config/config.yaml.bak        # so the Config page never creates files here
+sudo chown "$(id -un):reolapse" config config/config.yaml config/config.yaml.bak .env
+sudo chmod 2750 config                              # the web app can't create files in it
+sudo chmod 660 config/config.yaml config/config.yaml.bak   # you edit; the web app saves via the group
 sudo chmod 640 .env                                 # the service reads it, never writes it
 sudo mkdir -p data && sudo chown -R reolapse:reolapse data
 chmod -R o+rX venv *.py webapp deploy               # the service must be able to read the code
@@ -191,8 +203,8 @@ volume, and the `web` service runs `gunicorn -c webapp/gunicorn.conf.py`.
 ### Storage outside the install directory
 
 The services run in a systemd sandbox that can only write to
-`/opt/reolapse/data`, `config.yaml` and `config.yaml.bak` (the web service) —
-anything else is read-only to them. If `storage.root` in `config.yaml` points
+`/opt/reolapse/data` and `/opt/reolapse/config/` (the web service);
+anything else is read-only to them. If `storage.root` in `config/config.yaml` points
 elsewhere (another disk, an NFS mount, a path under `/home`), **re-run
 `upgrade.sh`** (with the same `REOLAPSE_REF` you installed with): it reads
 `storage.root`, creates the directory owned by `reolapse`, and writes a
@@ -211,11 +223,17 @@ sudo systemctl edit reolapse-capture.service   # repeat for -web, -daily and -ye
 
 ## Upgrading
 
-Upgrades only change code — your `config.yaml`, `.env`, and `data/` are
+Upgrades only change code. Your `config/config.yaml`, `.env`, and `data/` are
 gitignored (Linux) or on a named volume (Docker), so history and settings are
 never touched. (On Linux, the first upgrade from a version before the
 dedicated service user also changes file *ownership* and the units; see
 "Migrating" below.)
+
+**After an upgrade** the web page shows a "What's new" banner for 14 days, with
+the release's upgrade notes and a link to the full changelog. Dismiss it with ×
+and that browser won't show it again for that version. `webapp.whats_new_days`
+changes the 14 days, and `0` turns the banner off. A fresh install doesn't show
+it.
 
 **Linux (installed with `install.sh`):**
 
@@ -230,7 +248,7 @@ with `REOLAPSE_REF=main`.
 
 **Migrating from an install that ran as your own user.** The same command
 migrates automatically: it creates the `reolapse` user, makes you the owner of
-the code, sets `config.yaml`/`.env`/`data` ownership as above, rewrites the
+the code, moves an older `config.yaml` (and `.bak`) into `config/`, sets `config/`, `.env` and `data` ownership as above, rewrites the
 units to run as `reolapse` with the sandbox, enables the restart path unit, and
 removes the old `/etc/sudoers.d/reolapse` rule. It prints each change (and
 `ok:` lines for what was already done), so a second run changes nothing but the
@@ -240,7 +258,7 @@ are stopped while it happens. **Downgrading afterwards** to 0.6.x needs the
 files handed back first:
 
 ```bash
-sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config.yaml* /opt/reolapse/.env
+sudo chown -R "$(id -un):$(id -gn)" /opt/reolapse/data /opt/reolapse/config /opt/reolapse/.env
 ```
 
 (use your storage root instead of `/opt/reolapse/data` if it lives elsewhere).

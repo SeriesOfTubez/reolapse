@@ -1,0 +1,19 @@
+# Optional: let the build scheduler use an Intel GPU for video encoding (VAAPI).
+#
+#   export REOLAPSE_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+#   docker compose -f docker-compose.yml -f docker-compose.hwaccel.yml up -d
+#
+# Only the scheduler gets the device: it is the service that encodes. The web and
+# capture services only queue builds, so the LAN-facing web process never has the
+# GPU. This is a separate file because a `devices:` entry makes compose fail on a
+# host that has no /dev/dri/renderD128. REOLAPSE_RENDER_GID is the GID that owns
+# the node (on a Synology NAS: the group that owns /dev/dri/renderD128, e.g.
+# `videodriver` on DSM). Intel GPUs only for now; see the wiki's Storage and
+# Performance page.
+
+services:
+  scheduler:
+    devices:
+      - /dev/dri/renderD128
+    group_add:
+      - "${REOLAPSE_RENDER_GID:?set REOLAPSE_RENDER_GID to the GID that owns /dev/dri/renderD128}"

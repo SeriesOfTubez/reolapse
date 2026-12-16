@@ -37,11 +37,16 @@ import yaml
 from flask import Flask, abort, jsonify, request, send_from_directory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import common  # noqa: E402
+import control  # noqa: E402
+import whats_new  # noqa: E402
 from update_check import check_for_update  # noqa: E402
-from common import (APP_ROOT, APP_VERSION, BUILD_REASONS, VIDEO_DELETED_MARKER,  # noqa: E402
+from common import (APP_ROOT, APP_VERSION, BUILD_HISTORY_ENCODERS, BUILD_REASONS,  # noqa: E402
+                    VIDEO_DELETED_MARKER, BuildQueueFull, build_request_summaries, queue_build,
                     BUILD_LOCK_WAIT_MINUTES, build_history_days, camera_daylight_config,
-                    DEFAULT_CONFIG, WEBAPP_SETTINGS, config_signature, build_lock_wait_minutes_valid,
-                    camera_events_enabled, check_storage_writable, clear_sprite_redo_request,
+                    WEBAPP_SETTINGS, config_path_or_default, config_write_problem,
+                    config_write_error_text, default_config_path, config_signature, build_lock_wait_minutes_valid,
+                    camera_events_enabled, camera_interval_seconds, check_storage_writable, clear_sprite_redo_request,
                     load_config, read_capture_config, read_sprite_redo_request,
                     write_sprite_redo_request,
                     local_today, mp4_duration_seconds, newest_frame, read_build_history,
@@ -329,6 +334,19 @@ def _read_build_times(cfg):
     return out
 
 
+def _night_encoder(line):
+    """The one encoder name a night's history line records (RL-45): "h264_vaapi",
+    "libx264", "mixed" when its cameras differ, None when it records none (a
+    night from before 0.8.0). Only names the history writer can produce."""
+    found = set()
+    encoders = line.get("encoders") if isinstance(line, dict) else None
+    if isinstance(encoders, dict):
+        found = {v for v in encoders.values() if v in BUILD_HISTORY_ENCODERS}
+    if not found:
+        return None
+    return found.pop() if len(found) == 1 else "mixed"
+
+
 def build_nights(cfg, history, limit=BUILD_NIGHTS):
     """One entry per nightly daily build, newest date first (RL-36).
 
@@ -385,6 +403,7 @@ def build_nights(cfg, history, limit=BUILD_NIGHTS):
         nights.append({"date": date,
                        "seconds": round(float(t["seconds"]), 1) if t else None,
                        "ok": ok, "reason": reason,
+                       "encoder": _night_encoder(line),
                        "retries": [{"label": k, "ok": v} for k, v in sorted(merged.items())]})
     return nights
 
@@ -650,6 +669,38 @@ def request_restart(delay=None):
 _config_signature = config_signature
 
 
+def _with_live_disk(cfg, data):
+    """/api/storage's payload with the disk numbers read now (RL-56).
+
+    storage_stats.json is only rewritten by a build, so on a full disk it keeps
+    saying what the last build saw. The three disk fields are overlaid with a
+    live statvfs; the forecast is redone with the live free space when the file
+    holds what it needs (system.history_days, written by compute_stats), else
+    the stored forecast stays. Any failure here is logged and the file is
+    served as it was: the overlay must never turn into a 500."""
+    if not isinstance(data, dict):
+        return data
+    try:
+        import storage_stats
+        system = dict(data.get("system") or {})
+        system.update(storage_stats.live_disk(cfg))
+        system["disk_live"] = True
+        # The two thresholds the header banner needs on every page (Home gets them
+        # from /api/availability); bounded whole numbers, nothing sensitive.
+        out = dict(data, system=system, attention={
+            "disk_full_mb": webapp_setting(cfg, "attention_disk_full_mb"),
+            "heavy_day_pct": webapp_setting(cfg, "attention_heavy_day_pct")})
+    except Exception:
+        log.exception("live disk overlay failed; serving the stats file as written")
+        return data
+    try:
+        if "history_days" in system and "forecast" in system:
+            system["forecast"] = storage_stats._forecast(cfg, system, system["history_days"])
+    except Exception:
+        log.exception("forecast refresh failed; keeping the stored forecast")
+    return out
+
+
 # Settings bound when a process starts, so a save can't apply them live
 # (RL-26): capture keeps the storage root it was sandboxed with, and Gunicorn
 # binds host/port/workers/threads at start. Everything else applies by itself.
@@ -829,6 +880,11 @@ def create_app(cfg, config_path=None):
     # doesn't move it until the web service restarts. Nothing touches the file
     # while no passcode is set.
     store = StateStore(state_db_path(cfg))
+
+    # RL-59: note the running version (once per worker; idempotent, best-effort)
+    # so /api/whats-new knows whether this start followed an upgrade. Like the
+    # state database above it follows the STARTUP storage root.
+    whats_new.record_version(cfg["storage"]["root"], APP_VERSION)
 
     def reload_config_if_changed():
         """Pick up a config.yaml changed by another worker or a hand-edit.
@@ -1065,7 +1121,14 @@ def create_app(cfg, config_path=None):
     def build_status():
         # Polled by the UI to show a "building videos…" indicator. Cheap: reads
         # one small JSON file the build process writes.
-        return jsonify(read_build_status(state["cfg"]))
+        status = dict(read_build_status(state["cfg"]))
+        try:
+            # Builds waiting for the build runner (RL-45): the UI shows "Queued".
+            status["queued"] = build_request_summaries(state["cfg"])
+        except Exception:
+            log.exception("could not read the build queue")
+            status["queued"] = []
+        return jsonify(status)
 
     @app.get("/api/builds")
     def builds():
@@ -1139,12 +1202,29 @@ def create_app(cfg, config_path=None):
         # a normal page load — see the comment on GITHUB_RELEASES_LATEST_URL.
         return jsonify(check_for_update())
 
+    @app.get("/api/whats-new")
+    def whats_new_route():
+        # Public and read-only: the changelog is public repo content. Fixed keys
+        # only; a failure answers "nothing to show", never a path or exception.
+        cfg = state["cfg"]
+        try:
+            return jsonify(whats_new.whats_new_payload(
+                whats_new.read_state(cfg["storage"]["root"]), APP_VERSION,
+                webapp_setting(cfg, "whats_new_days"), APP_ROOT))
+        except Exception:
+            log.exception("what's new failed")
+            return jsonify({"show": False, "version": APP_VERSION, "previous": None,
+                            "upgraded_at": None, "sections": [], "changelog_url": None})
+
     @app.get("/api/storage")
     def storage():
-        stats_path = state["cfg"]["storage"]["root"] / "storage_stats.json"
-        if not stats_path.exists():
-            return jsonify({"generated_at": None, "cameras": {}, "system": {}})
-        return jsonify(json.loads(stats_path.read_text(encoding="utf-8")))
+        cfg = state["cfg"]
+        stats_path = cfg["storage"]["root"] / "storage_stats.json"
+        if stats_path.exists():
+            data = json.loads(stats_path.read_text(encoding="utf-8"))
+        else:
+            data = {"generated_at": None, "cameras": {}, "system": {}}
+        return jsonify(_with_live_disk(cfg, data))
 
     @app.post("/api/storage/refresh")
     def storage_refresh():
@@ -1197,6 +1277,8 @@ def create_app(cfg, config_path=None):
                     "gap_minutes": webapp_setting(cfg, "attention_gap_minutes"),
                     "disk_pct": webapp_setting(cfg, "attention_disk_pct"),
                     "disk_warn_pct": webapp_setting(cfg, "attention_disk_warn_pct"),
+                    "disk_full_mb": webapp_setting(cfg, "attention_disk_full_mb"),
+                    "heavy_day_pct": webapp_setting(cfg, "attention_heavy_day_pct"),
                 }
             return jsonify(report)
         except Exception:
@@ -1208,23 +1290,25 @@ def create_app(cfg, config_path=None):
     @app.post("/api/build")
     @require_config_auth
     def start_build():
-        """Start a daily build for one date, or a yearly build for one year,
-        detached.
+        """Queue a daily build for one date, a yearly build for one year, or a
+        hover-preview redo (RL-45).
 
-        Deliberately not routed through the systemd units: reolapse-daily runs
-        a bare `daily` with no --date, which is exactly the case that cannot
-        rebuild a past day, and reolapse-yearly only on its weekly timer. This
-        process already runs as the same user out of the same venv, so it can
-        spawn the build directly -- no privilege escalation of any kind.
+        This process does not run the build: it writes a request file into
+        <storage root>/build_requests/ and a build runner picks it up
+        (reolapse-build.service natively, the scheduler in Docker). The runner
+        is the only process that holds the GPU, so the LAN-facing web service
+        never needs a render node. The request carries only validated values;
+        the runner validates them again before it builds an argv.
 
-        Detached because a build outlives its request by an order of magnitude;
-        progress is reported through build_status.json like any other build.
+        Progress is reported through build_status.json like any other build; until
+        the runner starts, /api/build-status lists the request as `queued`.
         """
         payload = request.get_json(silent=True) or {}
         kind = str(payload.get("kind") or "daily").strip()
         camera = (str(payload.get("camera") or "")).strip() or None
         cfg = state["cfg"]
         today = local_today(resolved_tz())
+        fields = {"kind": kind, "camera": camera}
 
         if kind == "daily":
             try:
@@ -1234,7 +1318,7 @@ def create_app(cfg, config_path=None):
             if date > today:
                 return jsonify({"error": "that date is in the future"}), 400
             label = date.isoformat()
-            args = ["daily", "--date", label]
+            fields["date"] = label
         elif kind == "yearly":
             try:
                 year = int(payload.get("year"))
@@ -1243,16 +1327,14 @@ def create_app(cfg, config_path=None):
             if not 2000 <= year <= today.year:
                 return jsonify({"error": "year out of range"}), 400
             label = str(year)
-            # --force: someone asking for this year by hand has already
-            # decided it is worth rendering, however few days it holds.
-            args = ["yearly", "--year", label, "--force"]
+            fields["year"] = year
         elif kind == "thumbs":
             # Not a video build: remakes the hover previews (sprites) of every
             # existing video with the current storage.sprite_detail.
             if payload.get("redo") is not True:
                 return jsonify({"error": "thumbs builds need redo: true"}), 400
             label = "previews"
-            args = ["thumbs", "--redo"]
+            fields["redo"] = True
         else:
             return jsonify({"error": "kind must be daily, yearly or thumbs"}), 400
         names = [c["name"] for c in cfg.get("cameras") or []]
@@ -1261,34 +1343,164 @@ def create_app(cfg, config_path=None):
 
         # One build at a time: two concurrent encodes on a small host is how
         # you turn a slow build into a swapping one, and they would fight over
-        # the same output paths.
+        # the same output paths. (The runner still takes the build lock for the
+        # real serialisation; this only answers the person clicking.)
         status = read_build_status(cfg)
         if status.get("state") == "running":
             return jsonify({"error": "a build is already running",
                             "status": status}), 409
 
-        # Deliberately no --wait: the person clicking gets the 409 above, and a
-        # request that loses the tiny race between that check and the build's own
-        # lock is refused by build_timelapse (exit 75). Known gap: this request
-        # has already answered "started", and the UI then simply shows the other
-        # build as running.
-        cmd = [sys.executable, str(APP_ROOT / "build_timelapse.py"), *args]
-        if camera:
-            cmd += ["--camera", camera]
-        if state["path"]:
-            cmd += ["--config", str(state["path"])]
         try:
-            subprocess.Popen(cmd, stdin=subprocess.DEVNULL,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
+            queued, created = queue_build(cfg, source="web", **fields)
+        except BuildQueueFull:
+            return jsonify({"error": "too many builds are already queued"}), 409
         except Exception:
-            log.exception("failed to launch %s build for %s", kind, label)
-            return jsonify({"error": "could not start the build, see the web service log"}), 500
-        log.info("manual %s build started for %s (%s)", kind, label,
-                 camera or "all cameras")
-        return jsonify({"started": True, "kind": kind, "label": label,
+            log.exception("failed to queue %s build for %s", kind, label)
+            return jsonify({"error": "could not queue the build, see the web service log"}), 500
+        if created:
+            log.info("manual %s build queued for %s (%s)", kind, label, camera or "all cameras")
+        return jsonify({"queued": True, "already_queued": not created, "kind": kind, "label": label,
                         "date": label if kind == "daily" else None,
-                        "camera": camera})
+                        "camera": camera,
+                        "requested_at": queued.get("requested_at")}), (202 if created else 200)
+
+    # ---- Manual events and camera pause (RL-42) --------------------------
+    # The web app only writes <storage.root>/control.json (via control.update);
+    # capture notices it within a few seconds. Reads are open like the other
+    # status routes; every write needs the Config passcode, same as /api/build.
+    # Responses carry fixed phrases, never exception text.
+
+    CONTROL_ERRORS = {
+        "bad_minutes": (400, "minutes must be a whole number above zero"),
+        "bad_cameras": (400, "cameras must be \"all\" or a list of camera names"),
+        "unknown_camera": (400, "unknown camera"),
+        "no_eligible_camera": (400, "no camera that takes part in events matched"),
+        "too_many_active": (409, "too many on-demand events are already running"),
+        "bad_tag": (400, "unknown event tag"),
+        "event_active": (409, "that camera is already in an event"),
+    }
+
+    def control_error(code, busy=None):
+        status, text = CONTROL_ERRORS.get(code, (400, "request refused"))
+        extra = {}
+        if code == "event_active" and busy:
+            # Camera names are configured values; the labels come from a fixed list.
+            text = "; ".join(f"{cam} is already in {'an' if label[0] in 'aeiou' else 'a'} "
+                             f"{label} event" for cam, label in sorted(busy.items()))
+            extra["busy"] = busy
+        return jsonify({"error": text, "code": code, **extra}), status
+
+    def control_unavailable(what):
+        log.exception("control change failed: %s", what)
+        return jsonify({"error": "could not save the change, see the web service log"}), 500
+
+    @app.get("/api/control")
+    def control_state():
+        cfg = state["cfg"]
+        now = int(time.time())
+        try:
+            current = control.read(cfg, now)
+            seen = read_capture_config(cfg) is not None
+        except Exception:
+            log.exception("control state failed")
+            return jsonify({"error": "control state unavailable, see the web service log",
+                            "events": [], "paused": {}}), 500
+        hint = max([camera_interval_seconds(cfg, c) for c in cfg.get("cameras") or []] or [60])
+        conf = control.settings(cfg)
+        all_names = control.camera_names(cfg)
+        events_out = []
+        for e in current["events"]:
+            events_out.append({
+                "id": e["id"], "tag": e["tag"], "cameras": e["cameras"], "started": e["started"],
+                "expires": e["expires"], "source": e["source"], "reason": e["reason"],
+                "applied": e["applied"],
+                "state": control.event_state(e, now, hint, seen),
+            })
+        return jsonify({
+            "now": now, "events": events_out, "paused": current["paused"],
+            "capture_seen": seen,
+            "event_tags": control.event_tags(cfg),
+            "cameras": [{"name": n, "events_enabled": camera_events_enabled(cfg, c)}
+                        for n, c in ((c.get("name"), c) for c in cfg.get("cameras") or [])
+                        if n in all_names],
+            "settings": {
+                "default_minutes": conf["manual_event_default_minutes"],
+                "max_minutes": conf["manual_event_max_minutes"],
+                "max_active": conf["manual_event_max_active"],
+                "pause_max_hours": conf["pause_max_hours"],
+                "overrides_opt_out": conf["manual_event_overrides_opt_out"],
+            },
+        })
+
+    @app.post("/api/control/event")
+    @require_config_auth
+    def control_start_event():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        minutes = payload.get("minutes")
+        cameras = payload.get("cameras", "all")
+        if isinstance(cameras, str) and cameras != "all":
+            cameras = [cameras]
+        reason = payload.get("reason")
+        if reason is not None and not isinstance(reason, str):
+            return jsonify({"error": "reason must be text"}), 400
+        tag = payload.get("tag", control.MANUAL_TAG)
+        try:
+            res = control.start_event(state["cfg"], cameras, minutes, "web", reason or "",
+                                      tag=tag)
+        except OSError:
+            return control_unavailable("start event")
+        if not res["ok"]:
+            return control_error(res["code"], res.get("busy"))
+        return jsonify({"event": res["event"], "clamped": res["clamped"],
+                        "skipped": res["skipped"], "busy": res["busy"]})
+
+    @app.post("/api/control/event/stop")
+    @require_config_auth
+    def control_stop_event():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        event_id = payload.get("id")
+        if event_id is not None and not (isinstance(event_id, str)
+                                         and control.EVENT_ID_RE.match(event_id)):
+            return jsonify({"error": "id is not a valid event id"}), 400
+        try:
+            stopped = control.stop_events(state["cfg"], event_id, "web")
+        except OSError:
+            return control_unavailable("stop event")
+        if event_id is not None and not stopped:
+            return jsonify({"error": "no such event"}), 404
+        return jsonify({"stopped": stopped})
+
+    @app.post("/api/control/pause")
+    @require_config_auth
+    def control_pause():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        camera = payload.get("camera")
+        if not isinstance(camera, str):
+            return control_error("unknown_camera")
+        try:
+            res = control.pause_camera(state["cfg"], camera, payload.get("minutes"), "web")
+        except OSError:
+            return control_unavailable("pause")
+        if not res["ok"]:
+            return control_error(res["code"])
+        return jsonify({"paused": camera, "until": res["until"], "clamped": res["clamped"]})
+
+    @app.post("/api/control/resume")
+    @require_config_auth
+    def control_resume():
+        payload = request.get_json(silent=True)
+        payload = payload if isinstance(payload, dict) else {}
+        camera = payload.get("camera")
+        if not (isinstance(camera, str) and camera in control.camera_names(state["cfg"])):
+            return control_error("unknown_camera")
+        try:
+            control.resume_camera(state["cfg"], camera, "web")
+        except OSError:
+            return control_unavailable("resume")
+        return jsonify({"resumed": camera})
 
     @app.post("/api/sprite-redo")
     @require_config_auth
@@ -1340,9 +1552,20 @@ def create_app(cfg, config_path=None):
             detected_tz = events.detect_timezone(state["cfg"])
         except Exception:
             detected_tz = None
+        # RL-54: a config that can't be saved from here, and a stale second copy.
+        # The both-exist warning applies only when the default lookup picked
+        # this file; an explicit --config / REOLAPSE_CONFIG gets none.
+        default_warnings = []
+        try:
+            if Path(state["path"]).resolve() == Path(common.DEFAULT_CONFIG).resolve():
+                default_warnings = list(default_config_path()[1])
+        except OSError:
+            pass
         return jsonify({
             "config": parsed,
             "path": str(state["path"]),
+            "write_problem": config_write_problem(state["path"]),
+            "config_warnings": default_warnings,
             "accent_colors": list(ACCENT_COLORS),
             "password_vars": available_password_vars(),
             "mqtt_password_vars": available_mqtt_password_vars(),
@@ -1406,10 +1629,11 @@ def create_app(cfg, config_path=None):
             # see common.locked_config_file).
             write_config_text(path, yaml.safe_dump(
                 new_cfg, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError:
+        except OSError as exc:
             log.exception("config save: writing the config file failed")
-            return jsonify({"error": "could not save the config file; "
-                                     "see the web service log"}), 500
+            # Built from the errno only: str(exc) can carry paths.
+            return jsonify({"error": config_write_error_text(exc, path) or
+                            "could not save the config file; see the web service log"}), 500
 
         # RL-26: the web workers and capture pick the file up by themselves and
         # every build reads it fresh, so the page says only "Saved", then
@@ -1588,10 +1812,10 @@ def create_app(cfg, config_path=None):
                 shutil.copyfile(path, backup)
             write_config_text(path, yaml.safe_dump(
                 parsed, sort_keys=False, default_flow_style=False, allow_unicode=True))
-        except OSError:
+        except OSError as exc:
             log.exception("passcode change: writing the config file failed")
-            return jsonify({"error": "could not save the passcode; "
-                                     "see the web service log"}), 500
+            return jsonify({"error": config_write_error_text(exc, path) or
+                            "could not save the passcode; see the web service log"}), 500
         try:
             adopt_saved_config()
         except SystemExit as exc:
@@ -1712,7 +1936,7 @@ def wsgi():
     app from the file and later follows it via the reload hook.
     """
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    config_path = Path(os.environ.get("REOLAPSE_CONFIG") or DEFAULT_CONFIG).resolve()
+    config_path = config_path_or_default(os.environ.get("REOLAPSE_CONFIG"), log).resolve()
     cfg = load_config(str(config_path))
     # Same as main(): keep serving when storage isn't writable so the Config
     # page can fix it.
@@ -1723,14 +1947,14 @@ def wsgi():
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default=None, help="path to config.yaml")
+    parser.add_argument("--config", default=None, help="path to config/config.yaml")
     args = parser.parse_args()
 
     # Same setup as capture/scheduler/build. Without it Python's fallback only
     # prints WARNING and up, so every INFO line here (build starts, restarts)
     # was silently dropped.
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    config_path = Path(args.config).resolve() if args.config else DEFAULT_CONFIG
+    config_path = config_path_or_default(args.config, log).resolve()
     cfg = load_config(str(config_path))
     # Unlike capture, keep running when storage isn't writable: the Config page
     # is how the user fixes storage.root, so it has to stay reachable.
