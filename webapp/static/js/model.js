@@ -1599,17 +1599,32 @@
       + " — see what's new";
   }
 
-  // Split a changelog line into text / strong / code runs: **bold** and `code`.
-  // Returns plain strings in parts, never markup, so the caller can only put them
-  // in with textContent. An unmatched marker stays literal text.
+  // Only links into this project's own GitHub pages (the wiki, issues, releases)
+  // become clickable; any other target is shown as its label, as plain text.
+  const WHATS_NEW_LINK_PREFIX = "https://github.com/SeriesOfTubez/reolapse/";
+  function safeChangelogHref(href) {
+    const h = String(href == null ? "" : href);
+    return h.startsWith(WHATS_NEW_LINK_PREFIX) && !/[\s"'<>\\]/.test(h) ? h : null;
+  }
+
+  // Split a changelog line into text / strong / code / link runs: **bold**,
+  // `code` and [label](url). Returns plain strings in parts, never markup, so the
+  // caller can only put them in with textContent (and a link's href, which
+  // safeChangelogHref has already limited to this project's GitHub). An
+  // unmatched marker stays literal text.
   function inlineParts(text) {
     const parts = [];
-    const re = /\*\*([^*]+)\*\*|`([^`]+)`/g;
+    const re = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\(([^)\s]+)\)/g;
     const src = String(text == null ? "" : text);
     let last = 0, m;
     while ((m = re.exec(src)) !== null) {
       if (m.index > last) parts.push({kind: "text", text: src.slice(last, m.index)});
-      parts.push(m[1] !== undefined ? {kind: "strong", text: m[1]} : {kind: "code", text: m[2]});
+      if (m[1] !== undefined) parts.push({kind: "strong", text: m[1]});
+      else if (m[2] !== undefined) parts.push({kind: "code", text: m[2]});
+      else {
+        const href = safeChangelogHref(m[4]);
+        parts.push(href ? {kind: "link", text: m[3], href} : {kind: "text", text: m[3]});
+      }
       last = re.lastIndex;
     }
     if (last < src.length) parts.push({kind: "text", text: src.slice(last)});
@@ -1645,6 +1660,6 @@
     showingLabel, pageList, whenOptions, monthLabel, cardDate, longDate, tagTitle, cardTagLine, monthSections,
     yearDays, spriteFrame, spritePosition, validFrames, frameIndexAt, clockText, clockAt,
     eventBars, nearbyVideos, stepPlan, playerMeta,
-    WHATS_NEW_SEEN_KEY, shouldShowWhatsNew, whatsNewHeadline, inlineParts,
+    WHATS_NEW_SEEN_KEY, shouldShowWhatsNew, whatsNewHeadline, inlineParts, safeChangelogHref,
   };
 }));

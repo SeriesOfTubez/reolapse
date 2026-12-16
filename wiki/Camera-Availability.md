@@ -39,16 +39,21 @@ no gap at all — which is exactly the shape a full disk produces. Bounding the
 search by the first and last scheduled tick catches an outage that runs to the
 end of the day, and a day that starts late.
 
-### Reading over 100%
+### Burst frames don't inflate the percentage
 
-The denominator uses the camera's **base** interval. While a burst tag is
-active (see [Weather & Storm Detection](Weather-and-Storm-Detection)) capture
-speeds up, which only ever *adds* frames, so a stormy day can land slightly
-over 100%. It is clamped for display.
+While a burst tag is active (see [Weather & Storm Detection](Weather-and-Storm-Detection))
+capture runs faster than the camera's base interval, so a stormy day has far more
+frames than were scheduled. Availability doesn't count frames. It finds the gaps
+with no frames and counts the scheduled ticks inside them as missed, so a morning
+of 10-second frames covers the morning and nothing else, and an afternoon with no
+frames still shows as missing. This is also what Home's **Captured today** tile
+shows. Before 0.8.0 it counted files, and on 2026-12-14 a morning of snow bursts
+made a day with a 5.5-hour hole read 100%.
 
-Sizing the denominator by burst instead would mean reconstructing every burst
-span from the conditions log — and would get *less* accurate exactly when that
-log has holes in it, which is precisely when you are looking at this page.
+The scheduled ticks use the camera's **base** interval. Sizing them by burst
+instead would mean reconstructing every burst span from the conditions log, and
+would get *less* accurate exactly when that log has holes in it, which is when
+you are looking at this page.
 
 ### Days whose frames are already gone
 
@@ -84,9 +89,14 @@ A failed snapshot is recorded to `data/capture_misses.jsonl` with a reason:
 
 The distinction between `unreachable` and `write_failed` is the point. Both
 produce a missing frame, and treating them alike turns "the disk is full" into
-"all three cameras went offline at once" — which sends you looking in entirely
+"all three cameras went offline at once", which sends you looking in entirely
 the wrong place. Camera passwords are stripped from the recorded detail, the
 same way they are from the log.
+
+On a completely full disk this log can't be added to either. Capture then
+records the reason in `capture_status.json` instead, and Home shows those
+cameras as **Can't save**; see
+[Low-space warnings](Storage-and-Performance#low-space-warnings-and-keeping-the-figures-honest).
 
 This log only covers failures since the feature existed. Coverage percentages
 and gaps do not depend on it, so older days still report — just without a
@@ -104,7 +114,7 @@ retried once; if it is still wrong it is saved in the day's **`offsize/`**
 subfolder (kept, never built into a video, pruned with the day) and counted as a
 missed frame with the reason `wrong_size`. If someone changed the resolution in
 the camera's own settings, the snapshot matches the camera's new setting and the
-check simply follows it. Turn it off with `capture.resolution_check: false`.
+check follows it. Turn it off with `capture.resolution_check: false`.
 
 Builds are also safe against odd frames that got in some other way: see
 `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution` in the
@@ -139,13 +149,17 @@ Things worth knowing:
   `storage.keep_snapshots_days`, a day's frames are gone and it cannot be
   rebuilt — which is also why pruning now refuses to delete frames sitting
   behind an unreadable or implausibly short video.
-- **One build at a time.** A second request while one is running is refused.
-  Two concurrent encodes on a small host is how a slow build becomes a swapping
-  one — see [Storage & Performance](Storage-and-Performance) — and they would
-  fight over the same output paths.
-- **It runs detached.** Builds routinely outlive the request that started them
-  by an hour or more; progress shows in the header indicator, with the camera
-  position and the encoded-frame percentage.
+- **Builds are queued.** Build and Rebuild add a request to a queue, and a
+  build runner (`reolapse-build.service` on systemd, the scheduler container on
+  Docker) runs them one at a time. The header shows "Queued" until the build
+  starts, and asking for the same build twice queues it once. One at a time
+  matters: two encodes at once on a small host is how a slow build becomes a
+  swapping one (see [Storage & Performance](Storage-and-Performance)), and they
+  would fight over the same output paths. Why the web page no longer builds
+  itself is in [Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi).
+- **It runs in the background.** Builds often take an hour or more. Progress
+  shows in the header indicator, with the camera position and the encoded-frame
+  percentage.
 - **The existing video is only replaced once the new encode is verified.** A
   failed or truncated rebuild leaves the old file untouched.
 - **Gated by the Config-page passcode** when one is set — see

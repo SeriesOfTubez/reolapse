@@ -566,6 +566,15 @@ async function checkWhatsNew() {
       const li = document.createElement("li");
       M.inlineParts(item).forEach(part => {
         if (part.kind === "text") { li.append(part.text); return; }
+        if (part.kind === "link") {
+          const a = document.createElement("a");
+          a.href = part.href;          // limited to this project's GitHub by M.inlineParts
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          a.textContent = part.text;
+          li.appendChild(a);
+          return;
+        }
         const el = document.createElement(part.kind === "code" ? "code" : "strong");
         el.textContent = part.text;
         li.appendChild(el);

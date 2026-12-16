@@ -69,7 +69,7 @@ Env-var options: `REOLAPSE_DIR=` (install location), `REOLAPSE_REF=` (a tag or
 takes the stable default), `REOLAPSE_USER=` (service account name, default
 `reolapse`), `REOLAPSE_HW_ENCODE=yes|no` (GPU video encoding on an Intel GPU:
 `yes` installs the Intel driver without asking, `no` never asks; see
-[Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi) — e.g.
+[Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi); for example
 `curl … | REOLAPSE_HW_ENCODE=yes bash`).
 
 **Who owns what.** You (the account that ran the script) own the code and the
@@ -77,11 +77,19 @@ venv, so a compromised service can't rewrite them. `config/` is `you:reolapse` m
 `config/config.yaml.bak` are `you:reolapse` mode `0660` (you edit them; the Config page
 saves through the group), `.env` is `you:reolapse` mode `0640` (the service
 reads it, never writes it), and the storage root (default `/opt/reolapse/data`)
-is `reolapse:reolapse`. Edit `config/config.yaml` and `.env` as yourself — no sudo
+is `reolapse:reolapse`. Edit `config/config.yaml` and `.env` as yourself, no sudo
 needed. If you run a build or capture by hand, do it as the service user
 (`sudo -u reolapse /opt/reolapse/venv/bin/python /opt/reolapse/build_timelapse.py daily`)
 so you don't leave files in `data/` it can't overwrite; the next upgrade also
 repairs ownership.
+
+**Why the config has its own directory.** The web service runs in a sandbox
+where everything is read-only except the paths it needs. Before 0.8.0 that
+meant the single file `config.yaml`, and replacing the file (an editor,
+`sed -i`, `mv`) cut the permission off, so Config page saves failed with
+"Read-only file system". Granting the `config/` directory survives a replace.
+Mode `2750` means the web service still can't create new files in it, and it
+can't write the code or anything outside `config/` and the storage root.
 
 Only one build runs at a time. If a build is already running, a manual
 `build_timelapse.py` run exits with code `75` ("try again later") and names the
@@ -104,7 +112,7 @@ cp .env.example .env                  # set REOLINK_PASSWORD
 
 **What you must configure** before the services will work:
 
-1. **`config/config.yaml`** — your cameras (host/channel/name), and optionally location
+1. **`config/config.yaml`**: your cameras (host/channel/name), and optionally location
    and capture settings. See the
    [Configuration Reference](Configuration-Reference) for every field.
 2. **`.env`** — set `REOLINK_PASSWORD` (and any extra `REOLINK_PASSWORD_*`) to
@@ -195,7 +203,7 @@ volume, and the `web` service runs `gunicorn -c webapp/gunicorn.conf.py`.
 ### Storage outside the install directory
 
 The services run in a systemd sandbox that can only write to
-`/opt/reolapse/data` and `/opt/reolapse/config/` (the web service) —
+`/opt/reolapse/data` and `/opt/reolapse/config/` (the web service);
 anything else is read-only to them. If `storage.root` in `config/config.yaml` points
 elsewhere (another disk, an NFS mount, a path under `/home`), **re-run
 `upgrade.sh`** (with the same `REOLAPSE_REF` you installed with): it reads
@@ -215,11 +223,17 @@ sudo systemctl edit reolapse-capture.service   # repeat for -web, -daily and -ye
 
 ## Upgrading
 
-Upgrades only change code — your `config/config.yaml`, `.env`, and `data/` are
+Upgrades only change code. Your `config/config.yaml`, `.env`, and `data/` are
 gitignored (Linux) or on a named volume (Docker), so history and settings are
 never touched. (On Linux, the first upgrade from a version before the
 dedicated service user also changes file *ownership* and the units; see
 "Migrating" below.)
+
+**After an upgrade** the web page shows a "What's new" banner for 14 days, with
+the release's upgrade notes and a link to the full changelog. Dismiss it with ×
+and that browser won't show it again for that version. `webapp.whats_new_days`
+changes the 14 days, and `0` turns the banner off. A fresh install doesn't show
+it.
 
 **Linux (installed with `install.sh`):**
 
