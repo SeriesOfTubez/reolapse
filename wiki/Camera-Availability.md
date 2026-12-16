@@ -104,7 +104,7 @@ retried once; if it is still wrong it is saved in the day's **`offsize/`**
 subfolder (kept, never built into a video, pruned with the day) and counted as a
 missed frame with the reason `wrong_size`. If someone changed the resolution in
 the camera's own settings, the snapshot matches the camera's new setting and the
-check simply follows it. Turn it off with `capture.resolution_check: false`.
+check follows it. Turn it off with `capture.resolution_check: false`.
 
 Builds are also safe against odd frames that got in some other way: see
 `daily_video.max_mismatched_frames` and `yearly.mismatched_resolution` in the

@@ -15,7 +15,7 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `cameras[].include_events_in_daily` | Per-camera override of `daily_video.include_events`; omit the key to follow the global setting |
 | `capture.timezone` | IANA timezone for capture timing/day boundaries; blank auto-detects from location, else falls back to the host clock |
 | `capture.interval_seconds` | Base capture cadence (default 60, minimum 10) |
-| `capture.resolution_check` | `true` (default): ask each camera what its main stream is set to (`GetEnc`) and keep a snapshot of any other size in the day's `offsize/` folder — see [Snapshots of the wrong size](Camera-Availability#snapshots-of-the-wrong-size). Works for a camera connected directly and for an NVR channel. `false` = no check. A camera that cannot be asked is simply not checked |
+| `capture.resolution_check` | `true` (default): ask each camera what its main stream is set to (`GetEnc`) and keep a snapshot of any other size in the day's `offsize/` folder; see [Snapshots of the wrong size](Camera-Availability#snapshots-of-the-wrong-size). Works for a camera connected directly and for an NVR channel. `false` = no check. A camera that cannot be asked is not checked |
 | `capture.start_time`/`end_time` | Optional fixed daily capture window |
 | `capture.daylight_window` | Capture only around actual sunrise/sunset instead of a fixed clock window — see [Night capture & IR cameras](PTZ-and-Night-Capture#night-capture--ir-cameras) |
 | `storage.keep_snapshots_days` | Retention for raw frames after their video builds |
@@ -28,14 +28,14 @@ not: reference them as `${VAR}` and put the values in `.env`. Highlights:
 | `control.manual_event_overrides_opt_out` | A camera you pick by name for an on-demand event takes part even if its `events_enabled` is `false` (default `true`). "All cameras" never includes such a camera. `false` skips it |
 | `control.manual_event_clip` | Build a `manual` clip for each on-demand event with the On-demand tag (default `true`; an event with a weather tag always gets a clip). Events less than the merge gap apart become one clip. Their frames are left out of that day's daily video, so `false` puts them back in it |
 | `control.pause_max_hours` | A paused camera resumes by itself after this long (default `24`; `0` = never) |
-| `mqtt.commands_enabled` | Let Home Assistant start/stop on-demand events, pause cameras and start today's build over MQTT (default `false`) — see [Commands](Home-Assistant#commands-optional) and [Security](Security#mqtt-commands) |
+| `mqtt.commands_enabled` | Let Home Assistant start/stop on-demand events, pause cameras and start today's build over MQTT (default `false`). See [Commands](Home-Assistant#commands-optional) and [Security](Security#mqtt-commands) |
 | `mqtt.command_rate_per_minute` | Command messages handled per minute; the rest are dropped (default `20`, 1-600) |
 | `daily_video.deflicker_size` | Deflicker window; `0` disables |
 | `daily_video.max_height` | Downscale sources taller than this (px); `0` = original resolution. Also applies to yearly and event videos |
 | `daily_video.max_bitrate_mbps` | Bitrate cap in Mbps (default `30`); `0` = uncapped. Also applies to yearly and event videos. Set together with `max_height` by the Config page's **Video quality** slider: Compact (720p, 8), Balanced (1080p, 20), High (1440p, 30), Original (full resolution, uncapped) |
 | `daily_video.retention_days` | Delete a daily video this many days after its date; `0` = forever |
 | `daily_video.retry_attempts` / `retry_per_night` | Retries of a missed daily video (frames on disk, no video): at most this many tries per day (default `3`, 1-10) and this many days per night (default `1`, 1-10) — see [Missed daily videos](Storage-and-Performance#missed-daily-videos) |
-| `daily_video.encoder` | `auto` (default): the GPU (VAAPI, Intel) when a test encode works, else libx264; `software`: libx264 always. Also applies to yearly and event videos. **Encode preset** applies to software only; the GPU uses **Quality (CRF)** as its quality target — see [Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi) |
+| `daily_video.encoder` | `auto` (default): the GPU (VAAPI, Intel) when a test encode works, else libx264; `software`: libx264 always. Also applies to yearly and event videos. **Encode preset** applies to software only; the GPU uses **Quality (CRF)** as its quality target. See [Hardware encoding](Storage-and-Performance#hardware-encoding-vaapi) |
 | `daily_video.vaapi_device` | The render node `auto` tries (default `/dev/dri/renderD128`); must be one node under `/dev/dri/` |
 | `daily_video.max_mismatched_frames` | A day's frames normally share one size. When some differ (a camera briefly sent its sub-stream picture), up to this many are **skipped**; more than this are **resized** to the day's usual size. Whole number, `0`-`100000`, default `360` (about an hour at 10 s); `0` = always resize. Applies to daily videos and event clips |
 | `daily_video.include_events` | Weave storm/snow **burst** frames into the daily video (default `false`) — see [Event frames in the daily video](Weather-and-Storm-Detection#event-frames-in-the-daily-video) |
@@ -72,7 +72,7 @@ See the inline comments in `config.example.yaml` for the full reference.
 
 ## Config page & network discovery
 
-The **Config** tab edits `config/config.yaml` from the browser instead of by hand —
+The **Config** tab edits `config/config.yaml` from the browser instead of by hand:
 every setting above except secrets (see below) is exposed as a checkbox,
 dropdown, radio, or text field.
 

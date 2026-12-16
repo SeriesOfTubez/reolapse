@@ -1,7 +1,7 @@
 # Camera Compatibility
 
-ReoLapse captures from **Reolink devices only**, until the non-Reolink work (RL-37) ships. The
-`test-camera` tool tells you what any camera **answers to**. A pass on another brand is a data
+ReoLapse captures from Reolink devices only, until the non-Reolink work (RL-37) ships. The
+`test-camera` tool tells you what any camera answers to. A pass on another brand is a data
 point for that work, **not support**.
 
 ## Run test-camera
@@ -32,7 +32,7 @@ ONVIF device service answers; and an RTSP frame. A snapshot passes only when the
 JPEG with a size, not on an HTTP status.
 
 Safety: it contacts only the host you typed, never follows redirects, sends at most 30 requests, and
-**stops after 3 rejected logins** (`--max-auth-failures`) so it does not lock the account. Certificates
+stops after 3 rejected logins (`--max-auth-failures`) so it does not lock the account. Certificates
 are not verified unless you pass `--verify-ssl` (cameras ship self-signed ones).
 
 ## Report your camera
@@ -43,7 +43,7 @@ Passwords are masked, and so is the host unless you pass `--show-host`. Read the
 
 ## Snapshot URLs it tries
 
-Each is the vendor's published path, **not confirmed by the maintainer** on real hardware. `$USER` and
+Each is the vendor's published path, not confirmed by the maintainer on real hardware. `$USER` and
 `$PW` stand for the login.
 
 | Brand | curl equivalent | From |

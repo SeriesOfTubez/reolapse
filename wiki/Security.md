@@ -10,8 +10,8 @@
   your home network, so authentication was not a priority for MVP release.
   It may get added later if there's enough demand — open an issue if that's
   you.
-- **The Config page can write `config/config.yaml` and scan your network — the
-  no-auth warning above applies doubly to it.** Anyone who can reach the app
+- **The Config page can write `config/config.yaml` and scan your network, so the
+  no-auth warning above applies twice over.** Anyone who can reach the app
   can reconfigure your cameras or trigger a network scan; on an open install
   the LAN-only posture is what protects this, not anything in the app itself.
   The write endpoint does reject literal passwords (only `${VAR}` references
@@ -109,7 +109,7 @@
 Off by default (`mqtt.commands_enabled: false`). Turning them on means anything that can
 publish to your broker on the command topics can:
 
-- start a manual recording (`reolapse/<node_id>/cmd/event`) or stop one (`cmd/event_stop`);
+- start an on-demand event (`reolapse/<node_id>/cmd/event`) or stop one (`cmd/event_stop`);
 - pause or resume a camera (`reolapse/<node_id>/<camera slug>/cmd/pause`);
 - start today's daily build (`cmd/build`).
 
@@ -135,7 +135,7 @@ topic readwrite reolapse/#
 topic readwrite homeassistant/#
 ```
 
-The web routes that start or stop a recording or pause a camera need the Config-page
+The web routes that start or stop an on-demand event or pause a camera need the Config-page
 passcode when one is set, like Build.
 
 ## Verifying the container image
@@ -145,10 +145,12 @@ and carries a build-provenance attestation and an SBOM attestation, so you can
 check that it came from this repository's `publish-image.yml` workflow and
 wasn't swapped afterwards. Images from earlier releases aren't signed.
 
-Verify the signature (replace `0.7.0` with the version you run):
+Verify the signature with cosign v3 or later (replace `0.8.0` with the version you run).
+Older cosign releases can't read the newer signature format and report the image as
+unsigned even when it is signed:
 
 ```
-cosign verify ghcr.io/seriesoftubez/reolapse:0.7.0 \
+cosign verify ghcr.io/seriesoftubez/reolapse:0.8.0 \
   --certificate-identity-regexp '^https://github\.com/SeriesOfTubez/reolapse/\.github/workflows/publish-image\.yml@refs/tags/v.*$' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 ```
@@ -156,7 +158,7 @@ cosign verify ghcr.io/seriesoftubez/reolapse:0.7.0 \
 Verify the build provenance with the GitHub CLI:
 
 ```
-gh attestation verify oci://ghcr.io/seriesoftubez/reolapse:0.7.0 --repo SeriesOfTubez/reolapse
+gh attestation verify oci://ghcr.io/seriesoftubez/reolapse:0.8.0 --repo SeriesOfTubez/reolapse
 ```
 
 Both commands print an error and exit non-zero if the image doesn't check out.

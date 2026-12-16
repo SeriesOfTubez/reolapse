@@ -271,7 +271,7 @@ other hardware are welcome.
 ### Hardware encoding (VAAPI)
 
 Encoding is the slow part of a build, so ReoLapse can hand it to a GPU. It uses
-**VAAPI** (`h264_vaapi` in ffmpeg), which on Linux means an **Intel** GPU
+VAAPI (`h264_vaapi` in ffmpeg), which on Linux means an Intel GPU
 (the iGPU in most Intel CPUs, or an Arc card) with Intel's media driver. It is
 used for daily, yearly and event videos alike, and for nothing else: posters,
 hover-preview sprites and the web UI's latest-frame thumbnails stay on the CPU.
@@ -284,7 +284,7 @@ Measured on one machine (an N95 mini PC with its iGPU, Intel media driver
 | libx264 (software) | 473 s | 30.4 Mbps | 0.947 |
 | h264_vaapi (QVBR) | 78 s | 30.4 Mbps | 0.930 |
 
-About **6 times faster** for the same file size, at slightly lower quality
+About 6 times faster for the same file size, at slightly lower quality
 (SSIM is a similarity score, 1.0 = identical). If you would rather have the last
 bit of quality and can wait, set `daily_video.encoder: software`.
 
@@ -315,8 +315,8 @@ Raspberry Pi's encoder are not supported. Where the probe fails, builds are
 software, exactly as before.
 
 **Why web and capture don't encode any more.** To keep the GPU's driver out of
-the one process that listens on your network, **only build runners hold the
-GPU.** The web UI's Rebuild button and capture's night-mode builds now *queue* a
+the one process that listens on your network, only build runners hold the
+GPU. The web UI's Rebuild button and capture's night-mode builds now *queue* a
 build (a small file in `<storage root>/build_requests/`) and a runner executes
 it within seconds: `reolapse-build.service` on a systemd install, the scheduler
 container on Docker. The header shows "Queued" until the build starts, and

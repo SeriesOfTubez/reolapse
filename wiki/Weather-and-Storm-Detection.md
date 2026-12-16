@@ -161,10 +161,9 @@ middle of a storm ends the burst early and truncates the event clip.
 ## On-demand events
 
 Something interesting the weather feeds can't see? Home's **On-demand event** panel starts an
-event for one camera or all of them, for a length you choose. (The cameras are always
-recording; an event makes capture run at the Burst interval and gives the period its own clip.)
-Capture notices within about 5 seconds and runs at the Burst interval until it ends (or you
-press Stop). It works with weather, lunar and season tagging all switched off.
+event for one camera or all of them, for a length you choose. The cameras are always
+recording; an event gives the period its own clip. Capture notices within about 5 seconds and
+runs at the Burst interval until the event ends or you press Stop. It works with weather, lunar and season tagging all switched off.
 
 - **Tag.** The panel's Tag menu defaults to **On-demand** (the tag `manual`). To file the clip
   with the weather you are looking at, pick `storm`, `wind` or `snow`; these are offered when
