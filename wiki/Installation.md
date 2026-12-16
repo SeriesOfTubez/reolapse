@@ -83,6 +83,14 @@ needed. If you run a build or capture by hand, do it as the service user
 so you don't leave files in `data/` it can't overwrite; the next upgrade also
 repairs ownership.
 
+**Why the config has its own directory.** The web service runs in a sandbox
+where everything is read-only except the paths it needs. Before 0.8.0 that
+meant the single file `config.yaml`, and replacing the file (an editor,
+`sed -i`, `mv`) cut the permission off, so Config page saves failed with
+"Read-only file system". Granting the `config/` directory survives a replace.
+Mode `2750` means the web service still can't create new files in it, and it
+can't write the code or anything outside `config/` and the storage root.
+
 Only one build runs at a time. If a build is already running, a manual
 `build_timelapse.py` run exits with code `75` ("try again later") and names the
 running build. Add `--wait` to make it wait for the running build instead (up to
