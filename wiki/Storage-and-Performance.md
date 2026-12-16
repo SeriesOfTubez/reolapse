@@ -78,9 +78,10 @@ required.
 
 ### Low-space warnings, and keeping the figures honest
 
-A banner appears when free space drops below **10%**, below **5%**, or is
-effectively gone, and also when the **runway forecast falls under a week**. It
-can be dismissed, and returns if the situation gets worse.
+A banner appears when free space drops below **10%**, below **5%**, or reaches
+the "full" mark (`webapp.attention_disk_full_mb`, 500 MB by default), and also
+when the **runway forecast falls under a week**. It can be dismissed, and
+returns if the situation gets worse.
 
 The thresholds are on free space and runway rather than the used percentage
 alone, because that percentage on its own is a poor alarm. The reference
@@ -88,13 +89,30 @@ deployment broke at a reported **98% full** — which was 2.0 GB free against
 ~1.2 GB/day of growth, about 1.4 days of runway, and read as perfectly calm
 right up until writes started failing.
 
-One thing to know about where these numbers come from: `storage_stats.json` is
-written at the **end of a successful daily build**. A stretch of failed builds
-therefore leaves the Storage tab quoting figures that are days old — exactly
-when accurate free space matters most. The banner says so when its own figures
-are stale, and the Storage tab has a **Refresh now** button that recomputes
-them on demand. Worth pressing after a disk fills up, gets expanded, or a build
-fails.
+**The disk figures are live.** The Disk tile on Home, the header banner, the
+Storage tab and the Home Assistant free-space sensor read the disk when you look.
+Before 0.8.0 they came from `storage_stats.json`, which is only written at the
+end of a build, so a disk that filled up at lunchtime still read "14.8 GB free"
+that evening. The rest of the Storage tab (per-camera sizes, growth rates) still
+comes from the last build, and **Refresh now** recomputes it on demand.
+
+**Heavy days.** The runway forecast uses average daily growth, and a snow or
+storm day can add several times the average: snapshots every 10 seconds, plus
+the event clips. So there is a second check. ReoLapse finds the heaviest of the
+last 14 complete days and warns when free space is less than that day added,
+for example "A heavy day here adds about 32 GB (Dec 13) and only 22 GB is free."
+`webapp.attention_heavy_day_pct` (default 100) sets the margin as a percentage of
+that day; 0 turns the check off.
+
+**When the disk is full.** Capture can't save frames, and Home says so. Each
+affected camera reads **Can't save** instead of Offline, and there is one line,
+"The disk is full: frames can't be saved", rather than one per camera. Capture
+keeps the reason in `capture_status.json`, a small file it creates at a fixed
+size and only ever overwrites, so it can still be updated when there is no free
+space at all. On copy-on-write filesystems (btrfs, zfs) even an overwrite can
+need space, so there it's best effort. A camera that can't save for another
+reason, such as a read-only filesystem or a permissions problem, gets its own
+line saying which.
 
 Note also that the percentage is computed the way `df` reports `Use%` —
 `used / (used + free)`. Where a filesystem sets a root reserve (ext4 defaults to

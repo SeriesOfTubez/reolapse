@@ -130,6 +130,12 @@ dropdown, radio, or text field.
   web service to start answering again and then reloads itself, so there's
   nothing to refresh by hand; if it hasn't come back within 45 seconds the
   page says so and points you at `systemctl status reolapse-web`.
+- **When it can't save.** The page says up front when the config can't be saved
+  from the browser, and why (for example, the web service can't write the config
+  directory). A failed save says what went wrong instead of a generic error. On
+  systemd the web service may write the whole `config/` directory, so replacing
+  `config.yaml` with an editor, `sed -i` or `mv` no longer breaks Save; in 0.7.0
+  it then failed with "Read-only file system".
 - **Comments are not preserved.** This editor round-trips the YAML as data,
   not text, so saving from the UI strips out `config/config.yaml`'s hand-written
   comments. A backup of the previous file is written to `config/config.yaml.bak`

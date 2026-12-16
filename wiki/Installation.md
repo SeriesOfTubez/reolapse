@@ -221,6 +221,12 @@ never touched. (On Linux, the first upgrade from a version before the
 dedicated service user also changes file *ownership* and the units; see
 "Migrating" below.)
 
+**After an upgrade** the web page shows a "What's new" banner for 14 days, with
+the release's upgrade notes and a link to the full changelog. Dismiss it with ×
+and that browser won't show it again for that version. `webapp.whats_new_days`
+changes the 14 days, and `0` turns the banner off. A fresh install doesn't show
+it.
+
 **Linux (installed with `install.sh`):**
 
 ```bash

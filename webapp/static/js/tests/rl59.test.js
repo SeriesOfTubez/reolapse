@@ -50,6 +50,33 @@ test.describe("inlineParts", () => {
     assert.deepEqual(M.inlineParts(null), []);
     assert.deepEqual(M.inlineParts(""), []);
   });
+  test("a link to this project's GitHub becomes a link part", () => {
+    const url = "https://github.com/SeriesOfTubez/reolapse/wiki/Installation#upgrading";
+    assert.deepEqual(M.inlineParts(`Moved. See [Upgrading](${url}).`), [
+      {kind: "text", text: "Moved. See "},
+      {kind: "link", text: "Upgrading", href: url},
+      {kind: "text", text: "."},
+    ]);
+  });
+  test("any other link target stays plain text (label only, no href)", () => {
+    for (const href of ["https://example.com/x", "javascript:void0", "data:text/html,x",
+                        "https://github.com/SeriesOfTubez/reolapse.evil.example/x",
+                        "http://github.com/SeriesOfTubez/reolapse/wiki"]) {
+      const parts = M.inlineParts(`See [here](${href}).`);
+      assert.ok(parts.every(p => p.kind === "text" && !("href" in p)), href);
+      assert.equal(parts.map(p => p.text).join(""), "See here.");
+    }
+    // Precondition: the same shape with an allowed target does produce a link.
+    assert.ok(M.inlineParts("[w](https://github.com/SeriesOfTubez/reolapse/wiki)").some(p => p.kind === "link"));
+  });
+  test("the banner sets a link's href only from the link part", () => {
+    const src = require("fs").readFileSync(require("path").join(__dirname, "..", "app.js"), "utf8");
+    const fn = src.slice(src.indexOf("async function checkWhatsNew"), src.indexOf("function checkForUpdate"));
+    assert.ok(fn.length > 100);
+    assert.match(fn, /a\.href = part\.href;/);
+    assert.match(fn, /rel = "noopener noreferrer"/);
+    assert.doesNotMatch(fn, /innerHTML/);
+  });
 });
 
 test.describe("the banner code", () => {

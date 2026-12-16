@@ -188,6 +188,29 @@ runs at the Burst interval until the event ends or you press Stop. It works with
   `control.manual_event_max_active` events at once. Starting or stopping needs the Config-page
   passcode when one is set. Home Assistant can do the same over [MQTT](Home-Assistant#commands-optional) if you turn commands on.
 
+## Long events: a maximum clip length
+
+An all-day snow event at the 10-second burst interval is about 8,500 frames. Its
+clip runs almost 5 minutes at 30 fps and can be a gigabyte per camera, on top of
+that day's daily video. `events_video.max_seconds` caps how long a clip can be.
+It is off (`0`) by default.
+
+When it's set, a longer event's clip uses evenly spaced frames from the whole
+event, so you still see all of it, just faster. With `max_seconds: 60` that snow
+day becomes a 60-second clip of about 1,800 frames: the whole day at roughly 5×
+speed and about a fifth of the size. Events shorter than the cap are unchanged.
+
+- `max_seconds_by_tag` (YAML only) sets a different cap per tag, and `0` turns it
+  off for that tag. The cap can't be shorter than `min_seconds`.
+- On-demand events are never capped here. Their length is limited by
+  `control.manual_event_max_minutes` instead.
+- Only new clips are affected: the nightly build, or a Rebuild of a day whose
+  frames are still on disk. Clips that are already built never change.
+- The frames a capped clip skips are deleted with the day's snapshots after
+  `storage.keep_snapshots_days`. With `daily_video.include_events` off (the
+  default) burst frames aren't in the daily video either, so after that the clip
+  is the only video of the event.
+
 ## The conditions log is the only record
 
 Event clips are reconstructed from `data/conditions/<date>.jsonl` — not from
