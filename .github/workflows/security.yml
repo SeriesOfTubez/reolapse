@@ -63,7 +63,7 @@ jobs:
             --report-format sarif --report-path /repo/gitleaks.sarif
 
       - name: Upload Gitleaks results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && env.UPLOAD == 'true' && hashFiles('gitleaks.sarif') != ''
         with:
           sarif_file: gitleaks.sarif
@@ -108,7 +108,7 @@ jobs:
             semgrep.sarif > semgrep.upload.sarif
 
       - name: Upload Semgrep results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && env.UPLOAD == 'true' && hashFiles('semgrep.upload.sarif') != ''
         with:
           sarif_file: semgrep.upload.sarif
@@ -135,12 +135,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: ${{ matrix.language }}
           build-mode: none
 
-      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           category: "/language:${{ matrix.language }}"
 
@@ -259,7 +259,7 @@ jobs:
           trivy convert --format sarif --output trivy-sca.sarif "$RUNNER_TEMP/sca.json"
 
       - name: Upload SCA results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && env.UPLOAD == 'true' && hashFiles('trivy-sca.sarif') != ''
         with:
           sarif_file: trivy-sca.sarif
@@ -303,7 +303,7 @@ jobs:
           output: trivy-iac.sarif
 
       - name: Upload IaC results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && env.UPLOAD == 'true' && hashFiles('trivy-iac.sarif') != ''
         with:
           sarif_file: trivy-iac.sarif
@@ -346,7 +346,7 @@ jobs:
           output: trivy-image.sarif
 
       - name: Upload image results
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         if: always() && env.UPLOAD == 'true' && hashFiles('trivy-image.sarif') != ''
         with:
           sarif_file: trivy-image.sarif
