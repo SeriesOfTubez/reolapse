@@ -1,7 +1,7 @@
 # Alpine base: far smaller and a much lower CVE surface than debian-slim for a
 # workload that just needs Python + ffmpeg. Dependabot bumps the digest along
 # with the tag.
-FROM python:3.12-alpine@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
+FROM python:3.12-alpine@sha256:3ed2b2d6f92e4b4fce1ae0ea0e6759f05799626387ec288962e947565ab7d3dc
 
 # ffmpeg for encoding, tini for correct signal handling as PID 1.
 # `apk upgrade` first: the base image pins OS packages at whatever it shipped
